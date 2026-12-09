@@ -1,0 +1,180 @@
+"""Pydantic v2 request models for REST API validation."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(default="", max_length=100)
+    password: str = Field(default="", max_length=200)
+    token: str = Field(default="", max_length=300)
+
+
+class RegisterRequest(BaseModel):
+    username: str = Field(min_length=2, max_length=30)
+    password: str = Field(min_length=6, max_length=128)
+
+
+class HikkaExchangeRequest(BaseModel):
+    requestReference: str = Field(min_length=8, max_length=128)
+
+
+class ProfileUpdateRequest(BaseModel):
+    username: str | None = Field(default=None, max_length=30)
+    avatar: str | None = Field(default=None, max_length=1000)
+    cover: str | None = Field(default=None, max_length=1000)
+    currentPassword: str | None = Field(default=None, max_length=128)
+    newPassword: str | None = Field(default=None, max_length=128)
+
+
+class ProposalVoteRequest(BaseModel):
+    vote: bool
+
+
+class GuestNickUpdateRequest(BaseModel):
+    nick: str = Field(default="", max_length=30)
+
+
+class ProposalRejectRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=200)
+
+
+class AnimeHikkaCreateRequest(BaseModel):
+    malId: int | None = None
+    hikkaSlug: str | None = Field(default=None, max_length=255)
+    title: str = Field(min_length=1, max_length=255)
+    titleUa: str | None = Field(default=None, max_length=255)
+    poster: str | None = Field(default=None, max_length=1000)
+    importThemes: bool = True
+
+
+class AnimeUpdateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+    titleUa: str | None = Field(default=None, max_length=255)
+    poster: str | None = Field(default=None, max_length=1000)
+
+
+class TrackUpsertRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+    artist: str | None = Field(default=None, max_length=200)
+    extraArtists: list[str] | str | None = None
+    artistIds: list[str] | None = None
+    type: str | None = None
+    typeNumber: int | None = None
+    episode: int | None = None
+    part: int | None = None
+    partLabel: str | None = Field(default=None, max_length=200)
+    album: str | None = Field(default=None, max_length=200)
+    linkYoutubeMusic: str | None = Field(default=None, max_length=500)
+    linkSpotify: str | None = Field(default=None, max_length=500)
+    audioFileId: str | None = None
+    animeId: str | None = None
+
+
+class TrackBindFileRequest(BaseModel):
+    fileId: str = Field(min_length=1, max_length=64)
+
+
+class TrackYtmVersionRequest(BaseModel):
+    videoId: str | None = Field(default=None, max_length=64)
+    url: str | None = Field(default=None, max_length=500)
+    clipVideoId: str | None = Field(default=None, max_length=64)
+    clipUrl: str | None = Field(default=None, max_length=500)
+    clearClip: bool = False
+    title: str | None = Field(default=None, max_length=255)
+    artist: str | None = Field(default=None, max_length=400)
+
+
+class ArtistCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    alias: str | None = Field(default=None, max_length=200)
+    photo: str | None = Field(default=None, max_length=1000)
+
+
+class ArtistUpdateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    alias: str | None = Field(default=None, max_length=200)
+    photo: str | None = Field(default=None, max_length=1000)
+
+
+class ArtistLinkTrackRequest(BaseModel):
+    trackId: str = Field(min_length=1, max_length=64)
+
+
+class FileRenameRequest(BaseModel):
+    newName: str = Field(min_length=1, max_length=200)
+
+
+class ImportMalListRequest(BaseModel):
+    malIds: list[int] = Field(min_length=1, max_length=60)
+    importThemes: bool = True
+
+
+class ImportBatchRequest(BaseModel):
+    entries: list[dict[str, Any]] = Field(min_length=1, max_length=60)
+    enrichHikka: bool = True
+
+
+class CooldownSettingsRequest(BaseModel):
+    cooldownSeconds: int | None = Field(default=None, ge=0, le=86400)
+    animeCooldownSeconds: int | None = Field(default=None, ge=0, le=86400)
+
+
+class TrackCooldownRequest(BaseModel):
+    remainingSeconds: int = Field(ge=0, le=86400)
+
+
+class IgnoreAnimeRequest(BaseModel):
+    malId: int | None = None
+    hikkaSlug: str | None = Field(default=None, max_length=255)
+    animethemesId: int | None = None
+    title: str = Field(min_length=1, max_length=255)
+    titleUa: str | None = Field(default=None, max_length=255)
+    poster: str | None = Field(default=None, max_length=1000)
+    year: int | None = None
+    season: str | None = Field(default=None, max_length=20)
+    themesCount: int = Field(default=0, ge=0)
+    reason: str | None = Field(default=None, max_length=200)
+
+
+class IgnoreAnimeBatchRequest(BaseModel):
+    entries: list[IgnoreAnimeRequest] = Field(min_length=1, max_length=60)
+
+
+class IgnoreTrackRequest(BaseModel):
+    trackId: str | None = Field(default=None, max_length=64)
+    animeId: str | None = Field(default=None, max_length=64)
+    malId: int | None = None
+    hikkaSlug: str | None = Field(default=None, max_length=255)
+    animethemesId: int | None = None
+    animeTitle: str | None = Field(default=None, max_length=255)
+    animeTitleUa: str | None = Field(default=None, max_length=255)
+    animePoster: str | None = Field(default=None, max_length=1000)
+    slug: str | None = Field(default=None, max_length=100)
+    type: str | None = Field(default=None, max_length=10)
+    typeNumber: int | None = None
+    title: str | None = Field(default=None, max_length=255)
+    artists: list[str] | str | None = None
+    reason: str | None = Field(default=None, max_length=200)
+
+
+class PlaylistTracksAddRequest(BaseModel):
+    trackId: str | None = Field(default=None, max_length=64)
+    trackIds: list[str] | None = Field(default=None, max_length=200)
+
+
+class PlaylistTracksReorderRequest(BaseModel):
+    trackIds: list[str] = Field(min_length=0, max_length=200)
+
+
+class PlaylistShareChatRequest(BaseModel):
+    comment: str | None = Field(default=None, max_length=160)
+    nick: str | None = Field(default=None, max_length=30)
+
+
+class ActivePlaylistRequest(BaseModel):
+    playlistId: str | None = Field(default=None, max_length=64)
+    mode: str = Field(default="shuffle", max_length=20)

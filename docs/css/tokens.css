@@ -1,0 +1,165 @@
+/* ═══════════════════════════════════════════════════════════════════════
+   SakuraDio — Fluent (WinUI 3) design tokens (from sakuradio-next mockup)
+   Colors follow WinUI 3 theme resources; accent is customizable via --hue.
+   ═══════════════════════════════════════════════════════════════════════ */
+
+@font-face {
+  font-family: 'Sakura Sans';
+  font-style: normal;
+  font-weight: 300 800;
+  font-display: swap;
+  src: url(../assets/fonts/montserrat-latin-300-800.woff2) format('woff2');
+  unicode-range: U+0000-002F, U+003A-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Sakura Sans';
+  font-style: normal;
+  font-weight: 300 800;
+  font-display: swap;
+  src: url(../assets/fonts/montserrat-latin-ext-300-800.woff2) format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Sakura Sans';
+  font-style: normal;
+  font-weight: 300 800;
+  font-display: swap;
+  src: url(../assets/fonts/montserrat-cyrillic-300-800.woff2) format('woff2');
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: 'Sakura Sans';
+  font-style: normal;
+  font-weight: 300 800;
+  font-display: swap;
+  src: url(../assets/fonts/montserrat-cyrillic-ext-300-800.woff2) format('woff2');
+  unicode-range: U+0460-052F, U+1C80-1C8A, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F;
+}
+@font-face {
+  font-family: 'Sakura Sans';
+  font-style: normal;
+  font-weight: 300 499;
+  font-display: swap;
+  src: url(../assets/fonts/dmmono-latin-400.woff2) format('woff2');
+  unicode-range: U+0030-0039;
+}
+@font-face {
+  font-family: 'Sakura Sans';
+  font-style: normal;
+  font-weight: 500 800;
+  font-display: swap;
+  src: url(../assets/fonts/dmmono-latin-500.woff2) format('woff2');
+  unicode-range: U+0030-0039;
+}
+@font-face {
+  font-family: 'DM Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(../assets/fonts/dmmono-latin-400.woff2) format('woff2');
+}
+@font-face {
+  font-family: 'DM Mono';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url(../assets/fonts/dmmono-latin-500.woff2) format('woff2');
+}
+
+:root {
+  color-scheme: light dark;
+  interpolate-size: allow-keywords;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
+  &:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
+
+  /* Typography */
+  --font-text: 'Sakura Sans', 'Montserrat', 'Segoe UI Variable Text', system-ui, sans-serif;
+  --font-mono: 'DM Mono', ui-monospace, monospace;
+
+  /* WinUI type ramp */
+  --t-caption: 500 0.75rem/1rem var(--font-text);
+  --t-body: 450 0.875rem/1.25rem var(--font-text);
+  --t-body-strong: 600 0.875rem/1.25rem var(--font-text);
+  --t-body-large: 500 1.0625rem/1.5rem var(--font-text);
+  --t-subtitle: 600 1.25rem/1.75rem var(--font-text);
+  --t-title: 650 1.75rem/2.25rem var(--font-text);
+  --t-title-large: 700 2.5rem/3.25rem var(--font-text);
+
+  /* Geometry */
+  --r-control: 4px;
+  --r-overlay: 8px;
+  --r-card: 8px;
+  --titlebar-h: 48px;
+  --player-h: 88px;
+  --nav-w: 268px;
+  --nav-w-compact: 56px;
+
+  /* Motion (Fluent curves) */
+  --ease-out: cubic-bezier(0, 0, 0, 1);
+  --ease-point: cubic-bezier(0.55, 0.55, 0, 1);
+  --dur-fast: 83ms;
+  --dur-normal: 167ms;
+  --dur-slow: 250ms;
+
+  /* ── Accent (Sakura by default, customizable via --hue) ── */
+  --hue: 355;
+  --accent: light-dark(oklch(0.52 0.18 var(--hue)), oklch(0.82 0.11 var(--hue)));
+  --accent-hover: light-dark(oklch(0.57 0.17 var(--hue)), oklch(0.77 0.12 var(--hue)));
+  --accent-pressed: light-dark(oklch(0.60 0.14 var(--hue)), oklch(0.72 0.11 var(--hue)));
+  --accent-text: light-dark(oklch(0.46 0.18 var(--hue)), oklch(0.86 0.10 var(--hue)));
+  --on-accent: light-dark(#ffffff, oklch(0.17 0.03 var(--hue)));
+  --accent-subtle: light-dark(oklch(0.52 0.18 var(--hue) / 0.09), oklch(0.82 0.11 var(--hue) / 0.12));
+  --accent-subtle-strong: light-dark(oklch(0.52 0.18 var(--hue) / 0.16), oklch(0.82 0.11 var(--hue) / 0.2));
+
+  /* ── Surfaces ── */
+  --mica-base: light-dark(#f3f3f3, #202020);
+  --mica-tint: light-dark(oklch(0.93 0.035 var(--hue)), oklch(0.32 0.06 var(--hue)));
+  --layer: light-dark(rgb(255 255 255 / 0.5), rgb(58 58 58 / 0.3));
+  --layer-alt: light-dark(#ffffff, rgb(255 255 255 / 0.0538));
+  --card: light-dark(rgb(255 255 255 / 0.7), oklch(0.27 0.022 var(--hue) / 0.62));
+  --card-secondary: light-dark(rgb(246 246 246 / 0.5), oklch(0.33 0.026 var(--hue) / 0.5));
+  --card-stroke: light-dark(rgb(0 0 0 / 0.0578), rgb(255 255 255 / 0.11));
+  --card-stroke-inner: light-dark(rgb(255 255 255 / 0.6), rgb(255 255 255 / 0.08));
+  --card-glass-shadow: light-dark(0 8px 24px rgb(0 0 0 / 0.06), 0 16px 40px rgb(0 0 0 / 0.38));
+  --r-glass: 16px;
+  --surface-stroke: light-dark(rgb(117 117 117 / 0.32), rgb(255 255 255 / 0.12));
+  --divider: light-dark(rgb(0 0 0 / 0.0803), rgb(255 255 255 / 0.0837));
+  --solid-bg: light-dark(#f9f9f9, #2c2c2c);
+  --flyout-bg: light-dark(rgb(252 252 252 / 0.88), rgb(44 44 44 / 0.96));
+  --smoke: light-dark(rgb(0 0 0 / 0.3), rgb(0 0 0 / 0.5));
+
+  /* ── Controls ── */
+  --ctl: light-dark(rgb(255 255 255 / 0.7), rgb(255 255 255 / 0.0605));
+  --ctl-hover: light-dark(rgb(249 249 249 / 0.5), rgb(255 255 255 / 0.0837));
+  --ctl-pressed: light-dark(rgb(249 249 249 / 0.3), rgb(255 255 255 / 0.0326));
+  --ctl-disabled: light-dark(rgb(249 249 249 / 0.3), rgb(255 255 255 / 0.0419));
+  --ctl-input-active: light-dark(#ffffff, rgb(30 30 30 / 0.7));
+  --ctl-stroke: light-dark(rgb(0 0 0 / 0.0578), rgb(255 255 255 / 0.0698));
+  --ctl-stroke-bottom: light-dark(rgb(0 0 0 / 0.1622), rgb(255 255 255 / 0.0465));
+  --ctl-strong-stroke: light-dark(rgb(0 0 0 / 0.4458), rgb(255 255 255 / 0.5442));
+  --ctl-alt: light-dark(rgb(0 0 0 / 0.0241), rgb(0 0 0 / 0.1));
+  --subtle-hover: light-dark(rgb(0 0 0 / 0.0373), rgb(255 255 255 / 0.0605));
+  --subtle-pressed: light-dark(rgb(0 0 0 / 0.0241), rgb(255 255 255 / 0.0419));
+
+  /* ── Text ── */
+  --text-1: light-dark(rgb(0 0 0 / 0.8956), #ffffff);
+  --text-2: light-dark(rgb(0 0 0 / 0.6063), rgb(255 255 255 / 0.786));
+  --text-3: light-dark(rgb(0 0 0 / 0.4458), rgb(255 255 255 / 0.5442));
+  --text-disabled: light-dark(rgb(0 0 0 / 0.3614), rgb(255 255 255 / 0.3628));
+
+  /* ── System (status) colors ── */
+  --success: light-dark(#0f7b0f, #6ccb5f);
+  --success-bg: light-dark(#dff6dd, #393d1b);
+  --caution: light-dark(#9d5d00, #fce100);
+  --caution-bg: light-dark(#fff4ce, #433519);
+  --critical: light-dark(#c42b1c, #ff99a4);
+  --critical-bg: light-dark(#fde7e9, #442726);
+  --neutral-bg: light-dark(rgb(0 0 0 / 0.0241), rgb(255 255 255 / 0.0326));
+
+  /* ── Elevation ── */
+  --shadow-card: light-dark(0 2px 4px rgb(0 0 0 / 0.04), 0 2px 4px rgb(0 0 0 / 0.26));
+  --shadow-flyout: light-dark(0 8px 16px rgb(0 0 0 / 0.14), 0 8px 16px rgb(0 0 0 / 0.26));
+  --shadow-dialog: light-dark(0 32px 64px rgb(0 0 0 / 0.1876), 0 32px 64px rgb(0 0 0 / 0.56));
+  --shadow-dialog-2: light-dark(0 2px 21px rgb(0 0 0 / 0.1474), 0 2px 21px rgb(0 0 0 / 0.55));
+}

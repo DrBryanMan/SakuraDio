@@ -1,0 +1,71 @@
+/* ═══ Base ═══════════════════════════════════════════════════════════ */
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+html { height: 100%; }
+
+body {
+  margin: 0;
+  min-height: 100%;
+  font: var(--t-body);
+  color: var(--text-1);
+  background:
+    radial-gradient(760px 600px at 78% 42%, color-mix(in oklch, var(--accent) 22%, transparent), transparent 72%),
+    radial-gradient(1200px 700px at 8% -10%, var(--mica-tint), transparent 70%),
+    radial-gradient(900px 600px at 100% 110%, color-mix(in oklch, var(--mica-tint) 70%, transparent), transparent 70%),
+    var(--mica-base);
+  background-attachment: fixed;
+  -webkit-font-smoothing: antialiased;
+  font-optical-sizing: auto;
+  overflow: hidden;
+}
+
+h1, h2, h3, h4, p { margin: 0; }
+h1, h2, h3 { text-wrap: balance; }
+p { text-wrap: pretty; }
+img { display: block; max-width: 100%; }
+button, input, select, textarea { font: inherit; color: inherit; }
+ul, ol { margin: 0; padding: 0; list-style: none; }
+a { color: var(--accent-text); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+::selection { background: var(--accent); color: var(--on-accent); }
+
+:focus-visible {
+  outline: 2px solid var(--text-1);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 3px light-dark(#fff, #000);
+  border-radius: var(--r-control);
+}
+
+.icon { width: 20px; height: 20px; flex: none; fill: currentColor; }
+.icon.sm { width: 16px; height: 16px; }
+.icon.lg { width: 24px; height: 24px; }
+
+.mono, .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+
+.t-caption { font: var(--t-caption); }
+.t-body-strong { font: var(--t-body-strong); }
+.t-subtitle { font: var(--t-subtitle); }
+.t-title { font: var(--t-title); }
+.text-2 { color: var(--text-2); }
+.text-3 { color: var(--text-3); }
+
+.sr-only, .visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+* { scrollbar-width: thin; scrollbar-color: var(--text-3) transparent; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

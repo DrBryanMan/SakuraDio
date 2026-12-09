@@ -1,0 +1,2211 @@
+/** Admin view (/admin): sakuradio-next Fluent layout for Animes + AnimeThemes/Hikka Importer, Artists, Unbound files/tracks. */
+
+import { createPosterEl, fmtBytes, fmtDuration, h, icon } from "../core/dom.js";
+import { t } from "../i18n/uk.js";
+import { getAllTracksFlat, getServerNowMs, store, subscribe } from "../core/store.js";
+import { apiRequest, fetchCatalog } from "../core/api.js";
+import { apiUrl, mediaUrl } from "../core/config.js";
+import {
+  buildPaginationSequence,
+  compareUk,
+  filterAdminAnimes,
+  filterAdminArtists,
+  filterAdminUnbound,
+  formatCooldownRemaining,
+  getAnimeCooldownRemainingSec,
+  groupAnimeTracksForAdmin,
+  paginateItems,
+} from "../core/catalog-logic.js";
+import { openConfirmDialog } from "../components/dialog.js";
+import { openYtmVersionModal } from "../components/ytm-version-modal.js";
+import { createAdminCooldownsCard } from "../components/cooldown-manager.js";
+import { getTrackYtmUrl, renderAnimeLink, renderMetaLinks, tickCooldownBadges, typeChipClass, typeDividerClass } from "../components/anime-cards.js";
+import { showToast } from "../components/toast.js";
+import {
+  openBindDialog,
+  openEditAnimeModal,
+  openEditArtistModal,
+  openLinkTracksModal,
+  openRenameFileModal,
+  openTrackFormModal,
+} from "./admin-modals.js";
+import { createOstOverviewController } from "./admin-ost-overview.js";
+
+export function mountAdminView(container) {
+  let activeTab = "animes"; // animes | overview | artists | unbound
+  let importerTab = "season"; // season | search | mal-list
+  let unboundData = { files: [], tracksWithoutArtist: [], tracksNotFoundOnYtm: [] };
+  let hikkaPreview = null;
+  let seasonResult = null;
+  let selectedSeasonIds = new Set();
+  let atSearchQuery = "";
+  let atSearchEnrich = true;
+  let atSearchItems = [];
+  const expandedAdminAnimes = new Set();
+  const expandedAdminArtists = new Set();
+  let animeSearchQuery = "";
+  let animePage = 1;
+  let animePageSize = 12;
+  let artistSearchQuery = "";
+  let artistPage = 1;
+  let artistPageSize = 16;
+  let unboundSearchQuery = "";
+  const unboundPages = { files: 1, notFound: 1, noArtist: 1 };
+  const UNBOUND_PAGE_SIZE = 10;
+  let overviewNeedsRefresh = false;
+  const ostOverview = createOstOverviewController({
+    onCountsChanged: () => renderTabsHeader(),
+  });
+
+  const scrollToToolbarIfNeeded = (el) => {
+    if (!el || typeof el.getBoundingClientRect !== "function") return;
+    const rect = el.getBoundingClientRect();
+    if (rect.top < 72) {
+      el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  };
+
+  const createAdminMetaSyncButton = ({
+    label,
+    title,
+    iconName = "sync",
+    btnClass = "btn sm",
+    busyText = null,
+    endpoint,
+    onDone,
+    formatToast,
+  }) => {
+    const btn = h(
+      "button",
+      {
+        type: "button",
+        class: btnClass,
+        title,
+        onclick: async () => {
+          btn.disabled = true;
+          if (busyText) btn.textContent = busyText;
+          try {
+            const res = await apiRequest(endpoint, { method: "POST" });
+            await fetchCatalog();
+            if (typeof onDone === "function") onDone();
+            const msg = formatToast(res);
+            showToast(msg.text, msg.kind);
+          } catch (err) {
+            showToast(err.message || "Не вдалося оновити метадані", "err");
+          } finally {
+            btn.disabled = false;
+            btn.replaceChildren(icon(iconName, "sm"), label);
+          }
+        },
+      },
+      icon(iconName, "sm"),
+      label,
+    );
+    return btn;
+  };
+
+  const createAdminSearchToolbar = ({
+    id,
+    label,
+    placeholder,
+    value = "",
+    onInput,
+    onCollapseAll = null,
+    extraActions = [],
+  }) => {
+    const input = h("input", {
+      id,
+      type: "search",
+      class: "textbox admin-search-input",
+      value,
+      placeholder,
+      autocomplete: "off",
+      spellcheck: "false",
+    });
+    const clearBtn = h(
+      "button",
+      {
+        type: "button",
+        class: "btn subtle icon-only sm admin-search-clear",
+        title: "Очистити пошук",
+        "aria-label": "Очистити пошук",
+        hidden: !value,
+        onclick: () => {
+          input.value = "";
+          clearBtn.hidden = true;
+          onInput("");
+          input.focus();
+        },
+      },
+      icon("dismiss", "sm"),
+    );
+    const countEl = h("span", { class: "field-hint admin-list-count" });
+    const collapseBtn = onCollapseAll
+      ? h(
+          "button",
+          {
+            type: "button",
+            class: "btn subtle sm",
+            hidden: true,
+            onclick: onCollapseAll,
+          },
+          "Згорнути всі",
+        )
+      : null;
+
+    input.addEventListener("input", () => {
+      const next = input.value;
+      clearBtn.hidden = !next.trim();
+      onInput(next);
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && input.value) {
+        e.preventDefault();
+        input.value = "";
+        clearBtn.hidden = true;
+        onInput("");
+      }
+    });
+
+    const el = h(
+      "div",
+      { class: "card admin-list-toolbar" },
+      h("label", { class: "visually-hidden", for: id }, label),
+      h(
+        "div",
+        { class: "admin-search-box" },
+        h("span", { class: "admin-search-icon", "aria-hidden": "true" }, icon("search", "sm")),
+        input,
+        clearBtn,
+      ),
+      h("div", { class: "admin-toolbar-meta" }, countEl, collapseBtn, ...(extraActions || [])),
+    );
+
+    return {
+      el,
+      input,
+      countEl,
+      clearBtn,
+      collapseBtn,
+      syncMeta: (text, openCount = 0) => {
+        countEl.textContent = text;
+        clearBtn.hidden = !input.value.trim();
+        if (collapseBtn) collapseBtn.hidden = openCount <= 0;
+      },
+    };
+  };
+
+  const renderAdminPagination = (
+    hostEl,
+    {
+      page,
+      totalPages,
+      totalItems,
+      startIndex,
+      endIndex,
+      pageSize,
+      pageSizeOptions = null,
+      ariaLabel = "Навігація по сторінках",
+      selectId = null,
+      onPageChange,
+      onPageSizeChange = null,
+      scrollTarget = null,
+    },
+  ) => {
+    const minSize = pageSizeOptions ? Math.min(...pageSizeOptions) : pageSize;
+    const showSizePicker = Boolean(pageSizeOptions && onPageSizeChange && totalItems > minSize);
+    if (totalItems === 0 || (totalPages <= 1 && !showSizePicker)) {
+      hostEl.replaceChildren();
+      return;
+    }
+
+    const go = (nextPage) => {
+      if (nextPage === page || nextPage < 1 || nextPage > totalPages) return;
+      onPageChange(nextPage);
+      if (scrollTarget) scrollToToolbarIfNeeded(scrollTarget);
+    };
+
+    const pageControls =
+      totalPages > 1
+        ? h(
+            "div",
+            { class: "admin-pagination-pages" },
+            h(
+              "button",
+              {
+                type: "button",
+                class: "btn sm",
+                disabled: page <= 1,
+                "aria-label": "Попередня сторінка",
+                onclick: () => go(page - 1),
+              },
+              "←",
+            ),
+            ...buildPaginationSequence(page, totalPages).map((entry) => {
+              if (entry === "ellipsis") {
+                return h("span", { class: "admin-page-ellipsis", "aria-hidden": "true" }, "…");
+              }
+              const isCurrent = entry === page;
+              return h(
+                "button",
+                {
+                  type: "button",
+                  class: `btn sm admin-page-btn${isCurrent ? " accent" : ""}`,
+                  "aria-current": isCurrent ? "page" : null,
+                  onclick: () => go(entry),
+                },
+                String(entry),
+              );
+            }),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "btn sm",
+                disabled: page >= totalPages,
+                "aria-label": "Наступна сторінка",
+                onclick: () => go(page + 1),
+              },
+              "→",
+            ),
+          )
+        : null;
+
+    let sizePicker = null;
+    if (showSizePicker) {
+      const sel = h(
+        "select",
+        {
+          id: selectId || undefined,
+          class: "select admin-page-size",
+          "aria-label": "Елементів на сторінці",
+          onchange: (e) => {
+            const val = parseInt(e.target.value, 10);
+            if (Number.isFinite(val) && val > 0) onPageSizeChange(val);
+          },
+        },
+        ...pageSizeOptions.map((opt) =>
+          h("option", { value: String(opt), selected: opt === pageSize }, `${opt} / стор.`),
+        ),
+      );
+      sizePicker = sel;
+    }
+
+    hostEl.replaceChildren(
+      h(
+        "nav",
+        { class: "admin-pagination", "aria-label": ariaLabel },
+        h("span", { class: "field-hint admin-page-info" }, `Показано ${startIndex}–${endIndex} з ${totalItems}`),
+        pageControls,
+        sizePicker,
+      ),
+    );
+  };
+
+  const isAnimeInCatalog = (entry) => {
+    const animes = store.catalog.animes || [];
+    if (entry.malId && animes.some((a) => a.malId === entry.malId)) return true;
+    const normTitle = (entry.title || "").trim().toLowerCase();
+    if (normTitle && animes.some((a) => (a.title || "").trim().toLowerCase() === normTitle)) return true;
+    return false;
+  };
+
+  const tabContent = h("div", { class: "admin-stack" });
+  const tabsWrap = h("div", { class: "selector-bar", role: "tablist" });
+
+  const loadUnbound = async () => {
+    try {
+      unboundData = await apiRequest("/api/files/unbound");
+      if (activeTab === "unbound") renderActiveTab();
+    } catch {}
+  };
+
+  const renderAudioSourceBadge = (tr) => {
+    if (tr.audioSource === "local") {
+      return h(
+        "span",
+        { class: "badge success", title: tr.audioFilename || "Локальний файл" },
+        icon("fileMusic", "sm"),
+        "Файл",
+      );
+    }
+    if (tr.audioSource === "ytm") {
+      const ytmHref = getTrackYtmUrl(tr);
+      if (ytmHref) {
+        return h(
+          "a",
+          {
+            href: ytmHref,
+            target: "_blank",
+            rel: "noopener noreferrer",
+            class: "badge icon-badge ytm",
+            title: "YouTube Music — посилання закріплено (відкрити)",
+            "aria-label": "YouTube Music — відкрити",
+          },
+          icon("ytm", "sm"),
+        );
+      }
+      return h(
+        "span",
+        { class: "badge icon-badge ytm", title: "YouTube Music — закріплено", "aria-label": "YouTube Music" },
+        icon("ytm", "sm"),
+      );
+    }
+    if (tr.audioSource === "none") {
+      return h(
+        "button",
+        {
+          type: "button",
+          class: "badge icon-badge critical ytm-missing",
+          title: "Не знайдено на YouTube Music — натисніть, щоб обрати версію",
+          "aria-label": "Не знайдено на YouTube Music",
+          onclick: () => openYtmVersionModal(tr, { onUpdated: renderActiveTab }),
+        },
+        icon("error", "sm"),
+      );
+    }
+    return h(
+      "button",
+      {
+        type: "button",
+        class: "badge icon-badge ytm-auto",
+        title: "Автопошук YouTube Music (посилання ще не закріплено) — натисніть, щоб обрати вручну",
+        "aria-label": "Автопошук YouTube Music",
+        onclick: () => openYtmVersionModal(tr, { onUpdated: renderActiveTab }),
+      },
+      icon("search", "sm"),
+    );
+  };
+
+  // ── AnimeThemes.moe + Hikka Multi-Mode Importer Card ────────────────────
+  const renderAnimeThemesImporter = () => {
+    const subBody = h("div", { style: { display: "grid", gap: "12px", padding: "0 16px 16px" } });
+
+    if (importerTab === "season") {
+      const curYear = new Date().getFullYear();
+      const yearInput = h("input", {
+        type: "number",
+        class: "textbox",
+        min: "1970",
+        max: "2035",
+        value: String(seasonResult?.year || curYear),
+        style: { width: "110px", flex: "none" },
+      });
+      const seasonSel = h(
+        "select",
+        { class: "select", style: { width: "155px", flex: "none" } },
+        h("option", { value: "Winter" }, "Зима (Winter)"),
+        h("option", { value: "Spring" }, "Весна (Spring)"),
+        h("option", { value: "Summer" }, "Літо (Summer)"),
+        h("option", { value: "Fall" }, "Осінь (Fall)"),
+      );
+      seasonSel.value = seasonResult?.season || "Spring";
+      const enrichCheck = h("input", { type: "checkbox", checked: true });
+
+      const loadBtn = h("button", { type: "submit", class: "btn accent" }, icon("download", "sm"), "Завантажити сезон");
+      const form = h(
+        "form",
+        {
+          class: "inline-row",
+          onsubmit: async (e) => {
+            e.preventDefault();
+            loadBtn.disabled = true;
+            loadBtn.textContent = "Завантаження…";
+            try {
+              seasonResult = await apiRequest(
+                `/api/admin/animethemes/season?year=${encodeURIComponent(yearInput.value)}&season=${encodeURIComponent(seasonSel.value)}&page=1&pageSize=30`,
+              );
+              selectedSeasonIds = new Set(
+                (seasonResult.items || [])
+                  .filter((it) => !it.alreadyExists && (it.themesDeferred || (it.themes || []).length > 0))
+                  .map((it) => String(it.animethemesId || it.malId || it.anilistId || it.title)),
+              );
+              renderActiveTab();
+            } catch (err) {
+              showToast(err.message, "err");
+            } finally {
+              loadBtn.disabled = false;
+              loadBtn.replaceChildren(icon("download", "sm"), "Завантажити сезон");
+            }
+          },
+        },
+        yearInput,
+        seasonSel,
+        loadBtn,
+        h("label", { class: "check-row" }, enrichCheck, "Підтягувати укр. назви з Hikka"),
+      );
+
+      subBody.appendChild(form);
+
+      if (seasonResult?.items?.length) {
+        const importSelectedBtn = h(
+          "button",
+          {
+            type: "button",
+            class: "btn accent sm",
+            disabled: selectedSeasonIds.size === 0,
+            onclick: async () => {
+              const entries = seasonResult.items.filter((it) =>
+                selectedSeasonIds.has(String(it.animethemesId || it.malId || it.anilistId || it.title)),
+              );
+              if (!entries.length) return;
+              importSelectedBtn.disabled = true;
+              importSelectedBtn.textContent = `Імпорт (${entries.length})…`;
+              try {
+                const res = await apiRequest("/api/admin/animethemes/import-batch", {
+                  method: "POST",
+                  body: { entries, enrichHikka: enrichCheck.checked },
+                });
+                const tracksAdded = (res.imported || []).reduce((s, x) => s + (x.tracksAdded || 0), 0);
+                showToast(
+                  `Імпортовано аніме: ${res.imported?.length || 0}, нових треків: ${tracksAdded}`,
+                  "ok",
+                  4500,
+                );
+                await fetchCatalog();
+                seasonResult = null;
+                selectedSeasonIds.clear();
+                renderActiveTab();
+              } catch (err) {
+                showToast(err.message, "err");
+                importSelectedBtn.disabled = false;
+                importSelectedBtn.textContent = `Імпортувати обрані (${selectedSeasonIds.size})`;
+              }
+            },
+          },
+          `Імпортувати обрані (${selectedSeasonIds.size})`,
+        );
+
+        subBody.appendChild(
+          h(
+            "div",
+            { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+            h(
+              "span",
+              { class: "field-hint" },
+              `Знайдено: ${seasonResult.items.length} аніме (${seasonResult.season} ${seasonResult.year})`,
+            ),
+            h(
+              "div",
+              { class: "row-actions" },
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: "btn sm",
+                  onclick: () => {
+                    selectedSeasonIds = new Set(
+                      seasonResult.items.map((it) =>
+                        String(it.animethemesId || it.malId || it.anilistId || it.title),
+                      ),
+                    );
+                    renderActiveTab();
+                  },
+                },
+                "Обрати всі",
+              ),
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: "btn sm",
+                  onclick: () => {
+                    selectedSeasonIds.clear();
+                    renderActiveTab();
+                  },
+                },
+                "Зняти всі",
+              ),
+              importSelectedBtn,
+            ),
+          ),
+        );
+
+        subBody.appendChild(
+          h(
+            "div",
+            { class: "season-grid" },
+            ...seasonResult.items.map((it) => {
+              const idKey = String(it.animethemesId || it.malId || it.anilistId || it.title);
+              const cb = h("input", {
+                type: "checkbox",
+                checked: selectedSeasonIds.has(idKey),
+                onchange: () => {
+                  if (cb.checked) selectedSeasonIds.add(idKey);
+                  else selectedSeasonIds.delete(idKey);
+                  renderActiveTab();
+                },
+              });
+              return h(
+                "label",
+                { class: "season-item" },
+                cb,
+                createPosterEl(it.poster, it.title, "thumb poster"),
+                h(
+                  "div",
+                  { class: "row-main" },
+                  h("strong", null, it.title),
+                  h(
+                    "div",
+                    { style: { display: "flex", gap: "4px", flexWrap: "wrap", marginTop: "4px" } },
+                    it.themesDeferred
+                      ? h("span", { class: "badge accent" }, "OP/ED з Hikka")
+                      : h("span", { class: "badge" }, `OP/ED: ${(it.themes || []).length}`),
+                    it.malId ? h("span", { class: "badge" }, `MAL ${it.malId}`) : null,
+                    isAnimeInCatalog(it) ? h("span", { class: "badge success" }, "Вже в базі") : null,
+                  ),
+                ),
+              );
+            }),
+          ),
+        );
+      }
+    } else if (importerTab === "search") {
+      const qInput = h("input", {
+        type: "search",
+        class: "textbox",
+        value: atSearchQuery,
+        placeholder: "Назва аніме англійською або українською (напр. Chainsaw Man)…",
+        oninput: (e) => {
+          atSearchQuery = e.target.value;
+        },
+      });
+      const enrichCheck = h("input", {
+        type: "checkbox",
+        checked: atSearchEnrich,
+        onchange: (e) => {
+          atSearchEnrich = e.target.checked;
+        },
+      });
+      const searchBtn = h("button", { type: "submit", class: "btn accent" }, icon("search", "sm"), "Шукати");
+      subBody.appendChild(
+        h(
+          "form",
+          {
+            class: "inline-row",
+            onsubmit: async (e) => {
+              e.preventDefault();
+              atSearchQuery = qInput.value.trim();
+              if (!atSearchQuery) return;
+              searchBtn.disabled = true;
+              try {
+                const res = await apiRequest(
+                  `/api/admin/animethemes/search?q=${encodeURIComponent(atSearchQuery)}&limit=12`,
+                );
+                atSearchItems = res.items || [];
+                renderActiveTab();
+              } catch (err) {
+                showToast(err.message, "err");
+              } finally {
+                searchBtn.disabled = false;
+              }
+            },
+          },
+          qInput,
+          searchBtn,
+          h("label", { class: "check-row" }, enrichCheck, "Укр. назва з Hikka"),
+        ),
+      );
+      if (atSearchItems.length) {
+        subBody.appendChild(
+          h(
+            "div",
+            { style: { display: "grid", gap: "4px" } },
+            ...atSearchItems.map((it) => {
+              const exists = isAnimeInCatalog(it);
+              return h(
+                "div",
+                { class: "list-row" },
+                createPosterEl(it.poster, it.title, "thumb poster"),
+                h(
+                  "div",
+                  { class: "row-main" },
+                  h("strong", null, it.title),
+                  h(
+                    "small",
+                    null,
+                    `${it.year || ""} ${it.season || ""} · ${
+                      it.themesDeferred ? "OP/ED завантажаться при імпорті" : `Треків OP/ED: ${(it.themes || []).length}`
+                    }${it.malId ? ` · MAL #${it.malId}` : ""}`,
+                  ),
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: `btn sm ${exists ? "" : "accent"}`,
+                    onclick: async (e) => {
+                      const btn = e.currentTarget;
+                      btn.disabled = true;
+                      try {
+                        const res = await apiRequest("/api/admin/animethemes/import-batch", {
+                          method: "POST",
+                          body: { entries: [it], enrichHikka: atSearchEnrich },
+                        });
+                        const added = res.imported?.[0]?.tracksAdded || 0;
+                        it.alreadyExists = true;
+                        showToast(`Імпортовано «${it.title}» (+${added} треків)`, "ok");
+                        await fetchCatalog();
+                        renderActiveTab();
+                      } catch (err) {
+                        showToast(err.message, "err");
+                        btn.disabled = false;
+                      }
+                    },
+                  },
+                  exists ? "Оновити треки" : "Імпортувати",
+                ),
+              );
+            }),
+          ),
+        );
+      }
+    } else if (importerTab === "mal-list") {
+      const area = h("textarea", {
+        class: "textarea",
+        placeholder: "Вставте MAL ID через кому або з нового рядка, напр.:\n5114, 14719, 1535, 16498",
+      });
+      const withThemes = h("input", { type: "checkbox", checked: true });
+      const runBtn = h("button", { type: "submit", class: "btn accent" }, icon("download", "sm"), "Імпортувати список");
+      subBody.appendChild(
+        h(
+          "form",
+          {
+            style: { display: "grid", gap: "10px" },
+            onsubmit: async (e) => {
+              e.preventDefault();
+              const ids = area.value
+                .split(/[\s,;]+/)
+                .map((x) => parseInt(x.trim(), 10))
+                .filter((n) => Number.isFinite(n) && n > 0);
+              if (!ids.length) {
+                showToast("Введіть хоча б один числовий MAL ID", "err");
+                return;
+              }
+              runBtn.disabled = true;
+              runBtn.textContent = `Імпорт (${ids.length})…`;
+              try {
+                const res = await apiRequest("/api/admin/animethemes/import-mal-list", {
+                  method: "POST",
+                  body: { malIds: ids, importThemes: withThemes.checked },
+                });
+                const addedTracks = (res.imported || []).reduce((s, x) => s + (x.tracksAdded || 0), 0);
+                showToast(
+                  `Готово! Аніме: ${res.imported?.length || 0}, треків: +${addedTracks}${
+                    res.errors?.length ? `, помилок: ${res.errors.length}` : ""
+                  }`,
+                  "ok",
+                  4500,
+                );
+                area.value = "";
+                await fetchCatalog();
+                renderActiveTab();
+              } catch (err) {
+                showToast(err.message, "err");
+              } finally {
+                runBtn.disabled = false;
+                runBtn.replaceChildren(icon("download", "sm"), "Імпортувати список");
+              }
+            },
+          },
+          area,
+          h(
+            "div",
+            { style: { display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
+            h("label", { class: "check-row" }, withThemes, "Одразу парсити OP/ED з AnimeThemes / Hikka"),
+            runBtn,
+          ),
+        ),
+      );
+    }
+
+    return h(
+      "section",
+      { class: "card" },
+      h(
+        "div",
+        { class: "card-head" },
+        h(
+          "div",
+          null,
+          h("h2", null, icon("download"), "Парсер бази: AnimeThemes.moe + Hikka"),
+          h("p", { class: "field-hint" }, "Автоматично парсить аніме, OP/ED та виконавців; звук підтягнеться з YouTube Music автоматично."),
+        ),
+        h(
+          "div",
+          { class: "segmented", role: "tablist" },
+          ...[
+            { id: "season", label: "Сезон / рік" },
+            { id: "search", label: "Пошук за назвою" },
+            { id: "mal-list", label: "Список MAL ID" },
+          ].map((tb) =>
+            h(
+              "button",
+              {
+                type: "button",
+                role: "tab",
+                "aria-selected": String(importerTab === tb.id),
+                onclick: () => {
+                  importerTab = tb.id;
+                  renderActiveTab();
+                },
+              },
+              tb.label,
+            ),
+          ),
+        ),
+      ),
+      subBody,
+    );
+  };
+
+  // ── Tab 1: Animes ────────────────────────────────────────────────────────
+  let animesView = null;
+  const ensureAnimesView = () => {
+    if (animesView) return animesView;
+
+    const importerSlot = h("div");
+    const hikkaPreviewSlot = h("div");
+    const malInput = h("input", { type: "number", class: "textbox", min: "1", placeholder: "Напр. 5114 або 14719" });
+    const fetchHikkaBtn = h("button", { type: "submit", class: "btn accent" }, icon("search", "sm"), "Завантажити");
+    const importThemesCb = h("input", { type: "checkbox", checked: true });
+
+    const renderHikkaPreview = () => {
+      if (!hikkaPreview) {
+        hikkaPreviewSlot.replaceChildren();
+        return;
+      }
+      hikkaPreviewSlot.replaceChildren(
+        h(
+          "div",
+          { class: "hikka-preview" },
+          createPosterEl(hikkaPreview.poster, hikkaPreview.title, "thumb poster"),
+          h(
+            "div",
+            { class: "hikka-preview-info" },
+            h("strong", null, hikkaPreview.titleUa || hikkaPreview.title),
+            hikkaPreview.titleUa ? h("span", { class: "field-hint" }, hikkaPreview.title) : null,
+            h(
+              "div",
+              { style: { display: "flex", gap: "6px", flexWrap: "wrap" } },
+              h("span", { class: "badge" }, `MAL #${hikkaPreview.malId}`),
+              h("span", { class: "badge accent" }, `OP/ED: ${(hikkaPreview.themesPreview || []).length}`),
+              hikkaPreview.alreadyExists ? h("span", { class: "badge caution" }, "Дублікат — уже є в каталозі!") : null,
+            ),
+            h("label", { class: "check-row" }, importThemesCb, "Також імпортувати OP/ED"),
+            h(
+              "div",
+              { class: "row-actions", style: { marginTop: "4px" } },
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: "btn sm accent",
+                  disabled: hikkaPreview.alreadyExists,
+                  onclick: async () => {
+                    try {
+                      const res = await apiRequest("/api/animes", {
+                        method: "POST",
+                        body: {
+                          malId: hikkaPreview.malId,
+                          hikkaSlug: hikkaPreview.hikkaSlug,
+                          title: hikkaPreview.title,
+                          titleUa: hikkaPreview.titleUa,
+                          poster: hikkaPreview.poster,
+                          importThemes: importThemesCb.checked,
+                        },
+                      });
+                      const added = res.themesSync?.tracksAdded || 0;
+                      showToast(`Аніме додано!${added ? ` (+${added} OP/ED)` : ""}`, "ok");
+                      hikkaPreview = null;
+                      renderHikkaPreview();
+                      await fetchCatalog();
+                      renderAnimesList();
+                    } catch (err) {
+                      showToast(err.message, "err");
+                    }
+                  },
+                },
+                "Додати в базу",
+              ),
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: "btn sm",
+                  onclick: () => {
+                    hikkaPreview = null;
+                    renderHikkaPreview();
+                  },
+                },
+                "Скинути",
+              ),
+            ),
+          ),
+        ),
+      );
+    };
+
+    const hikkaForm = h(
+      "form",
+      {
+        class: "inline-row",
+        onsubmit: async (e) => {
+          e.preventDefault();
+          const mid = parseInt(malInput.value, 10);
+          if (!mid || mid <= 0) return;
+          fetchHikkaBtn.disabled = true;
+          try {
+            hikkaPreview = await apiRequest(`/api/hikka/anime/${mid}`);
+            renderHikkaPreview();
+          } catch (err) {
+            showToast(err.message, "err");
+          } finally {
+            fetchHikkaBtn.disabled = false;
+          }
+        },
+      },
+      malInput,
+      fetchHikkaBtn,
+    );
+
+    const manTitle = h("input", { type: "text", class: "textbox", required: true, placeholder: "Назва EN / Romaji *" });
+    const manTitleUa = h("input", { type: "text", class: "textbox", placeholder: "Українська назва" });
+    const manPosterFile = h("input", { type: "file", accept: "image/*" });
+    const manualForm = h(
+      "form",
+      {
+        style: { display: "grid", gap: "9px" },
+        onsubmit: async (e) => {
+          e.preventDefault();
+          const fd = new FormData();
+          fd.append("title", manTitle.value.trim());
+          if (manTitleUa.value.trim()) fd.append("titleUa", manTitleUa.value.trim());
+          if (manPosterFile.files?.[0]) fd.append("poster", manPosterFile.files[0]);
+          try {
+            await apiRequest("/api/animes/manual", { method: "POST", body: fd });
+            showToast("Аніме створено!", "ok");
+            manualForm.reset();
+            await fetchCatalog();
+            renderAnimesList();
+          } catch (err) {
+            showToast(err.message, "err");
+          }
+        },
+      },
+      manTitle,
+      manTitleUa,
+      manPosterFile,
+      h("button", { type: "submit", class: "btn accent", style: { justifySelf: "start" } }, icon("add", "sm"), "Створити вручну"),
+    );
+
+    const syncAllMissingAnimeMetaBtn = createAdminMetaSyncButton({
+      label: "Оновити інфу",
+      title: "Підтягнути відсутні жанри, студії, формат, епізоди та роки з Hikka / AniList",
+      btnClass: "btn subtle sm",
+      busyText: "Оновлення…",
+      endpoint: "/api/admin/animes/sync-metadata-missing",
+      onDone: renderAnimesList,
+      formatToast: (res) => ({
+        text: `Метадані аніме: оновлено ${res.updated ?? 0} з ${res.processed ?? 0}`,
+        kind: (res.updated ?? 0) > 0 ? "ok" : "info",
+      }),
+    });
+
+    const toolbar = createAdminSearchToolbar({
+      id: "admin-animes-search",
+      label: "Пошук доданих аніме та треків",
+      placeholder: "Пошук доданих аніме, треків, виконавців або MAL ID…",
+      value: animeSearchQuery,
+      onInput: (next) => {
+        animeSearchQuery = next;
+        animePage = 1;
+        renderAnimesList();
+      },
+      onCollapseAll: () => {
+        expandedAdminAnimes.clear();
+        renderAnimesList();
+      },
+      extraActions: [syncAllMissingAnimeMetaBtn],
+    });
+
+    const listEl = h("div", { class: "admin-list" });
+    const paginationEl = h("div");
+
+    const formsGrid = h(
+      "div",
+      { class: "admin-forms-grid" },
+      h(
+        "section",
+        { class: "card admin-form-card" },
+        h("h3", null, icon("globe", "sm"), "Імпорт одного аніме (Hikka MAL ID)"),
+        hikkaForm,
+        hikkaPreviewSlot,
+      ),
+      h(
+        "section",
+        { class: "card admin-form-card" },
+        h("h3", null, icon("add", "sm"), "Додати аніме вручну"),
+        manualForm,
+      ),
+    );
+
+    const root = h("div", { class: "admin-stack" }, importerSlot, formsGrid, toolbar.el, listEl, paginationEl);
+    animesView = { root, importerSlot, renderHikkaPreview, toolbar, listEl, paginationEl };
+    return animesView;
+  };
+
+  const renderAnimesList = () => {
+    const view = ensureAnimesView();
+    const allAnimes = store.catalog.animes || [];
+    const validAnimeIds = new Set(allAnimes.map((a) => a.id));
+    for (const id of expandedAdminAnimes) {
+      if (!validAnimeIds.has(id)) expandedAdminAnimes.delete(id);
+    }
+    const totalAll = allAnimes.length;
+    const filtered = filterAdminAnimes(allAnimes, animeSearchQuery);
+    const paged = paginateItems(filtered, animePage, animePageSize);
+    animePage = paged.page;
+
+    const queryActive = Boolean(animeSearchQuery.trim());
+    const countLabel = queryActive
+      ? `Знайдено: ${filtered.length} з ${totalAll}`
+      : `Усього тайтлів: ${totalAll}`;
+    view.toolbar.syncMeta(countLabel, expandedAdminAnimes.size);
+
+    const nowMs = getServerNowMs();
+    const animeCards = paged.items.length
+      ? paged.items.map(({ anime, matchedTrackCount }) => {
+          const isOpen = expandedAdminAnimes.has(anime.id);
+          const groups = isOpen ? groupAnimeTracksForAdmin(anime.tracks || []) : [];
+          const animeCdRem = getAnimeCooldownRemainingSec(anime.id, store.radio, nowMs);
+          const toggleAnime = () => {
+            if (expandedAdminAnimes.has(anime.id)) expandedAdminAnimes.delete(anime.id);
+            else expandedAdminAnimes.add(anime.id);
+            renderAnimesList();
+          };
+
+          const labelText = anime.displayTitle || anime.title;
+
+          return h(
+            "article",
+            { class: `card expander admin-anime-card${isOpen ? " is-open" : ""}` },
+            h(
+              "div",
+              { class: "admin-anime-top" },
+              h("button", {
+                type: "button",
+                class: "catalog-card-hitarea",
+                "aria-expanded": String(isOpen),
+                "aria-label": `${isOpen ? "Згорнути" : "Розгорнути"} ${labelText}`,
+                onclick: toggleAnime,
+              }),
+              h(
+                "div",
+                { class: "admin-anime-head" },
+                createPosterEl(anime.poster, anime.displayTitle, "thumb poster lg"),
+                h(
+                  "div",
+                  { class: "catalog-anime-info" },
+                  h("h2", null, labelText),
+                  anime.titleUa && anime.title !== anime.titleUa ? h("p", null, anime.title) : null,
+                  h(
+                    "div",
+                    { class: "anime-card-badges" },
+                    h("span", { class: "badge" }, `Треків: ${(anime.tracks || []).length}`),
+                    anime.malId ? h("span", { class: "badge" }, `MAL #${anime.malId}`) : null,
+                    queryActive && matchedTrackCount > 0
+                      ? h("span", { class: "badge accent" }, `Збігів у треках: ${matchedTrackCount}`)
+                      : null,
+                    animeCdRem > 0
+                      ? h(
+                          "span",
+                          {
+                            class: "badge caution num",
+                            dataset: { animeCd: anime.id },
+                            title: "Активний кулдаун тайтлу",
+                          },
+                          icon("history", "sm"),
+                          h("span", { class: "cd-val" }, formatCooldownRemaining(animeCdRem)),
+                        )
+                      : null,
+                  ),
+                ),
+              ),
+              h(
+                "div",
+                { class: "row-actions admin-anime-actions" },
+                animeCdRem > 0
+                  ? h(
+                      "button",
+                      {
+                        type: "button",
+                        class: "btn sm",
+                        title: "Зняти кулдаун із цього тайтлу",
+                        onclick: async () => {
+                          try {
+                            await apiRequest(`/api/admin/radio/anime-cooldowns/${encodeURIComponent(anime.id)}`, {
+                              method: "DELETE",
+                            });
+                            showToast(`Кулдаун тайтлу знято: «${anime.displayTitle || anime.title}»`, "ok");
+                          } catch (err) {
+                            showToast(err.message || "Не вдалося зняти кулдаун", "err");
+                          }
+                        },
+                      },
+                      icon("history", "sm"),
+                      "Зняти КД",
+                    )
+                  : null,
+                createAdminMetaSyncButton({
+                  label: "Інфа",
+                  title: "Оновити жанри, рік, формат, епізоди і студію з Hikka / AniList",
+                  iconName: "info",
+                  endpoint: `/api/animes/${encodeURIComponent(anime.id)}/sync-metadata`,
+                  onDone: renderAnimesList,
+                  formatToast: (res) => ({
+                    text: res.updated ? "Метадані аніме оновлено!" : "Нових даних не знайдено",
+                    kind: res.updated ? "ok" : "info",
+                  }),
+                }),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn sm",
+                    title: "Допарсити OP/ED з AnimeThemes / Hikka",
+                    onclick: async (e) => {
+                      const btn = e.currentTarget;
+                      btn.disabled = true;
+                      try {
+                        const res = await apiRequest(
+                          `/api/animes/${encodeURIComponent(anime.id)}/sync-animethemes`,
+                          { method: "POST" },
+                        );
+                        showToast(`Синхронізовано: +${res.tracksAdded} нових, оновлено ${res.tracksUpdated}`, "ok");
+                        await fetchCatalog();
+                        expandedAdminAnimes.add(anime.id);
+                        renderAnimesList();
+                      } catch (err) {
+                        showToast(err.message, "err");
+                      } finally {
+                        btn.disabled = false;
+                      }
+                    },
+                  },
+                  icon("refresh", "sm"),
+                  "AnimeThemes",
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn sm accent",
+                    onclick: () => openTrackFormModal({ animeId: anime.id, onSaved: renderAnimesList }),
+                  },
+                  icon("add", "sm"),
+                  "Трек",
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn icon-only sm",
+                    title: t.common.edit,
+                    "aria-label": t.common.edit,
+                    onclick: () => openEditAnimeModal(anime, renderAnimesList),
+                  },
+                  icon("edit", "sm"),
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn danger icon-only sm",
+                    title: t.common.delete,
+                    "aria-label": t.common.delete,
+                    onclick: async () => {
+                      const ok = await openConfirmDialog({
+                        title: `Видалити «${anime.displayTitle}»`,
+                        message: "Видалити аніме та всі його треки? Локальні аудіофайли залишаться в «Неприв'язаних».",
+                        confirmLabel: t.common.delete,
+                      });
+                      if (!ok) return;
+                      try {
+                        await apiRequest(`/api/animes/${encodeURIComponent(anime.id)}`, { method: "DELETE" });
+                        expandedAdminAnimes.delete(anime.id);
+                        showToast("Аніме видалено", "ok");
+                        await Promise.all([fetchCatalog(), loadUnbound()]);
+                        renderAnimesList();
+                      } catch (err) {
+                        showToast(err.message, "err");
+                      }
+                    },
+                  },
+                  icon("delete", "sm"),
+                ),
+              ),
+              h("span", { class: "chev", "aria-hidden": "true" }, icon("chevron-down")),
+            ),
+            isOpen
+              ? h(
+                  "div",
+                  { class: "expander-body" },
+                  groups.length
+                    ? groups.map((g) =>
+                        h(
+                          "div",
+                          { class: "catalog-group" },
+                          h("div", { class: "catalog-group-head" }, g.label),
+                          ...g.sections.map((sec) =>
+                            h(
+                              "div",
+                              { class: "catalog-group" },
+                              h("div", { class: typeDividerClass(sec.typeKey) }, sec.label),
+                              ...sec.tracks.map((tr) => {
+                                const metaBits = [tr.artistDisplay];
+                                if (tr.partTitle) metaBits.push(tr.partTitle);
+                                if (tr.album) metaBits.push(tr.album);
+                                if (tr.episode) metaBits.push(`Епізод ${tr.episode}`);
+
+                                return h(
+                                  "div",
+                                  { class: "list-row admin-track-row" },
+                                  tr.typeLabel
+                                    ? h("span", { class: typeChipClass(tr.type, { muted: true }) }, tr.typeLabel)
+                                    : h("span", { class: "type-chip is-muted" }, "—"),
+                                  h(
+                                    "div",
+                                    { class: "row-main" },
+                                    h("strong", { title: tr.title }, tr.title),
+                                    h("small", { title: metaBits.join(" · ") }, metaBits.join(" · ")),
+                                  ),
+                                  h(
+                                    "div",
+                                    { class: "row-side admin-track-side" },
+                                    renderAudioSourceBadge(tr),
+                                    tr.links?.spotify
+                                      ? h(
+                                          "a",
+                                          {
+                                            href: tr.links.spotify,
+                                            target: "_blank",
+                                            rel: "noopener noreferrer",
+                                            class: "badge icon-badge spotify",
+                                            title: "Відкрити у Spotify",
+                                            "aria-label": "Spotify",
+                                          },
+                                          icon("spotify", "sm"),
+                                        )
+                                      : null,
+                                    h(
+                                      "div",
+                                      { class: "row-actions" },
+                                      h(
+                                        "button",
+                                        {
+                                          type: "button",
+                                          class: "btn sm",
+                                          title: "Обрати або замінити версію на YouTube Music",
+                                          onclick: () => openYtmVersionModal(tr, { onUpdated: renderAnimesList }),
+                                        },
+                                        icon("ytm", "sm"),
+                                        "Версія",
+                                      ),
+                                      tr.audioFileId
+                                        ? h(
+                                            "button",
+                                            {
+                                              type: "button",
+                                              class: "btn sm",
+                                              onclick: async () => {
+                                                try {
+                                                  await apiRequest(`/api/tracks/${encodeURIComponent(tr.id)}/bind-file`, {
+                                                    method: "DELETE",
+                                                  });
+                                                  showToast("Файл відв'язано", "info");
+                                                  await Promise.all([fetchCatalog(), loadUnbound()]);
+                                                  renderAnimesList();
+                                                } catch (err) {
+                                                  showToast(err.message, "err");
+                                                }
+                                              },
+                                            },
+                                            "Відв'язати",
+                                          )
+                                        : h(
+                                            "button",
+                                            {
+                                              type: "button",
+                                              class: "btn sm",
+                                              onclick: async () => {
+                                                await loadUnbound();
+                                                openBindDialog({
+                                                  mode: "from-track",
+                                                  track: tr,
+                                                  animeId: anime.id,
+                                                  unboundFiles: unboundData.files || [],
+                                                  onDone: () => {
+                                                    loadUnbound();
+                                                    renderAnimesList();
+                                                  },
+                                                });
+                                              },
+                                            },
+                                            icon("link", "sm"),
+                                            "Файл",
+                                          ),
+                                      h(
+                                        "button",
+                                        {
+                                          type: "button",
+                                          class: "btn icon-only sm",
+                                          title: t.common.edit,
+                                          "aria-label": t.common.edit,
+                                          onclick: () =>
+                                            openTrackFormModal({
+                                              animeId: anime.id,
+                                              track: tr,
+                                              onSaved: renderAnimesList,
+                                            }),
+                                        },
+                                        icon("edit", "sm"),
+                                      ),
+                                      h(
+                                        "button",
+                                        {
+                                          type: "button",
+                                          class: "btn danger icon-only sm",
+                                          title: t.common.delete,
+                                          "aria-label": t.common.delete,
+                                          onclick: async () => {
+                                            const ok = await openConfirmDialog({
+                                              title: "Видалити трек",
+                                              message: `Видалити трек «${tr.title}»?`,
+                                              confirmLabel: t.common.delete,
+                                            });
+                                            if (!ok) return;
+                                            try {
+                                              await apiRequest(`/api/tracks/${encodeURIComponent(tr.id)}`, {
+                                                method: "DELETE",
+                                              });
+                                              showToast("Трек видалено", "ok");
+                                              await Promise.all([fetchCatalog(), loadUnbound()]);
+                                              renderAnimesList();
+                                            } catch (err) {
+                                              showToast(err.message, "err");
+                                            }
+                                          },
+                                        },
+                                        icon("delete", "sm"),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }),
+                            ),
+                          ),
+                        ),
+                      )
+                    : h("div", { class: "empty" }, h("p", null, "Треків ще немає. Натисніть «AnimeThemes» або «+ Трек».")),
+                )
+              : null,
+          );
+        })
+      : [
+          h(
+            "div",
+            { class: "card empty" },
+            icon(queryActive ? "search" : "library"),
+            h(
+              "p",
+              null,
+              queryActive
+                ? `За запитом «${animeSearchQuery.trim()}» нічого не знайдено.`
+                : "Каталог порожній. Імпортуйте аніме через Hikka або AnimeThemes вище.",
+            ),
+          ),
+        ];
+
+    view.listEl.replaceChildren(...animeCards);
+    renderAdminPagination(view.paginationEl, {
+      ...paged,
+      pageSizeOptions: [12, 24, 48],
+      ariaLabel: "Сторінки списку аніме",
+      selectId: "admin-animes-pagesize",
+      onPageChange: (next) => {
+        animePage = next;
+        renderAnimesList();
+      },
+      onPageSizeChange: (nextSize) => {
+        animePageSize = nextSize;
+        animePage = 1;
+        renderAnimesList();
+      },
+      scrollTarget: view.toolbar.el,
+    });
+  };
+
+  const renderAnimesTab = ({ listOnly = false } = {}) => {
+    const view = ensureAnimesView();
+    if (tabContent.firstChild !== view.root) {
+      tabContent.replaceChildren(view.root);
+    }
+    if (!listOnly) {
+      view.importerSlot.replaceChildren(renderAnimeThemesImporter());
+      view.renderHikkaPreview();
+    }
+    renderAnimesList();
+  };
+
+  // ── Tab 2: Artists ───────────────────────────────────────────────────────
+  let artistsView = null;
+  const ensureArtistsView = () => {
+    if (artistsView) return artistsView;
+
+    const nameIn = h("input", { type: "text", class: "textbox", required: true, placeholder: "Ім'я виконавця *" });
+    const aliasIn = h("input", { type: "text", class: "textbox", placeholder: "Псевдонім (напр. Coda)" });
+    const photoIn = h("input", { type: "text", class: "textbox", placeholder: "Фото (URL)" });
+    const photoFile = h("input", { type: "file", accept: "image/*" });
+
+    const createForm = h(
+      "form",
+      {
+        class: "form-grid",
+        style: { padding: "0 16px 16px" },
+        onsubmit: async (e) => {
+          e.preventDefault();
+          try {
+            if (photoFile.files?.[0]) {
+              const fd = new FormData();
+              fd.append("name", nameIn.value.trim());
+              if (aliasIn.value.trim()) fd.append("alias", aliasIn.value.trim());
+              fd.append("photoFile", photoFile.files[0]);
+              await apiRequest("/api/artists", { method: "POST", body: fd });
+            } else {
+              await apiRequest("/api/artists", {
+                method: "POST",
+                body: {
+                  name: nameIn.value.trim(),
+                  alias: aliasIn.value.trim() || null,
+                  photo: photoIn.value.trim() || null,
+                },
+              });
+            }
+            showToast("Виконавця збережено!", "ok");
+            createForm.reset();
+            await fetchCatalog();
+            renderArtistsList();
+          } catch (err) {
+            showToast(err.message, "err");
+          }
+        },
+      },
+      h("div", { class: "field" }, h("label", { class: "req" }, "Ім'я"), nameIn),
+      h("div", { class: "field" }, h("label", null, "Псевдонім"), aliasIn),
+      h("div", { class: "field" }, h("label", null, "Фото (URL)"), photoIn),
+      h("div", { class: "field" }, h("label", null, "Або завантажити фото"), photoFile),
+      h("div", { class: "span-2" }, h("button", { type: "submit", class: "btn accent" }, icon("add", "sm"), "Додати виконавця")),
+    );
+
+    const syncAllMissingArtistsBtn = createAdminMetaSyncButton({
+      label: "Оновити фото й інфу",
+      title: "Підтягнути відсутні фото, банери й біографії з YTM / Hikka / AniList",
+      btnClass: "btn subtle sm",
+      busyText: "Оновлення…",
+      endpoint: "/api/admin/artists/sync-metadata-missing",
+      onDone: renderArtistsList,
+      formatToast: (res) => ({
+        text: `Метадані виконавців: оновлено ${res.updated ?? 0} з ${res.processed ?? 0}`,
+        kind: (res.updated ?? 0) > 0 ? "ok" : "info",
+      }),
+    });
+
+    const toolbar = createAdminSearchToolbar({
+      id: "admin-artists-search",
+      label: "Пошук доданих виконавців",
+      placeholder: "Пошук виконавця, псевдоніму, треку або аніме…",
+      value: artistSearchQuery,
+      onInput: (next) => {
+        artistSearchQuery = next;
+        artistPage = 1;
+        renderArtistsList();
+      },
+      onCollapseAll: () => {
+        expandedAdminArtists.clear();
+        renderArtistsList();
+      },
+      extraActions: [syncAllMissingArtistsBtn],
+    });
+
+    const listEl = h("div", { class: "admin-list" });
+    const paginationEl = h("div");
+    const createCard = h(
+      "section",
+      { class: "card" },
+      h("div", { class: "card-head" }, h("h2", null, icon("person"), "Додати виконавця")),
+      createForm,
+    );
+
+    const root = h("div", { class: "admin-stack" }, createCard, toolbar.el, listEl, paginationEl);
+    artistsView = { root, toolbar, listEl, paginationEl };
+    return artistsView;
+  };
+
+  const renderArtistsList = () => {
+    const view = ensureArtistsView();
+    const allArtists = store.catalog.artists || [];
+    const validArtistIds = new Set(allArtists.map((a) => a.id));
+    for (const id of expandedAdminArtists) {
+      if (!validArtistIds.has(id)) expandedAdminArtists.delete(id);
+    }
+    const tracksById = new Map(getAllTracksFlat().map((tr) => [tr.id, tr]));
+    const filtered = filterAdminArtists(allArtists, tracksById, artistSearchQuery);
+    const paged = paginateItems(filtered, artistPage, artistPageSize);
+    artistPage = paged.page;
+
+    const queryActive = Boolean(artistSearchQuery.trim());
+    const countLabel = queryActive
+      ? `Знайдено: ${filtered.length} з ${allArtists.length}`
+      : `Усього виконавців: ${allArtists.length}`;
+    view.toolbar.syncMeta(countLabel, expandedAdminArtists.size);
+
+    const artistCards = paged.items.length
+      ? paged.items.map(({ artist: art, tracks: artTracks, matchedTrackCount }) => {
+          const isOpen = expandedAdminArtists.has(art.id);
+          const avatar = art.photo
+            ? h("div", { class: "persona" }, h("img", { src: mediaUrl(art.photo), alt: art.name, loading: "lazy" }))
+            : h("div", { class: "persona" }, (art.alias || art.name || "?").slice(0, 1).toUpperCase());
+
+          const toggleArtist = () => {
+            if (expandedAdminArtists.has(art.id)) expandedAdminArtists.delete(art.id);
+            else expandedAdminArtists.add(art.id);
+            renderArtistsList();
+          };
+
+          const labelText = art.alias || art.name;
+
+          return h(
+            "article",
+            { class: `card expander admin-anime-card admin-artist-card${isOpen ? " is-open" : ""}` },
+            h(
+              "div",
+              { class: "admin-anime-top" },
+              h("button", {
+                type: "button",
+                class: "catalog-card-hitarea",
+                "aria-expanded": String(isOpen),
+                "aria-label": `${isOpen ? "Згорнути" : "Розгорнути"} ${labelText}`,
+                onclick: toggleArtist,
+              }),
+              h(
+                "div",
+                { class: "admin-anime-head" },
+                avatar,
+                h(
+                  "div",
+                  { class: "catalog-anime-info" },
+                  h("h2", null, labelText),
+                  art.alias ? h("p", null, art.name) : null,
+                  h(
+                    "div",
+                    { class: "anime-card-badges" },
+                    h("span", { class: "badge" }, `Треків: ${artTracks.length}`),
+                    queryActive && matchedTrackCount > 0
+                      ? h("span", { class: "badge accent" }, `Збігів у треках: ${matchedTrackCount}`)
+                      : null,
+                  ),
+                ),
+              ),
+              h(
+                "div",
+                { class: "row-actions admin-anime-actions" },
+                createAdminMetaSyncButton({
+                  label: "Інфа",
+                  title: "Підтягнути фото, банер і біографію з YTM / Hikka / AniList",
+                  iconName: "sync",
+                  endpoint: `/api/artists/${encodeURIComponent(art.id)}/sync-metadata`,
+                  onDone: renderArtistsList,
+                  formatToast: (res) => ({
+                    text: res.updated ? "Дані виконавця оновлено!" : "Нових даних не знайдено",
+                    kind: res.updated ? "ok" : "info",
+                  }),
+                }),
+                h(
+                  "button",
+                  { type: "button", class: "btn sm", onclick: () => openLinkTracksModal(art, renderArtistsList) },
+                  icon("link", "sm"),
+                  "Прив'язати треки",
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn icon-only sm",
+                    title: t.common.edit,
+                    "aria-label": t.common.edit,
+                    onclick: () => openEditArtistModal(art, renderArtistsList),
+                  },
+                  icon("edit", "sm"),
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn danger icon-only sm",
+                    title: t.common.delete,
+                    "aria-label": t.common.delete,
+                    onclick: async () => {
+                      const ok = await openConfirmDialog({
+                        title: `Видалити виконавця «${art.name}»`,
+                        message: "Виконавця буде прибрано з усіх треків (решта співвиконавців збережеться).",
+                        confirmLabel: t.common.delete,
+                      });
+                      if (!ok) return;
+                      try {
+                        await apiRequest(`/api/artists/${encodeURIComponent(art.id)}`, { method: "DELETE" });
+                        expandedAdminArtists.delete(art.id);
+                        showToast("Виконавця видалено", "ok");
+                        await fetchCatalog();
+                        renderArtistsList();
+                      } catch (err) {
+                        showToast(err.message, "err");
+                      }
+                    },
+                  },
+                  icon("delete", "sm"),
+                ),
+              ),
+              h("span", { class: "chev", "aria-hidden": "true" }, icon("chevron-down")),
+            ),
+            isOpen
+              ? h(
+                  "div",
+                  { class: "expander-body" },
+                  artTracks.length
+                    ? h(
+                        "div",
+                        { class: "admin-artist-tracks" },
+                        ...artTracks.map((tr) =>
+                          h(
+                            "div",
+                            { class: "list-row admin-track-row" },
+                            tr.typeLabel
+                              ? h("span", { class: typeChipClass(tr.type, { muted: true }) }, tr.typeLabel)
+                              : h("span", { class: "type-chip is-muted" }, "—"),
+                            h(
+                              "div",
+                              { class: "row-main" },
+                              h("strong", { title: tr.title }, tr.title),
+                              h("small", null, renderMetaLinks(tr)),
+                            ),
+                            h(
+                              "div",
+                              { class: "row-side admin-track-side" },
+                              renderAudioSourceBadge(tr),
+                              h(
+                                "div",
+                                { class: "row-actions" },
+                                h(
+                                  "button",
+                                  {
+                                    type: "button",
+                                    class: "btn sm",
+                                    title: "Обрати або замінити версію треку / кліпу",
+                                    onclick: () => openYtmVersionModal(tr, { onUpdated: renderArtistsList }),
+                                  },
+                                  icon("ytm", "sm"),
+                                  "Версія",
+                                ),
+                                h(
+                                  "button",
+                                  {
+                                    type: "button",
+                                    class: "btn sm",
+                                    onclick: () =>
+                                      openTrackFormModal({ animeId: tr.animeId, track: tr, onSaved: renderArtistsList }),
+                                  },
+                                  "Редагувати",
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      )
+                    : h("div", { class: "empty" }, h("p", null, "До цього виконавця ще не прив'язано треків.")),
+                )
+              : null,
+          );
+        })
+      : [
+          h(
+            "div",
+            { class: "card empty" },
+            icon(queryActive ? "search" : "person"),
+            h(
+              "p",
+              null,
+              queryActive
+                ? `За запитом «${artistSearchQuery.trim()}» виконавців не знайдено.`
+                : "Виконавців ще немає",
+            ),
+          ),
+        ];
+
+    view.listEl.replaceChildren(...artistCards);
+    renderAdminPagination(view.paginationEl, {
+      ...paged,
+      pageSizeOptions: [16, 32, 64],
+      ariaLabel: "Сторінки списку виконавців",
+      selectId: "admin-artists-pagesize",
+      onPageChange: (next) => {
+        artistPage = next;
+        renderArtistsList();
+      },
+      onPageSizeChange: (nextSize) => {
+        artistPageSize = nextSize;
+        artistPage = 1;
+        renderArtistsList();
+      },
+      scrollTarget: view.toolbar.el,
+    });
+  };
+
+  const renderArtistsTab = () => {
+    const view = ensureArtistsView();
+    if (tabContent.firstChild !== view.root) {
+      tabContent.replaceChildren(view.root);
+    }
+    renderArtistsList();
+  };
+
+  // ── Tab 3: Unbound Files, Artistless Tracks, & YTM-Not-Found Tracks ─────
+  let unboundView = null;
+  const ensureUnboundView = () => {
+    if (unboundView) return unboundView;
+
+    const fileInput = h("input", {
+      type: "file",
+      accept: ".mp3,.ogg,.wav,.flac,.m4a,.aac,audio/*",
+      multiple: true,
+      hidden: true,
+    });
+
+    const uploadFiles = async (fileList) => {
+      const files = Array.from(fileList || []);
+      if (!files.length) return;
+      let okCount = 0;
+      for (const f of files) {
+        const fd = new FormData();
+        fd.append("file", f);
+        try {
+          await apiRequest("/api/files", { method: "POST", body: fd });
+          okCount += 1;
+        } catch (err) {
+          showToast(`${f.name}: ${err.message}`, "err");
+        }
+      }
+      if (okCount > 0) {
+        showToast(`Завантажено файлів: ${okCount}`, "ok");
+        await loadUnbound();
+        renderUnboundLists();
+      }
+    };
+
+    fileInput.addEventListener("change", () => uploadFiles(fileInput.files));
+    const dz = h(
+      "div",
+      {
+        class: "file-drop",
+        tabindex: "0",
+        role: "button",
+        onclick: () => fileInput.click(),
+        onkeydown: (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            fileInput.click();
+          } else if (e.key === " ") {
+            e.preventDefault();
+          }
+        },
+        onkeyup: (e) => {
+          if (e.key === " ") {
+            fileInput.click();
+          }
+        },
+        ondragover: (e) => {
+          e.preventDefault();
+          dz.classList.add("drag-over");
+        },
+        ondragleave: () => dz.classList.remove("drag-over"),
+        ondrop: (e) => {
+          e.preventDefault();
+          dz.classList.remove("drag-over");
+          uploadFiles(e.dataTransfer?.files);
+        },
+      },
+      icon("upload"),
+      h(
+        "div",
+        { class: "file-drop-text" },
+        h("strong", null, "Завантажити аудіофайли напряму в бібліотеку"),
+        h("span", { class: "field-hint" }, "mp3, ogg, wav, flac, m4a, aac до 30 МБ — для треків, яких немає на YTM"),
+      ),
+      fileInput,
+    );
+
+    const toolbar = createAdminSearchToolbar({
+      id: "admin-unbound-search",
+      label: "Пошук неприв'язаних файлів та проблемних треків",
+      placeholder: "Пошук файлів або треків без YTM / виконавця…",
+      value: unboundSearchQuery,
+      onInput: (next) => {
+        unboundSearchQuery = next;
+        unboundPages.files = 1;
+        unboundPages.notFound = 1;
+        unboundPages.noArtist = 1;
+        renderUnboundLists();
+      },
+    });
+
+    const bodyEl = h("div", { class: "admin-stack" });
+    const root = h(
+      "div",
+      { class: "admin-stack" },
+      h("section", { class: "card card-pad" }, dz),
+      toolbar.el,
+      bodyEl,
+    );
+    unboundView = { root, toolbar, bodyEl };
+    return unboundView;
+  };
+
+  const renderUnboundLists = () => {
+    const view = ensureUnboundView();
+    const allFiles = unboundData.files || [];
+    const allNotFound = unboundData.tracksNotFoundOnYtm || [];
+    const allNoArtist = unboundData.tracksWithoutArtist || [];
+    const filtered = filterAdminUnbound(unboundData, unboundSearchQuery);
+    const queryActive = Boolean(unboundSearchQuery.trim());
+
+    const totalAll = allFiles.length + allNotFound.length + allNoArtist.length;
+    const totalFiltered =
+      filtered.files.length + filtered.tracksNotFoundOnYtm.length + filtered.tracksWithoutArtist.length;
+    view.toolbar.syncMeta(
+      queryActive ? `Знайдено: ${totalFiltered} з ${totalAll}` : `Усього елементів: ${totalAll}`,
+    );
+
+    const filesPaged = paginateItems(filtered.files, unboundPages.files, UNBOUND_PAGE_SIZE);
+    unboundPages.files = filesPaged.page;
+    const notFoundPaged = paginateItems(filtered.tracksNotFoundOnYtm, unboundPages.notFound, UNBOUND_PAGE_SIZE);
+    unboundPages.notFound = notFoundPaged.page;
+    const noArtistPaged = paginateItems(filtered.tracksWithoutArtist, unboundPages.noArtist, UNBOUND_PAGE_SIZE);
+    unboundPages.noArtist = noArtistPaged.page;
+
+    const filesPagEl = h("div", { class: "admin-card-pagination" });
+    renderAdminPagination(filesPagEl, {
+      ...filesPaged,
+      ariaLabel: "Сторінки файлів без прив'язки",
+      onPageChange: (next) => {
+        unboundPages.files = next;
+        renderUnboundLists();
+      },
+      scrollTarget: view.toolbar.el,
+    });
+
+    const notFoundPagEl = h("div", { class: "admin-card-pagination" });
+    renderAdminPagination(notFoundPagEl, {
+      ...notFoundPaged,
+      ariaLabel: "Сторінки треків не знайдених на YTM",
+      onPageChange: (next) => {
+        unboundPages.notFound = next;
+        renderUnboundLists();
+      },
+      scrollTarget: view.toolbar.el,
+    });
+
+    const noArtistPagEl = h("div", { class: "admin-card-pagination" });
+    renderAdminPagination(noArtistPagEl, {
+      ...noArtistPaged,
+      ariaLabel: "Сторінки треків без виконавця",
+      onPageChange: (next) => {
+        unboundPages.noArtist = next;
+        renderUnboundLists();
+      },
+      scrollTarget: view.toolbar.el,
+    });
+
+    view.bodyEl.replaceChildren(
+      h(
+        "section",
+        { class: "card" },
+        h(
+          "div",
+          { class: "card-head" },
+          h(
+            "h2",
+            null,
+            icon("folder"),
+            queryActive
+              ? `Файли без прив'язки (${filtered.files.length} з ${allFiles.length})`
+              : `Файли без прив'язки (${allFiles.length})`,
+          ),
+        ),
+        filesPaged.items.length
+          ? h(
+              "div",
+              { class: "queue-list" },
+              ...filesPaged.items.map((f) =>
+                h(
+                  "div",
+                  { class: "list-row" },
+                  h(
+                    "div",
+                    { class: "row-main" },
+                    h("strong", null, f.filename),
+                    h("small", null, `${fmtDuration(f.duration)} · ${fmtBytes(f.size)}`),
+                  ),
+                  h("audio", {
+                    controls: true,
+                    preload: "none",
+                    src: apiUrl(f.streamUrl),
+                    style: { height: "32px", maxWidth: "220px" },
+                  }),
+                  h(
+                    "div",
+                    { class: "row-actions" },
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        class: "btn sm accent",
+                        onclick: () =>
+                          openBindDialog({
+                            mode: "from-file",
+                            file: f,
+                            onDone: () => {
+                              loadUnbound();
+                              renderUnboundLists();
+                            },
+                          }),
+                      },
+                      icon("link", "sm"),
+                      "Прив'язати",
+                    ),
+                    h(
+                      "button",
+                      { type: "button", class: "btn sm", onclick: () => openRenameFileModal(f, loadUnbound) },
+                      "Перейменувати",
+                    ),
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        class: "btn danger icon-only sm",
+                        title: t.common.delete,
+                        "aria-label": t.common.delete,
+                        onclick: async () => {
+                          const ok = await openConfirmDialog({
+                            title: "Видалити файл",
+                            message: `Видалити файл «${f.filename}» з диска?`,
+                            confirmLabel: t.common.delete,
+                          });
+                          if (!ok) return;
+                          try {
+                            await apiRequest(`/api/files/${encodeURIComponent(f.id)}`, { method: "DELETE" });
+                            showToast("Файл видалено", "ok");
+                            await loadUnbound();
+                            renderUnboundLists();
+                          } catch (err) {
+                            showToast(err.message, "err");
+                          }
+                        },
+                      },
+                      icon("delete", "sm"),
+                    ),
+                  ),
+                ),
+              ),
+            )
+          : h("div", { class: "empty" }, h("p", null, queryActive ? "Файлів за запитом не знайдено" : "Усі файли прив'язані до треків")),
+        filesPagEl.childNodes.length ? filesPagEl : null,
+      ),
+      h(
+        "div",
+        { class: "unbound-grid" },
+        h(
+          "section",
+          { class: "card" },
+          h(
+            "div",
+            { class: "card-head" },
+            h(
+              "h2",
+              null,
+              icon("swap"),
+              queryActive
+                ? `Не знайдені на YTM (${filtered.tracksNotFoundOnYtm.length} з ${allNotFound.length})`
+                : `Не знайдені на YTM (${allNotFound.length})`,
+            ),
+          ),
+          notFoundPaged.items.length
+            ? h(
+                "div",
+                { class: "queue-list" },
+                ...notFoundPaged.items.map((tr) =>
+                  h(
+                    "div",
+                    { class: "list-row admin-track-row" },
+                    h(
+                      "div",
+                      { class: "row-main" },
+                      h("strong", null, tr.title),
+                      h("small", null, renderMetaLinks(tr)),
+                    ),
+                    h(
+                      "div",
+                      { class: "row-actions" },
+                      h(
+                        "button",
+                        {
+                          type: "button",
+                          class: "btn sm accent",
+                          onclick: () =>
+                            openYtmVersionModal(tr, {
+                              onUpdated: () => {
+                                loadUnbound();
+                                renderUnboundLists();
+                              },
+                            }),
+                        },
+                        icon("swap", "sm"),
+                        "YTM",
+                      ),
+                      h(
+                        "button",
+                        {
+                          type: "button",
+                          class: "btn sm",
+                          onclick: () =>
+                            openBindDialog({
+                              mode: "from-track",
+                              track: tr,
+                              unboundFiles: allFiles,
+                              onDone: () => {
+                                loadUnbound();
+                                renderUnboundLists();
+                              },
+                            }),
+                        },
+                        icon("link", "sm"),
+                        "Файл",
+                      ),
+                    ),
+                  ),
+                ),
+              )
+            : h("div", { class: "empty" }, h("p", null, queryActive ? "Треків за запитом не знайдено" : "Проблемних треків немає")),
+          notFoundPagEl.childNodes.length ? notFoundPagEl : null,
+        ),
+        h(
+          "section",
+          { class: "card" },
+          h(
+            "div",
+            { class: "card-head" },
+            h(
+              "h2",
+              null,
+              icon("person"),
+              queryActive
+                ? `Без виконавця (${filtered.tracksWithoutArtist.length} з ${allNoArtist.length})`
+                : `Без виконавця (${allNoArtist.length})`,
+            ),
+          ),
+          noArtistPaged.items.length
+            ? h(
+                "div",
+                { class: "queue-list" },
+                ...noArtistPaged.items.map((tr) =>
+                  h(
+                    "div",
+                    { class: "list-row" },
+                    h(
+                      "div",
+                      { class: "row-main" },
+                      h("strong", null, tr.title),
+                      h("small", null, renderAnimeLink(tr.animeTitle)),
+                    ),
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        class: "btn sm",
+                        onclick: () =>
+                          openTrackFormModal({
+                            animeId: tr.animeId,
+                            track: tr,
+                            onSaved: () => {
+                              loadUnbound();
+                              renderUnboundLists();
+                            },
+                          }),
+                      },
+                      t.common.edit,
+                    ),
+                  ),
+                ),
+              )
+            : h("div", { class: "empty" }, h("p", null, queryActive ? "Треків за запитом не знайдено" : "Усі треки мають виконавця")),
+          noArtistPagEl.childNodes.length ? noArtistPagEl : null,
+        ),
+      ),
+    );
+  };
+
+  const renderUnboundTab = () => {
+    const view = ensureUnboundView();
+    if (tabContent.firstChild !== view.root) {
+      tabContent.replaceChildren(view.root);
+    }
+    renderUnboundLists();
+  };
+
+  let cooldownTabCtrl = null;
+  const countActiveCooldowns = () => {
+    const nowMs = getServerNowMs();
+    const trCount = Object.values(store.radio.cooldowns || {}).filter((exp) => Number(exp) > nowMs).length;
+    const anCount = Object.values(store.radio.animeCooldowns || {}).filter((exp) => Number(exp) > nowMs).length;
+    return trCount + anCount;
+  };
+
+  const renderTabsHeader = () => {
+    const overviewCounts = ostOverview.getCounts();
+    const cdCount = countActiveCooldowns();
+    const overviewIgnoredTotal = (overviewCounts.ignored || 0) + (overviewCounts.ignoredTracks || 0);
+    const defs = [
+      { id: "animes", label: t.admin.tabAnimes, count: (store.catalog.animes || []).length },
+      { id: "overview", label: t.admin.tabOstOverview, count: overviewIgnoredTotal > 0 ? overviewIgnoredTotal : null },
+      { id: "artists", label: t.admin.tabArtists, count: (store.catalog.artists || []).length },
+      { id: "unbound", label: t.admin.tabUnbound, count: (unboundData.files || []).length },
+      { id: "cooldowns", label: "Кулдауни", count: cdCount > 0 ? cdCount : null },
+    ];
+    tabsWrap.replaceChildren(
+      ...defs.map((d) =>
+        h(
+          "button",
+          {
+            type: "button",
+            role: "tab",
+            "aria-selected": String(activeTab === d.id),
+            onclick: () => {
+              activeTab = d.id;
+              if (activeTab === "unbound") loadUnbound();
+              renderTabsHeader();
+              renderActiveTab();
+            },
+          },
+          d.label,
+          d.count !== null ? h("span", { class: "count" }, String(d.count)) : null,
+        ),
+      ),
+    );
+  };
+
+  const renderActiveTab = () => {
+    renderTabsHeader();
+    if (activeTab !== "cooldowns" && cooldownTabCtrl) {
+      cooldownTabCtrl.destroy();
+      cooldownTabCtrl = null;
+    }
+    if (activeTab === "overview") {
+      if (tabContent.dataset.activeView !== "overview") {
+        tabContent.dataset.activeView = "overview";
+        ostOverview.mount(tabContent);
+        if (overviewNeedsRefresh) {
+          overviewNeedsRefresh = false;
+          ostOverview.refreshIfLoaded();
+        }
+      }
+      return;
+    }
+    if (activeTab === "cooldowns") {
+      if (tabContent.dataset.activeView !== "cooldowns") {
+        tabContent.dataset.activeView = "cooldowns";
+        cooldownTabCtrl = createAdminCooldownsCard();
+        tabContent.replaceChildren(cooldownTabCtrl.el);
+      } else {
+        cooldownTabCtrl?.refresh();
+      }
+      return;
+    }
+    tabContent.dataset.activeView = activeTab;
+    if (activeTab === "animes") renderAnimesTab();
+    else if (activeTab === "artists") renderArtistsTab();
+    else renderUnboundTab();
+  };
+
+  container.replaceChildren(
+    h(
+      "header",
+      { class: "page-head" },
+      h(
+        "div",
+        { class: "grow" },
+        h("h1", null, t.nav.admin),
+        h("p", null, "Керування каталогом аніме, парсингом AnimeThemes + Hikka, версіями YTM та локальними файлами"),
+      ),
+      tabsWrap,
+    ),
+    tabContent,
+  );
+
+  const unsubCatalog = subscribe("catalog", () => {
+    if (activeTab === "overview" || activeTab === "cooldowns") {
+      renderTabsHeader();
+      return;
+    }
+    overviewNeedsRefresh = true;
+    renderTabsHeader();
+    if (activeTab === "animes") renderAnimesTab({ listOnly: true });
+    else if (activeTab === "artists") renderArtistsList();
+    else renderUnboundLists();
+  });
+  const buildAnimeCooldownSig = () => {
+    const entries = Object.entries(store.radio.animeCooldowns || {})
+      .filter(([, exp]) => Number(exp) > 0)
+      .sort(([a], [b]) => a.localeCompare(b));
+    return entries.map(([k, v]) => `${k}:${v}`).join(",");
+  };
+  let lastAnimeCooldownSig = buildAnimeCooldownSig();
+
+  const unsubRadio = subscribe("radio", () => {
+    renderTabsHeader();
+    const nextSig = buildAnimeCooldownSig();
+    if (nextSig !== lastAnimeCooldownSig) {
+      lastAnimeCooldownSig = nextSig;
+      if (activeTab === "animes") renderAnimesTab({ listOnly: true });
+    }
+  });
+  const cdTimer = setInterval(() => {
+    if (activeTab === "animes") {
+      tickCooldownBadges(tabContent, () => {
+        renderTabsHeader();
+        renderAnimesTab({ listOnly: true });
+      });
+    }
+  }, 1000);
+  loadUnbound();
+  renderActiveTab();
+
+  return () => {
+    clearInterval(cdTimer);
+    if (cooldownTabCtrl) {
+      cooldownTabCtrl.destroy();
+      cooldownTabCtrl = null;
+    }
+    unsubCatalog();
+    unsubRadio();
+    ostOverview.destroy();
+  };
+}

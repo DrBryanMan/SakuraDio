@@ -1,0 +1,1200 @@
+"""Hikka and AnimeThemes.moe importer endpoints (single MAL, sync, search, bulk MAL, season/year)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from backend.db.database import get_session
+from backend.db.models import Anime, IgnoredAnime, IgnoredTrack, Track, TrackArtist
+from backend.schemas.api import (
+    IgnoreAnimeBatchRequest,
+    IgnoreAnimeRequest,
+    IgnoreTrackRequest,
+    ImportBatchRequest,
+    ImportMalListRequest,
+)
+from backend.services.animethemes import (
+    fetch_anime_by_mal_id,
+    fetch_season_anime,
+    search_animethemes,
+)
+from backend.services.catalog import (
+    canonical_track_key,
+    count_all_ignored_tracks,
+    find_ignored_tracks_for_anime,
+    ignore_or_ban_track,
+    ignored_track_matches_anime,
+    import_anime_from_animethemes_entry,
+    import_mal_id_full,
+    list_all_ignored_tracks,
+    normalize_name,
+    serialize_ignored_anime,
+    sync_themes_into_anime,
+    theme_matches_ignored_track,
+    track_titles_match,
+    unignore_or_unban_track,
+    upsert_ignored_anime,
+)
+from backend.services.hikka import (
+    browse_hikka_page,
+    fetch_hikka_anime,
+    fetch_hikka_anime_detail,
+    fetch_hikka_franchise,
+)
+from backend.services.radio import radio_engine
+from backend.services.security import require_admin
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/api", tags=["importers"], dependencies=[Depends(require_admin)])
+
+
+@router.get("/hikka/anime/{mal_id}")
+async def proxy_hikka_anime(
+    mal_id: int,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    if mal_id <= 0:
+        raise HTTPException(status_code=400, detail="MAL ID має бути додатним числом")
+
+    hikka_data, at_data = await asyncio.gather(
+        fetch_hikka_anime(mal_id),
+        fetch_anime_by_mal_id(mal_id),
+    )
+    if not hikka_data and not at_data:
+        raise HTTPException(status_code=404, detail="Аніме не знайдено на Hikka та AnimeThemes")
+
+    existing = (
+        await session.execute(select(Anime).where(Anime.mal_id == mal_id))
+    ).scalar_one_or_none()
+
+    merged = hikka_data or {
+        "malId": mal_id,
+        "hikkaSlug": None,
+        "title": at_data["title"] if at_data else f"MAL #{mal_id}",
+        "titleUa": None,
+        "poster": at_data.get("poster") if at_data else None,
+    }
+    if not merged.get("poster") and at_data and at_data.get("poster"):
+        merged["poster"] = at_data["poster"]
+
+    return {
+        **merged,
+        "alreadyExists": existing is not None,
+        "existingAnimeId": existing.id if existing else None,
+        "themesPreview": (at_data.get("themes") if at_data else []) or [],
+    }
+
+
+@router.post("/animes/{anime_id}/sync-animethemes")
+async def sync_existing_anime_themes(
+    anime_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    anime = await session.get(Anime, anime_id)
+    if not anime:
+        raise HTTPException(status_code=404, detail="Аніме не знайдено")
+
+    at_data = None
+    if anime.mal_id:
+        at_data = await fetch_anime_by_mal_id(anime.mal_id)
+    if not at_data:
+        results = await search_animethemes(anime.title, limit=5)
+        if results:
+            at_data = results[0]
+
+    if not at_data:
+        raise HTTPException(status_code=404, detail="Це аніме не знайдено в базі AnimeThemes.moe")
+
+    sync_res = await sync_themes_into_anime(session, anime, at_data)
+    await session.commit()
+    await radio_engine.on_catalog_changed(f"synced animethemes for {anime.id}")
+    return {"ok": True, "animeId": anime.id, **sync_res}
+
+
+@router.get("/admin/animethemes/search")
+async def admin_search_animethemes(
+    q: str = Query(default="", max_length=120),
+    limit: int = Query(default=12, ge=1, le=25),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    if not q.strip():
+        return {"items": []}
+
+    items = await search_animethemes(q, limit=limit)
+    mal_ids = [it["malId"] for it in items if it.get("malId")]
+    existing_mal: set[int] = set()
+    if mal_ids:
+        rows = (await session.execute(select(Anime.mal_id).where(Anime.mal_id.in_(mal_ids)))).scalars().all()
+        existing_mal = {int(x) for x in rows if x is not None}
+
+    for it in items:
+        it["alreadyExists"] = bool(it.get("malId") and it["malId"] in existing_mal)
+    return {"items": items}
+
+
+@router.get("/admin/animethemes/season")
+async def admin_fetch_animethemes_season(
+    year: int = Query(..., ge=1960, le=2035),
+    season: str = Query(...),
+    page: int = Query(default=1, ge=1, le=20),
+    pageSize: int = Query(default=30, ge=5, le=50),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    try:
+        res = await fetch_season_anime(year=year, season=season, page=page, page_size=pageSize)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+    except Exception as exc:
+        logger.warning("AnimeThemes season fetch failed: %s", exc)
+        raise HTTPException(status_code=502, detail="Не вдалося завантажити сезон із AnimeThemes.moe") from exc
+
+    mal_ids = [it["malId"] for it in res["items"] if it.get("malId")]
+    existing_mal: set[int] = set()
+    if mal_ids:
+        rows = (await session.execute(select(Anime.mal_id).where(Anime.mal_id.in_(mal_ids)))).scalars().all()
+        existing_mal = {int(x) for x in rows if x is not None}
+
+    for it in res["items"]:
+        it["alreadyExists"] = bool(it.get("malId") and it["malId"] in existing_mal)
+    return res
+
+
+@router.post("/admin/animethemes/import-mal-list")
+async def admin_import_mal_list(
+    body: ImportMalListRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    unique_ids = list(dict.fromkeys(mid for mid in body.malIds if mid > 0))
+    results = []
+    errors = []
+
+    for mal_id in unique_ids:
+        try:
+            res = await import_mal_id_full(session, mal_id, import_themes=body.importThemes)
+            results.append(res)
+            await asyncio.sleep(0.15)  # Polite pacing towards Hikka & AnimeThemes APIs
+        except HTTPException as err:
+            errors.append({"malId": mal_id, "error": err.detail})
+        except Exception as exc:
+            errors.append({"malId": mal_id, "error": str(exc)})
+
+    await session.commit()
+    if results:
+        await radio_engine.on_catalog_changed(f"bulk MAL import ({len(results)} animes)")
+    return {"ok": True, "imported": results, "errors": errors}
+
+
+@router.post("/admin/animethemes/import-batch")
+async def admin_import_animethemes_batch(
+    body: ImportBatchRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Import selected AnimeThemes entries (e.g., from season or search) and enrich with Hikka UA names."""
+    results = []
+    errors = []
+
+    for entry in body.entries:
+        try:
+            res = await import_anime_from_animethemes_entry(
+                session, entry, enrich_hikka=body.enrichHikka
+            )
+            results.append(res)
+            if body.enrichHikka and entry.get("malId") and not (entry.get("titleUa") and entry.get("hikkaSlug")):
+                await asyncio.sleep(0.12)
+        except Exception as exc:
+            errors.append({"title": entry.get("title", "?"), "error": str(exc)})
+
+    await session.commit()
+    if results:
+        await radio_engine.on_catalog_changed(f"batch animethemes import ({len(results)} animes)")
+    return {"ok": True, "imported": results, "errors": errors}
+
+
+# ── Admin OST Title Overview & Ignore List ───────────────────────────────────
+
+_VALID_OVERVIEW_STATUSES = {"all", "not_added", "added", "ignored", "ignored_tracks"}
+_VALID_OVERVIEW_SORTS = {"popular", "score", "newest", "title"}
+_TYPE_SORT_ORDER = {"OP": 0, "ED": 1, "OST": 2}
+_MAX_UPSTREAM_SCAN_PAGES = 3
+
+
+def _theme_sort_tuple(th: dict[str, Any]) -> tuple[int, int, str]:
+    tr_type = str(th.get("type") or "").upper()
+    tnum = th.get("typeNumber")
+    return (
+        _TYPE_SORT_ORDER.get(tr_type, 3),
+        int(tnum) if tnum is not None else 9999,
+        normalize_name(str(th.get("title") or "")),
+    )
+
+
+def _serialize_db_track_as_overview_theme(tr: Track) -> dict[str, Any]:
+    tr_type = str(tr.type or "").upper() or None
+    ordered_links = sorted(tr.artist_links or [], key=lambda lnk: lnk.position)
+    artists = [lnk.artist.name for lnk in ordered_links if lnk.artist is not None]
+    is_banned = bool(tr.is_banned)
+    return {
+        "trackId": tr.id,
+        "slug": tr.animethemes_slug or f"{tr_type or 'OST'}{tr.type_number or ''}",
+        "type": tr_type or "OST",
+        "typeNumber": tr.type_number,
+        "title": tr.title,
+        "artists": artists,
+        "partLabel": tr.part_label,
+        "spotify": tr.link_spotify,
+        "isBanned": is_banned,
+        "banSource": "track" if is_banned else None,
+        "ignoredTrackId": tr.id if is_banned else None,
+        "bannedReason": tr.banned_reason if is_banned else None,
+    }
+
+
+def _serialize_pre_import_rule_as_overview_theme(rule: IgnoredTrack) -> dict[str, Any]:
+    tr_type = str(rule.track_type or "").upper() or None
+    artists = [p.strip() for p in str(rule.artists_display or "").split(",") if p.strip()]
+    return {
+        "trackId": None,
+        "slug": rule.track_slug or f"{tr_type or 'OST'}{rule.type_number or ''}",
+        "type": tr_type or "OST",
+        "typeNumber": rule.type_number,
+        "title": rule.title,
+        "artists": artists,
+        "partLabel": None,
+        "spotify": None,
+        "isBanned": True,
+        "banSource": "pre_import",
+        "ignoredTrackId": rule.id,
+        "bannedReason": rule.reason,
+    }
+
+
+def _serialize_db_anime_for_overview(
+    anime: Anime,
+    pre_import_rules: list[IgnoredTrack] | None = None,
+) -> dict[str, Any]:
+    raw_tracks = list(anime.tracks or [])
+    themes: list[dict[str, Any]] = []
+    op_count = 0
+    ed_count = 0
+    ost_count = 0
+    active_count = 0
+    ignored_tracks_count = 0
+
+    for tr in raw_tracks:
+        tr_type = str(tr.type or "").upper() or None
+        if tr.is_banned:
+            ignored_tracks_count += 1
+        else:
+            active_count += 1
+            if tr_type == "OP":
+                op_count += 1
+            elif tr_type == "ED":
+                ed_count += 1
+            elif tr_type == "OST":
+                ost_count += 1
+        themes.append(_serialize_db_track_as_overview_theme(tr))
+
+    for rule in pre_import_rules or []:
+        already_in_db = any(
+            theme_matches_ignored_track(tr.title, tr.animethemes_slug, rule) for tr in raw_tracks
+        )
+        if not already_in_db:
+            themes.append(_serialize_pre_import_rule_as_overview_theme(rule))
+            ignored_tracks_count += 1
+
+    themes.sort(key=_theme_sort_tuple)
+
+    return {
+        "animethemesId": anime.animethemes_id,
+        "malId": anime.mal_id,
+        "hikkaSlug": anime.hikka_slug,
+        "slug": anime.hikka_slug,
+        "title": anime.title,
+        "titleUa": anime.title_ua,
+        "displayTitle": anime.title_ua or anime.title,
+        "poster": anime.poster,
+        "year": anime.year,
+        "season": anime.season,
+        "mediaType": anime.media_type,
+        "score": anime.score,
+        "themes": themes,
+        "themesCount": active_count,
+        "opCount": op_count,
+        "edCount": ed_count,
+        "ostCount": ost_count,
+        "ignoredTracksCount": ignored_tracks_count,
+        "source": "catalog",
+        "status": "added",
+        "existingAnimeId": anime.id,
+        "existingTracksCount": active_count,
+        "createdAt": anime.created_at.isoformat() if anime.created_at else None,
+    }
+
+
+def _match_db_track_for_theme(theme: dict[str, Any], db_tracks: list[Track]) -> Track | None:
+    th_canon = canonical_track_key(theme.get("title"))
+    th_slug_low = str(theme.get("slug") or "").strip().lower()
+    if th_canon:
+        for tr in db_tracks:
+            if track_titles_match(None, None, canon_a=canonical_track_key(tr.title), canon_b=th_canon):
+                return tr
+    if not th_canon and th_slug_low:
+        for tr in db_tracks:
+            if tr.animethemes_slug and tr.animethemes_slug.strip().lower() == th_slug_low:
+                return tr
+    return None
+
+
+def _index_ignored_track_rules(rules: list[IgnoredTrack]) -> dict[str, dict[Any, list[IgnoredTrack]]]:
+    by_anime_id: dict[str, list[IgnoredTrack]] = {}
+    by_mal_id: dict[int, list[IgnoredTrack]] = {}
+    by_slug: dict[str, list[IgnoredTrack]] = {}
+    by_at_id: dict[int, list[IgnoredTrack]] = {}
+    by_title: dict[str, list[IgnoredTrack]] = {}
+    for rule in rules:
+        if rule.anime_id:
+            by_anime_id.setdefault(rule.anime_id, []).append(rule)
+        if rule.mal_id is not None:
+            by_mal_id.setdefault(int(rule.mal_id), []).append(rule)
+        if rule.hikka_slug:
+            by_slug.setdefault(rule.hikka_slug.strip().lower(), []).append(rule)
+        if rule.animethemes_id is not None:
+            by_at_id.setdefault(int(rule.animethemes_id), []).append(rule)
+        if rule.anime_title:
+            by_title.setdefault(normalize_name(rule.anime_title), []).append(rule)
+    return {
+        "by_anime_id": by_anime_id,
+        "by_mal_id": by_mal_id,
+        "by_slug": by_slug,
+        "by_at_id": by_at_id,
+        "by_title": by_title,
+    }
+
+
+def _lookup_ignored_rules_for_anime(
+    rule_index: dict[str, dict[Any, list[IgnoredTrack]]],
+    *,
+    anime_id: str | None = None,
+    mal_id: int | None = None,
+    hikka_slug: str | None = None,
+    animethemes_id: int | None = None,
+    anime_title: str | None = None,
+) -> list[IgnoredTrack]:
+    candidates: list[IgnoredTrack] = []
+    seen_ids: set[str] = set()
+
+    def _add(bucket: list[IgnoredTrack] | None) -> None:
+        if not bucket:
+            return
+        for r in bucket:
+            if r.id not in seen_ids:
+                seen_ids.add(r.id)
+                candidates.append(r)
+
+    if anime_id:
+        _add(rule_index["by_anime_id"].get(str(anime_id)))
+    if mal_id is not None:
+        _add(rule_index["by_mal_id"].get(int(mal_id)))
+    if hikka_slug:
+        _add(rule_index["by_slug"].get(hikka_slug.strip().lower()))
+    if animethemes_id is not None:
+        _add(rule_index["by_at_id"].get(int(animethemes_id)))
+    if anime_title:
+        _add(rule_index["by_title"].get(normalize_name(anime_title)))
+
+    return [
+        r
+        for r in candidates
+        if ignored_track_matches_anime(
+            r,
+            anime_id=anime_id,
+            mal_id=mal_id,
+            hikka_slug=hikka_slug,
+            animethemes_id=animethemes_id,
+            anime_title=anime_title,
+        )
+    ]
+
+
+async def _annotate_overview_items_with_tracks(
+    session: AsyncSession,
+    items: list[dict[str, Any]],
+) -> None:
+    """Enrich overview items' `themes` and `ignoredTracksCount` in 1-2 batched queries."""
+    if not items:
+        return
+
+    all_ignored_rules = (await session.execute(select(IgnoredTrack))).scalars().all()
+    rule_index = _index_ignored_track_rules(all_ignored_rules) if all_ignored_rules else None
+    added_anime_ids = list(
+        dict.fromkeys(str(it["existingAnimeId"]) for it in items if it.get("existingAnimeId"))
+    )
+    tracks_by_anime: dict[str, list[Track]] = {}
+    if added_anime_ids:
+        db_tracks = (
+            await session.execute(
+                select(Track)
+                .where(Track.anime_id.in_(added_anime_ids))
+                .options(selectinload(Track.artist_links).selectinload(TrackArtist.artist))
+            )
+        ).scalars().all()
+        for tr in db_tracks:
+            tracks_by_anime.setdefault(tr.anime_id, []).append(tr)
+
+    for it in items:
+        aid = it.get("existingAnimeId")
+        matching_rules = (
+            _lookup_ignored_rules_for_anime(
+                rule_index,
+                anime_id=aid,
+                mal_id=it.get("malId"),
+                hikka_slug=it.get("hikkaSlug"),
+                animethemes_id=it.get("animethemesId"),
+                anime_title=it.get("title"),
+            )
+            if rule_index is not None
+            else []
+        )
+        db_tracks = tracks_by_anime.get(str(aid), []) if aid else []
+        raw_themes = list(it.get("themes") or [])
+        annotated_themes: list[dict[str, Any]] = []
+        matched_track_ids: set[str] = set()
+        matched_rule_ids: set[str] = set()
+
+        for th in raw_themes:
+            matched_tr = _match_db_track_for_theme(th, db_tracks) if db_tracks else None
+            if matched_tr is not None:
+                matched_track_ids.add(matched_tr.id)
+                is_banned = bool(matched_tr.is_banned)
+                annotated_themes.append(
+                    {
+                        **th,
+                        "trackId": matched_tr.id,
+                        "isBanned": is_banned,
+                        "banSource": "track" if is_banned else None,
+                        "ignoredTrackId": matched_tr.id if is_banned else None,
+                        "bannedReason": matched_tr.banned_reason if is_banned else None,
+                    }
+                )
+                continue
+
+            matched_rule = next(
+                (r for r in matching_rules if theme_matches_ignored_track(th.get("title"), th.get("slug"), r)),
+                None,
+            )
+            if matched_rule is not None:
+                matched_rule_ids.add(matched_rule.id)
+                annotated_themes.append(
+                    {
+                        **th,
+                        "trackId": None,
+                        "isBanned": True,
+                        "banSource": "pre_import",
+                        "ignoredTrackId": matched_rule.id,
+                        "bannedReason": matched_rule.reason,
+                    }
+                )
+            else:
+                annotated_themes.append(
+                    {
+                        **th,
+                        "trackId": None,
+                        "isBanned": False,
+                        "banSource": None,
+                        "ignoredTrackId": None,
+                        "bannedReason": None,
+                    }
+                )
+
+        # Include any extra DB tracks (e.g. soft-banned or custom tracks not returned by Hikka)
+        for tr in db_tracks:
+            if tr.id not in matched_track_ids:
+                annotated_themes.append(_serialize_db_track_as_overview_theme(tr))
+
+        # Include any pre-import rules on added animes not already listed
+        if aid:
+            for rule in matching_rules:
+                if rule.id not in matched_rule_ids and not any(
+                    theme_matches_ignored_track(tr.title, tr.animethemes_slug, rule) for tr in db_tracks
+                ):
+                    annotated_themes.append(_serialize_pre_import_rule_as_overview_theme(rule))
+
+        if annotated_themes:
+            it["themes"] = annotated_themes
+            it["ignoredTracksCount"] = sum(1 for th in annotated_themes if th.get("isBanned"))
+        else:
+            banned_db_cnt = sum(1 for tr in db_tracks if tr.is_banned)
+            it["ignoredTracksCount"] = banned_db_cnt + len(matching_rules)
+
+
+def _build_lookup_maps(animes: list[Anime], ignored: list[IgnoredAnime]) -> dict[str, dict[Any, Any]]:
+    added_by_mal: dict[int, Anime] = {}
+    added_by_slug: dict[str, Anime] = {}
+    added_by_at: dict[int, Anime] = {}
+    added_by_title: dict[str, Anime] = {}
+    for a in animes:
+        if a.mal_id is not None:
+            added_by_mal[int(a.mal_id)] = a
+        if a.hikka_slug:
+            added_by_slug[a.hikka_slug.strip().lower()] = a
+        if a.animethemes_id is not None:
+            added_by_at[int(a.animethemes_id)] = a
+        if a.title:
+            added_by_title[normalize_name(a.title)] = a
+
+    ign_by_mal: dict[int, IgnoredAnime] = {}
+    ign_by_slug: dict[str, IgnoredAnime] = {}
+    ign_by_at: dict[int, IgnoredAnime] = {}
+    ign_by_title: dict[str, IgnoredAnime] = {}
+    for ig in ignored:
+        if ig.mal_id is not None:
+            ign_by_mal[int(ig.mal_id)] = ig
+        if ig.hikka_slug:
+            ign_by_slug[ig.hikka_slug.strip().lower()] = ig
+        if ig.animethemes_id is not None:
+            ign_by_at[int(ig.animethemes_id)] = ig
+        if ig.title:
+            ign_by_title[normalize_name(ig.title)] = ig
+
+    return {
+        "added_by_mal": added_by_mal,
+        "added_by_slug": added_by_slug,
+        "added_by_at": added_by_at,
+        "added_by_title": added_by_title,
+        "ign_by_mal": ign_by_mal,
+        "ign_by_slug": ign_by_slug,
+        "ign_by_at": ign_by_at,
+        "ign_by_title": ign_by_title,
+    }
+
+
+def _annotate_overview_item(
+    item: dict[str, Any],
+    maps: dict[str, dict[Any, Any]],
+    track_counts: dict[str, int],
+) -> dict[str, Any]:
+    mal_id = item.get("malId")
+    slug = str(item.get("hikkaSlug") or "").strip().lower()
+    at_id = item.get("animethemesId")
+    norm_title = normalize_name(str(item.get("title") or ""))
+
+    added: Anime | None = None
+    if mal_id is not None:
+        added = maps["added_by_mal"].get(int(mal_id))
+    if added is None and slug:
+        added = maps["added_by_slug"].get(slug)
+    if added is None and at_id is not None:
+        added = maps["added_by_at"].get(int(at_id))
+    if added is None and norm_title:
+        added = maps["added_by_title"].get(norm_title)
+
+    if added is not None:
+        return {
+            **item,
+            "status": "added",
+            "existingAnimeId": added.id,
+            "existingTracksCount": track_counts.get(added.id, 0),
+            "ignoredId": None,
+            "reason": None,
+        }
+
+    ignored: IgnoredAnime | None = None
+    if mal_id is not None:
+        ignored = maps["ign_by_mal"].get(int(mal_id))
+    if ignored is None and slug:
+        ignored = maps["ign_by_slug"].get(slug)
+    if ignored is None and at_id is not None:
+        ignored = maps["ign_by_at"].get(int(at_id))
+    if ignored is None and norm_title:
+        ignored = maps["ign_by_title"].get(norm_title)
+
+    if ignored is not None:
+        return {
+            **item,
+            "status": "ignored",
+            "existingAnimeId": None,
+            "existingTracksCount": 0,
+            "ignoredId": ignored.id,
+            "reason": ignored.reason,
+        }
+
+    return {
+        **item,
+        "status": "not_added",
+        "existingAnimeId": None,
+        "existingTracksCount": 0,
+        "ignoredId": None,
+        "reason": None,
+    }
+
+
+async def _load_overview_lookup_context(
+    session: AsyncSession,
+    *,
+    ignored_rows: list[IgnoredAnime] | None = None,
+) -> tuple[dict[str, dict[Any, Any]], dict[str, int], dict[str, int]]:
+    """Load lightweight anime/ignored lookup maps, track counts, and tab totals."""
+    if ignored_rows is None:
+        ignored_rows = (
+            await session.execute(select(IgnoredAnime).order_by(IgnoredAnime.created_at.desc()))
+        ).scalars().all()
+    animes = (await session.execute(select(Anime))).scalars().all()
+    track_count_rows = (
+        await session.execute(
+            select(Track.anime_id, func.count(Track.id))
+            .where(Track.is_banned.is_(False))
+            .group_by(Track.anime_id)
+        )
+    ).all()
+    track_counts = {str(aid): int(cnt) for aid, cnt in track_count_rows}
+    ignored_tracks_count = await count_all_ignored_tracks(session)
+    counts = {
+        "added": len(animes),
+        "ignored": len(ignored_rows),
+        "ignoredTracks": ignored_tracks_count,
+    }
+    maps = _build_lookup_maps(animes, ignored_rows)
+    return maps, track_counts, counts
+
+
+@router.get("/admin/ost-overview")
+async def admin_ost_overview(
+    status: str = Query(default="not_added"),
+    q: str = Query(default="", max_length=120),
+    sort: str = Query(default="popular"),
+    year: int | None = Query(default=None, ge=1960, le=2035),
+    season: str | None = Query(default=None, max_length=20),
+    mediaType: str | None = Query(default=None, max_length=20),
+    onlyWithOst: bool = Query(default=True),
+    page: int = Query(default=1, ge=1, le=5000),
+    pageSize: int = Query(default=12, ge=4, le=24),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    norm_status = status.strip().lower()
+    if norm_status not in _VALID_OVERVIEW_STATUSES:
+        raise HTTPException(status_code=400, detail="Непідтримуваний фільтр статусу")
+    norm_sort = sort.strip().lower()
+    if norm_sort not in _VALID_OVERVIEW_SORTS:
+        norm_sort = "popular"
+
+    cleaned_q = q.strip().lower()
+
+    # Local DB view: already added animes (only branch that needs eager track + artist loading)
+    if norm_status == "added":
+        animes = (
+            await session.execute(
+                select(Anime).options(
+                    selectinload(Anime.tracks).selectinload(Track.artist_links).selectinload(TrackArtist.artist)
+                )
+            )
+        ).scalars().all()
+        ignored_count = int(
+            (await session.execute(select(func.count(IgnoredAnime.id)))).scalar_one() or 0
+        )
+        all_pre_import_rules = (await session.execute(select(IgnoredTrack))).scalars().all()
+        banned_db_count = sum(1 for a in animes for tr in (a.tracks or []) if tr.is_banned)
+        counts = {
+            "added": len(animes),
+            "ignored": ignored_count,
+            "ignoredTracks": banned_db_count + len(all_pre_import_rules),
+        }
+
+        rule_index = _index_ignored_track_rules(all_pre_import_rules) if all_pre_import_rules else None
+        serialized = []
+        for a in animes:
+            matched_rules = (
+                _lookup_ignored_rules_for_anime(
+                    rule_index,
+                    anime_id=a.id,
+                    mal_id=a.mal_id,
+                    hikka_slug=a.hikka_slug,
+                    animethemes_id=a.animethemes_id,
+                    anime_title=a.title,
+                )
+                if rule_index is not None
+                else []
+            )
+            serialized.append(_serialize_db_anime_for_overview(a, matched_rules))
+        if cleaned_q:
+            serialized = [
+                it
+                for it in serialized
+                if cleaned_q in (it["displayTitle"] or "").lower()
+                or cleaned_q in (it["title"] or "").lower()
+                or (it["malId"] is not None and cleaned_q == str(it["malId"]))
+                or any(
+                    cleaned_q in (th.get("title") or "").lower()
+                    or any(cleaned_q in art.lower() for art in (th.get("artists") or []))
+                    for th in it["themes"]
+                )
+            ]
+        if norm_sort == "newest":
+            serialized.sort(key=lambda it: it.get("createdAt") or "", reverse=True)
+        elif norm_sort == "title":
+            serialized.sort(key=lambda it: normalize_name(it["displayTitle"] or it["title"]))
+        else:
+            serialized.sort(
+                key=lambda it: (-int(it["themesCount"]), normalize_name(it["displayTitle"] or it["title"]))
+            )
+
+        total = len(serialized)
+        total_pages = max(1, math.ceil(total / pageSize))
+        safe_page = min(page, total_pages)
+        start = (safe_page - 1) * pageSize
+        page_items = serialized[start : start + pageSize]
+        return {
+            "items": page_items,
+            "status": norm_status,
+            "page": safe_page,
+            "nextPage": safe_page + 1 if safe_page < total_pages else None,
+            "hasNext": safe_page < total_pages,
+            "total": total,
+            "totalPages": total_pages,
+            "counts": counts,
+            "source": "catalog",
+        }
+
+    # Local DB view: ignored & soft-banned tracks
+    if norm_status == "ignored_tracks":
+        added_count = int((await session.execute(select(func.count(Anime.id)))).scalar_one() or 0)
+        ignored_animes_count = int(
+            (await session.execute(select(func.count(IgnoredAnime.id)))).scalar_one() or 0
+        )
+        all_items = await list_all_ignored_tracks(session)
+        counts = {
+            "added": added_count,
+            "ignored": ignored_animes_count,
+            "ignoredTracks": len(all_items),
+        }
+
+        filtered = all_items
+        if cleaned_q:
+            filtered = [
+                it
+                for it in filtered
+                if cleaned_q in (it.get("title") or "").lower()
+                or cleaned_q in (it.get("artistDisplay") or "").lower()
+                or cleaned_q in (it.get("animeDisplayTitle") or "").lower()
+                or cleaned_q in (it.get("animeTitle") or "").lower()
+                or cleaned_q in (it.get("reason") or "").lower()
+                or (it.get("malId") is not None and cleaned_q == str(it["malId"]))
+            ]
+
+        if norm_sort == "title":
+            filtered.sort(key=lambda it: normalize_name(it.get("title") or ""))
+        elif norm_sort in {"popular", "score"}:
+            filtered.sort(
+                key=lambda it: (
+                    normalize_name(it.get("animeDisplayTitle") or it.get("animeTitle") or ""),
+                    _theme_sort_tuple(it),
+                )
+            )
+        else:
+            filtered.sort(key=lambda it: it.get("bannedAt") or "", reverse=True)
+
+        total = len(filtered)
+        total_pages = max(1, math.ceil(total / pageSize))
+        safe_page = min(page, total_pages)
+        start = (safe_page - 1) * pageSize
+        page_items = filtered[start : start + pageSize]
+        return {
+            "items": page_items,
+            "status": norm_status,
+            "page": safe_page,
+            "nextPage": safe_page + 1 if safe_page < total_pages else None,
+            "hasNext": safe_page < total_pages,
+            "total": total,
+            "totalPages": total_pages,
+            "counts": counts,
+            "source": "ignored_tracks",
+        }
+
+    ignored_rows = (
+        await session.execute(select(IgnoredAnime).order_by(IgnoredAnime.created_at.desc()))
+    ).scalars().all()
+
+    # Local DB view: ignored animes (no track joins required)
+    if norm_status == "ignored":
+        added_count = int((await session.execute(select(func.count(Anime.id)))).scalar_one() or 0)
+        ignored_tracks_count = await count_all_ignored_tracks(session)
+        counts = {
+            "added": added_count,
+            "ignored": len(ignored_rows),
+            "ignoredTracks": ignored_tracks_count,
+        }
+
+        serialized = [serialize_ignored_anime(row) for row in ignored_rows]
+        if cleaned_q:
+            serialized = [
+                it
+                for it in serialized
+                if cleaned_q in (it["displayTitle"] or "").lower()
+                or cleaned_q in (it["title"] or "").lower()
+                or cleaned_q in (it.get("reason") or "").lower()
+                or (it["malId"] is not None and cleaned_q == str(it["malId"]))
+            ]
+        if year is not None:
+            serialized = [it for it in serialized if it.get("year") == year]
+        if season:
+            norm_s = season.strip().lower()
+            serialized = [it for it in serialized if str(it.get("season") or "").lower() == norm_s]
+
+        if norm_sort == "title":
+            serialized.sort(key=lambda it: normalize_name(it["displayTitle"] or it["title"]))
+        elif norm_sort in {"popular", "score"}:
+            serialized.sort(
+                key=lambda it: (-int(it.get("themesCount") or 0), normalize_name(it["displayTitle"] or it["title"]))
+            )
+        else:
+            serialized.sort(key=lambda it: it.get("ignoredAt") or "", reverse=True)
+
+        total = len(serialized)
+        total_pages = max(1, math.ceil(total / pageSize))
+        safe_page = min(page, total_pages)
+        start = (safe_page - 1) * pageSize
+        page_items = serialized[start : start + pageSize]
+        await _annotate_overview_items_with_tracks(session, page_items)
+        return {
+            "items": page_items,
+            "status": norm_status,
+            "page": safe_page,
+            "nextPage": safe_page + 1 if safe_page < total_pages else None,
+            "hasNext": safe_page < total_pages,
+            "total": total,
+            "totalPages": total_pages,
+            "counts": counts,
+            "source": "ignored",
+        }
+
+    # Upstream Hikka browse with OST enrichment (`all` or `not_added`): lightweight queries without track/artist joins
+    maps, track_counts, counts = await _load_overview_lookup_context(session, ignored_rows=ignored_rows)
+
+    collected: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    cur_source_page = page
+    last_scanned_page = page
+    upstream_total = 0
+    upstream_total_pages = 1
+    upstream_has_next = False
+    hikka_sort = "popular" if norm_sort == "title" else norm_sort
+    upstream_size = min(24, max(16, pageSize + 4))
+
+    try:
+        for _ in range(_MAX_UPSTREAM_SCAN_PAGES):
+            res = await browse_hikka_page(
+                page=cur_source_page,
+                page_size=upstream_size,
+                query=q if len(cleaned_q) >= 2 else "",
+                sort=hikka_sort,
+                year=year,
+                season=season,
+                media_type=mediaType,
+            )
+            last_scanned_page = cur_source_page
+            upstream_total = int(res.get("total") or 0)
+            upstream_total_pages = max(1, int(res.get("totalPages") or 1))
+            upstream_has_next = bool(res.get("hasNext"))
+
+            for raw_item in res.get("items") or []:
+                if onlyWithOst and int(raw_item.get("themesCount") or 0) <= 0:
+                    continue
+                if len(cleaned_q) == 1:
+                    if cleaned_q not in (raw_item.get("displayTitle") or "").lower() and cleaned_q not in (raw_item.get("title") or "").lower():
+                        continue
+                annotated = _annotate_overview_item(raw_item, maps, track_counts)
+                if norm_status == "not_added" and annotated["status"] != "not_added":
+                    continue
+                dedupe_key = str(annotated.get("malId") or annotated.get("hikkaSlug") or normalize_name(annotated["title"]))
+                if dedupe_key in seen_keys:
+                    continue
+                seen_keys.add(dedupe_key)
+                collected.append(annotated)
+
+            if len(collected) >= pageSize or not upstream_has_next:
+                break
+            cur_source_page += 1
+    except Exception as exc:
+        logger.warning("OST overview upstream fetch failed: %s", exc)
+        raise HTTPException(
+            status_code=502,
+            detail="Не вдалося завантажити каталог аніме з OST (Hikka тимчасово недоступна)",
+        ) from exc
+
+    if norm_sort == "title":
+        collected.sort(key=lambda it: normalize_name(it["displayTitle"] or it["title"]))
+
+    await _annotate_overview_items_with_tracks(session, collected)
+
+    return {
+        "items": collected,
+        "status": norm_status,
+        "page": page,
+        "nextPage": last_scanned_page + 1 if upstream_has_next else None,
+        "hasNext": upstream_has_next,
+        "total": upstream_total,
+        "totalPages": upstream_total_pages,
+        "counts": counts,
+        "source": "hikka",
+    }
+
+
+@router.get("/admin/ost-overview/franchise")
+async def admin_ost_overview_franchise(
+    slug: str | None = Query(default=None, max_length=255),
+    malId: int | None = Query(default=None, ge=1),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Fetch all anime entries in the same Hikka franchise, annotated with local added/ignored status."""
+    cleaned_slug = slug.strip() if slug and slug.strip() else None
+    if not cleaned_slug and malId is None:
+        raise HTTPException(status_code=400, detail="Вкажіть Hikka slug або MAL ID тайтлу")
+
+    resolved_slug = cleaned_slug
+    if not resolved_slug and malId is not None:
+        basic = await fetch_hikka_anime(malId)
+        resolved_slug = (basic.get("hikkaSlug") or "").strip() if basic else None
+
+    maps, track_counts, counts = await _load_overview_lookup_context(session)
+    if not resolved_slug:
+        return {
+            "items": [],
+            "hasFranchise": False,
+            "slug": None,
+            "seedMalId": malId,
+            "total": 0,
+            "withOstCount": 0,
+            "counts": counts,
+            "source": "hikka",
+        }
+
+    try:
+        res = await fetch_hikka_franchise(resolved_slug, enrich_themes=True)
+    except Exception as exc:
+        logger.warning("OST overview franchise fetch failed for %s: %s", resolved_slug, exc)
+        raise HTTPException(
+            status_code=502,
+            detail="Не вдалося завантажити франшизу з Hikka (спробуйте ще раз пізніше)",
+        ) from exc
+
+    norm_seed_slug = resolved_slug.lower()
+    annotated_items: list[dict[str, Any]] = []
+    for raw_item in res.get("items") or []:
+        annotated = _annotate_overview_item(raw_item, maps, track_counts)
+        item_mal = annotated.get("malId")
+        item_slug = str(annotated.get("hikkaSlug") or "").strip().lower()
+        annotated["isSeed"] = bool(
+            (malId is not None and item_mal is not None and int(item_mal) == int(malId))
+            or (norm_seed_slug and item_slug == norm_seed_slug)
+        )
+        annotated_items.append(annotated)
+
+    await _annotate_overview_items_with_tracks(session, annotated_items)
+
+    with_ost_count = sum(1 for it in annotated_items if int(it.get("themesCount") or 0) > 0)
+    return {
+        "items": annotated_items,
+        "hasFranchise": bool(res.get("hasFranchise")) and len(annotated_items) > 0,
+        "slug": resolved_slug,
+        "seedMalId": malId,
+        "total": len(annotated_items),
+        "withOstCount": with_ost_count,
+        "counts": counts,
+        "source": res.get("source") or "hikka",
+    }
+
+
+@router.get("/admin/ost-overview/themes")
+async def admin_ost_overview_themes(
+    slug: str | None = Query(default=None, max_length=255),
+    malId: int | None = Query(default=None, ge=1),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """On-demand OST list lookup for an anime (prefers accurate MAL/AnisongDB themes over Hikka OST)."""
+    detail = None
+    if malId is not None:
+        detail = await fetch_anime_by_mal_id(malId)
+    if (not detail or not detail.get("themes")) and slug and slug.strip():
+        detail = await fetch_hikka_anime_detail(slug.strip())
+    if not detail:
+        return {"themes": []}
+
+    raw_themes = list(detail.get("themes") or [])
+    cleaned_slug = slug.strip() if slug and slug.strip() else None
+    anime_db: Anime | None = None
+    if malId is not None:
+        anime_db = (await session.execute(select(Anime).where(Anime.mal_id == malId))).scalar_one_or_none()
+    if anime_db is None and cleaned_slug:
+        anime_db = (
+            await session.execute(select(Anime).where(Anime.hikka_slug == cleaned_slug))
+        ).scalar_one_or_none()
+    db_tracks: list[Track] = []
+    if anime_db is not None:
+        db_tracks = (
+            await session.execute(select(Track).where(Track.anime_id == anime_db.id))
+        ).scalars().all()
+
+    rules = await find_ignored_tracks_for_anime(
+        session,
+        anime_id=anime_db.id if anime_db else None,
+        mal_id=malId,
+        hikka_slug=cleaned_slug,
+        anime_title=detail.get("title"),
+    )
+    annotated = []
+    for th in raw_themes:
+        matched_tr = _match_db_track_for_theme(th, db_tracks) if db_tracks else None
+        if matched_tr is not None:
+            is_banned = bool(matched_tr.is_banned)
+            annotated.append(
+                {
+                    **th,
+                    "trackId": matched_tr.id,
+                    "isBanned": is_banned,
+                    "banSource": "track" if is_banned else None,
+                    "ignoredTrackId": matched_tr.id if is_banned else None,
+                    "bannedReason": matched_tr.banned_reason if is_banned else None,
+                }
+            )
+            continue
+
+        matched_rule = next(
+            (r for r in rules if theme_matches_ignored_track(th.get("title"), th.get("slug"), r)),
+            None,
+        )
+        annotated.append(
+            {
+                **th,
+                "trackId": None,
+                "isBanned": matched_rule is not None,
+                "banSource": "pre_import" if matched_rule is not None else None,
+                "ignoredTrackId": matched_rule.id if matched_rule is not None else None,
+                "bannedReason": matched_rule.reason if matched_rule is not None else None,
+            }
+        )
+    return {"themes": annotated}
+
+
+@router.get("/admin/ignored-animes")
+async def admin_list_ignored_animes(
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    rows = (
+        await session.execute(select(IgnoredAnime).order_by(IgnoredAnime.created_at.desc()))
+    ).scalars().all()
+    return {"items": [serialize_ignored_anime(r) for r in rows]}
+
+
+@router.post("/admin/ignored-animes", status_code=201)
+async def admin_ignore_anime(
+    body: IgnoreAnimeRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    row, created = await upsert_ignored_anime(
+        session,
+        title=body.title,
+        mal_id=body.malId,
+        hikka_slug=body.hikkaSlug,
+        animethemes_id=body.animethemesId,
+        title_ua=body.titleUa,
+        poster=body.poster,
+        year=body.year,
+        season=body.season,
+        themes_count=body.themesCount,
+        reason=body.reason,
+    )
+    await session.commit()
+    return {"ok": True, "created": created, "item": serialize_ignored_anime(row)}
+
+
+@router.post("/admin/ignored-animes/batch", status_code=201)
+async def admin_ignore_animes_batch(
+    body: IgnoreAnimeBatchRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    items = []
+    for entry in body.entries:
+        row, _ = await upsert_ignored_anime(
+            session,
+            title=entry.title,
+            mal_id=entry.malId,
+            hikka_slug=entry.hikkaSlug,
+            animethemes_id=entry.animethemesId,
+            title_ua=entry.titleUa,
+            poster=entry.poster,
+            year=entry.year,
+            season=entry.season,
+            themes_count=entry.themesCount,
+            reason=entry.reason,
+        )
+        items.append(serialize_ignored_anime(row))
+    await session.commit()
+    return {"ok": True, "ignored": items, "count": len(items)}
+
+
+@router.delete("/admin/ignored-animes/{ignored_id}")
+async def admin_unignore_anime(
+    ignored_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    row = await session.get(IgnoredAnime, ignored_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Запис у списку ігнорованих не знайдено")
+    await session.delete(row)
+    await session.commit()
+    return {"ok": True}
+
+
+@router.get("/admin/ignored-tracks")
+async def admin_list_ignored_tracks(
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    items = await list_all_ignored_tracks(session)
+    return {"items": items, "count": len(items)}
+
+
+@router.post("/admin/ignored-tracks", status_code=201)
+async def admin_ignore_track(
+    body: IgnoreTrackRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    item, created, catalog_mutated = await ignore_or_ban_track(
+        session,
+        track_id=body.trackId,
+        anime_id=body.animeId,
+        mal_id=body.malId,
+        hikka_slug=body.hikkaSlug,
+        animethemes_id=body.animethemesId,
+        anime_title=body.animeTitle,
+        anime_title_ua=body.animeTitleUa,
+        anime_poster=body.animePoster,
+        track_slug=body.slug,
+        track_type=body.type,
+        type_number=body.typeNumber,
+        title=body.title,
+        artists=body.artists,
+        reason=body.reason,
+    )
+    await session.commit()
+    if catalog_mutated:
+        await radio_engine.on_catalog_changed(f"track banned {item['id']}")
+    return {"ok": True, "created": created, "kind": item["kind"], "item": item}
+
+
+@router.delete("/admin/ignored-tracks/{entry_id}")
+async def admin_unignore_track(
+    entry_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    kind, catalog_mutated = await unignore_or_unban_track(session, entry_id)
+    await session.commit()
+    if catalog_mutated:
+        await radio_engine.on_catalog_changed(f"track unbanned {entry_id}")
+    return {"ok": True, "kind": kind}

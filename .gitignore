@@ -1,0 +1,41 @@
+﻿# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets / env
+.env
+.env.*
+!.env.example
+
+# Runtime data (БД, медіа, секрети сесій)
+storage/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Папки та файли для AI-агентів
+.agents/
+for agents/
+.agent/
+.gemini/
+.claude/
+.cursor/
+.windsurf/
+.antigravity/
+.aider*
+CLAUDE.md
+GEMINI.md
+AGENTS.md
+PROMPT.md
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

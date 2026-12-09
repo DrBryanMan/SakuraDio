@@ -1,0 +1,126 @@
+"""Application settings loaded from environment variables and .env."""
+
+from __future__ import annotations
+
+import os
+import secrets
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(PROJECT_ROOT / ".env")
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError:
+        return default
+
+
+def _load_or_create_secret(storage_root: Path) -> str:
+    env_secret = os.getenv("SESSION_SECRET", "").strip()
+    if env_secret:
+        return env_secret
+    storage_root.mkdir(parents=True, exist_ok=True)
+    secret_file = storage_root / ".session_secret"
+    if secret_file.exists():
+        stored = secret_file.read_text(encoding="utf-8").strip()
+        if stored:
+            return stored
+    generated = secrets.token_hex(32)
+    secret_file.write_text(generated, encoding="utf-8")
+    return generated
+
+
+def _resolve_path(raw_path: str) -> Path:
+    path = Path(raw_path)
+    if not path.is_absolute():
+        path = (PROJECT_ROOT / path).resolve()
+    return path
+
+
+def _resolve_database_url(raw_url: str) -> str:
+    if raw_url.startswith("sqlite+aiosqlite:///./"):
+        rel = raw_url.removeprefix("sqlite+aiosqlite:///./")
+        abs_path = (PROJECT_ROOT / rel).resolve()
+        abs_path.parent.mkdir(parents=True, exist_ok=True)
+        return f"sqlite+aiosqlite:///{abs_path.as_posix()}"
+    return raw_url
+
+
+@dataclass
+class Settings:
+    host: str = field(default_factory=lambda: os.getenv("HOST", "127.0.0.1").strip() or "127.0.0.1")
+    port: int = field(default_factory=lambda: _env_int("PORT", 8000))
+    database_url: str = field(
+        default_factory=lambda: _resolve_database_url(
+            os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./storage/sakuradio.db").strip()
+        )
+    )
+    media_dir: Path = field(
+        default_factory=lambda: _resolve_path(os.getenv("MEDIA_DIR", "./storage/media").strip())
+    )
+    static_dir: Path = field(default_factory=lambda: (PROJECT_ROOT / "docs").resolve())
+    admin_username: str = field(default_factory=lambda: os.getenv("ADMIN_USERNAME", "").strip())
+    admin_password: str = field(default_factory=lambda: os.getenv("ADMIN_PASSWORD", "changeme").strip())
+    admin_token: str = field(default_factory=lambda: os.getenv("ADMIN_TOKEN", "").strip())
+    admin_hikka_username: str = field(default_factory=lambda: os.getenv("ADMIN_HIKKA_USERNAME", "").strip())
+    hikka_client_reference: str = field(default_factory=lambda: os.getenv("HIKKA_CLIENT_REFERENCE", "").strip())
+    hikka_client_secret: str = field(default_factory=lambda: os.getenv("HIKKA_CLIENT_SECRET", "").strip())
+    public_app_url: str = field(default_factory=lambda: os.getenv("PUBLIC_APP_URL", "").strip().rstrip("/"))
+    session_secret: str = field(
+        default_factory=lambda: _load_or_create_secret((PROJECT_ROOT / "storage").resolve())
+    )
+    session_ttl_seconds: int = field(default_factory=lambda: _env_int("SESSION_TTL_SECONDS", 7 * 86400))
+    cors_origins_raw: str = field(default_factory=lambda: os.getenv("CORS_ORIGINS", "*").strip() or "*")
+    trust_proxy_headers: bool = field(default_factory=lambda: _env_bool("TRUST_PROXY_HEADERS", True))
+    cooldown_seconds: int = field(default_factory=lambda: _env_int("COOLDOWN_SECONDS", 600))
+    anime_cooldown_seconds: int = field(default_factory=lambda: _env_int("ANIME_COOLDOWN_SECONDS", 300))
+    min_duration_seconds: float = 10.0
+    fallback_duration_seconds: float = 180.0
+    max_audio_size_bytes: int = field(
+        default_factory=lambda: _env_int("MAX_AUDIO_SIZE_MB", 30) * 1024 * 1024
+    )
+    max_image_size_bytes: int = field(
+        default_factory=lambda: _env_int("MAX_IMAGE_SIZE_MB", 10) * 1024 * 1024
+    )
+    log_level: str = field(default_factory=lambda: os.getenv("LOG_LEVEL", "INFO").strip().upper())
+
+    @property
+    def library_dir(self) -> Path:
+        return self.media_dir / "library"
+
+    @property
+    def pending_dir(self) -> Path:
+        return self.media_dir / "pending"
+
+    @property
+    def images_dir(self) -> Path:
+        return self.media_dir / "images"
+
+    @property
+    def cors_origins(self) -> list[str]:
+        if self.cors_origins_raw == "*":
+            return ["*"]
+        return [o.strip().rstrip("/") for o in self.cors_origins_raw.split(",") if o.strip()]
+
+    def ensure_dirs(self) -> None:
+        self.library_dir.mkdir(parents=True, exist_ok=True)
+        self.pending_dir.mkdir(parents=True, exist_ok=True)
+        self.images_dir.mkdir(parents=True, exist_ok=True)
+
+
+settings = Settings()

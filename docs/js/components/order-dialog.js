@@ -1,0 +1,225 @@
+/** Track order with dedication dialog, quick order logic, and nickname dialog (PROMPT.md 6.5). */
+
+import { h } from "../core/dom.js";
+import { t } from "../i18n/uk.js";
+import { updateGuestNick } from "../core/api.js";
+import { formatGuestCooldownRemaining } from "../core/chat-logic.js";
+import { getDisplayNick, getServerNowMs, store } from "../core/store.js";
+import { getTrackAvailability } from "../core/catalog-logic.js";
+import { wsRequestTrack } from "../core/ws.js";
+import { showToast } from "./toast.js";
+import { openFluentDialog } from "./dialog.js";
+import { openAuthDialog } from "./auth-dialog.js";
+
+export function checkCanOrderOrToast(track) {
+  const avail = getTrackAvailability(track, store.radio, getServerNowMs());
+  if (avail.canOrder) return true;
+  const errMap = {
+    playing: t.availability.errPlaying,
+    queued: t.availability.errQueued,
+    cooldown: t.availability.errCooldown,
+    animeCooldown: t.availability.errAnimeCooldown,
+    busy: t.availability.errBusy,
+    unavailable: t.availability.errUnavailable,
+  };
+  showToast(errMap[avail.status] || t.availability.errUnavailable, "err");
+  return false;
+}
+
+export function quickOrderTrack(track) {
+  if (!checkCanOrderOrToast(track)) return;
+  const currentNick = getDisplayNick().trim();
+  if (!currentNick || currentNick === t.common.anonymous) {
+    openOrderDialog(track);
+    return;
+  }
+  const sent = wsRequestTrack({ trackId: track.id, nick: currentNick });
+  if (sent) {
+    showToast(t.radio.orderAdded(track.title), "ok");
+  }
+}
+
+export function openOrderDialog(track) {
+  if (!checkCanOrderOrToast(track)) return;
+
+  const signedInUser = store.session.user;
+  const nickInput = h("input", {
+    type: "text",
+    class: "textbox",
+    value: signedInUser ? signedInUser.username : store.nick || "",
+    placeholder: "Наприклад: SakuraFan",
+    maxlength: 30,
+    disabled: Boolean(signedInUser),
+    autofocus: !signedInUser,
+  });
+  const targetInput = h("input", {
+    type: "text",
+    class: "textbox",
+    placeholder: "Для кого (необов'язково)",
+    maxlength: 30,
+    autofocus: Boolean(signedInUser),
+  });
+  const msgInput = h("textarea", {
+    class: "textarea",
+    placeholder: "Коротке побажання або привіт (необов'язково)",
+    maxlength: 80,
+    rows: 2,
+  });
+
+  let dlg;
+  let submitting = false;
+  const submit = async (e) => {
+    if (e) e.preventDefault();
+    if (submitting) return;
+    if (!checkCanOrderOrToast(track)) {
+      dlg.close();
+      return;
+    }
+    const rawGuestNick = nickInput.value.trim().slice(0, 30);
+    let cleanNick = signedInUser ? signedInUser.username : rawGuestNick || t.common.anonymous;
+    if (!signedInUser && rawGuestNick && rawGuestNick !== (store.nick || "")) {
+      submitting = true;
+      try {
+        const res = await updateGuestNick(rawGuestNick);
+        cleanNick = res?.guest?.nick || rawGuestNick;
+      } catch (err) {
+        showToast(err?.message || "Не вдалося оновити нік", "err");
+        submitting = false;
+        return;
+      }
+      submitting = false;
+    }
+    const sent = wsRequestTrack({
+      trackId: track.id,
+      nick: cleanNick,
+      target: targetInput.value.trim().slice(0, 30),
+      message: msgInput.value.trim().slice(0, 80),
+    });
+    if (sent) {
+      showToast(t.radio.orderAdded(track.title), "ok");
+    }
+    dlg.close("submit");
+  };
+
+  const form = h(
+    "form",
+    {
+      style: { display: "grid", gap: "14px" },
+      onsubmit: submit,
+    },
+    signedInUser
+      ? h("div", { class: "infobar accent" }, h("div", { class: "infobar-text" }, `Замовлення від імені учасника @${signedInUser.username}`))
+      : h("div", { class: "field" }, h("label", null, "Ваш нік (до 30 символів)"), nickInput),
+    h("div", { class: "field" }, h("label", null, "Для кого (посвята, до 30 символів)"), targetInput),
+    h("div", { class: "field" }, h("label", null, "Побажання (до 80 символів)"), msgInput),
+  );
+
+  // Enter submits inside textarea too if Shift isn't held
+  msgInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      submit();
+    }
+  });
+
+  dlg = openFluentDialog({
+    title: "Замовити трек",
+    subtitle: `${track.title} — ${track.artistDisplay} · ${track.animeTitle}`,
+    body: [form],
+    footer: [
+      h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, t.common.cancel),
+      h("button", { type: "button", class: "btn accent", onclick: submit }, t.availability.order),
+    ],
+  });
+}
+
+export function openNickDialog() {
+  const nickInput = h("input", {
+    type: "text",
+    class: "textbox",
+    value: store.nick || "",
+    placeholder: "Анонім",
+    maxlength: 30,
+    autofocus: true,
+  });
+
+  const errorBox = h("div", { class: "infobar err", hidden: true });
+  const cooldownText = formatGuestCooldownRemaining(store.guest?.nextNickChangeAt, getServerNowMs());
+  const cooldownNote = cooldownText
+    ? h(
+        "div",
+        { class: "infobar accent" },
+        h("div", { class: "infobar-text" }, `Наступна зміна ніку буде доступна через ${cooldownText}.`),
+      )
+    : null;
+
+  let dlg;
+  let saving = false;
+  let saveBtn;
+
+  const submit = async (e) => {
+    if (e) e.preventDefault();
+    if (saving) return;
+    errorBox.hidden = true;
+    errorBox.replaceChildren();
+    saving = true;
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+      const res = await updateGuestNick(nickInput.value.trim());
+      const finalNick = res?.guest?.nick || store.nick || t.common.anonymous;
+      showToast(`Нік оновлено: ${finalNick}`, "ok");
+      dlg.close("saved");
+    } catch (err) {
+      const msg = err?.message || "Не вдалося змінити нікнейм";
+      errorBox.replaceChildren(h("div", { class: "infobar-text" }, msg));
+      errorBox.hidden = false;
+      showToast(msg, "err");
+    } finally {
+      saving = false;
+      if (saveBtn) saveBtn.disabled = false;
+    }
+  };
+
+  const form = h(
+    "form",
+    { style: { display: "grid", gap: "12px" }, onsubmit: submit },
+    cooldownNote,
+    errorBox,
+    h(
+      "div",
+      { class: "field" },
+      h("label", null, "Ваш нікнейм у ефірі (до 30 символів)"),
+      nickInput,
+      h(
+        "span",
+        { class: "field-hint" },
+        "Якщо залишити порожнім — відображатиметься «Анонім». Зміна ніку доступна раз на 4 год (відмінність > 50%, повторний нік — раз на добу).",
+      ),
+    ),
+  );
+
+  saveBtn = h("button", { type: "button", class: "btn accent", onclick: submit }, t.common.save);
+
+  dlg = openFluentDialog({
+    title: "Нікнейм гостя",
+    subtitle: "Відображається у чаті, біля ваших замовлень у черзі та ефірі",
+    body: [form],
+    footer: [
+      h(
+        "button",
+        {
+          type: "button",
+          class: "btn",
+          style: { marginRight: "auto" },
+          onclick: () => {
+            dlg.close();
+            openAuthDialog({ initialTab: "login" });
+          },
+        },
+        "Увійти / Реєстрація",
+      ),
+      h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, t.common.cancel),
+      saveBtn,
+    ],
+  });
+}

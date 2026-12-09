@@ -1,0 +1,255 @@
+"""Tests for live room chat, room-scoped @mentions, automatic song order messages, and moderation."""
+
+from __future__ import annotations
+
+import pytest
+
+from backend.db.models import Anime, User
+from backend.services.catalog import upsert_anime_track
+from backend.services.chat import extract_room_mentions, sanitize_chat_text
+from backend.services.radio import RadioError
+
+
+class FakeWS:
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+
+    async def send_json(self, payload: dict) -> None:
+        self.sent.append(payload)
+
+    async def close(self) -> None:
+        pass
+
+
+def test_extract_room_mentions_handles_spaces_cyrillic_and_boundaries():
+    room_users = [
+        {"nick": "Sakura", "username": "Sakura"},
+        {"nick": "Sakura Fan", "username": "Sakura Fan"},
+        {"nick": "Андрій", "username": None},
+    ]
+
+    found = extract_room_mentions(
+        "Привіт @Sakura Fan, @Андрій! Напиши на test@Sakura.com і ще @НемаВГрі",
+        room_users,
+    )
+    assert found == [
+        {"nick": "Sakura Fan", "username": "Sakura Fan"},
+        {"nick": "Андрій", "username": None},
+    ]
+
+    # Exact shorter match works when longer one doesn't match
+    found_short = extract_room_mentions("@sakura привіт", room_users)
+    assert found_short == [{"nick": "Sakura", "username": "Sakura"}]
+
+    # Sanitization strips control chars and collapses blank lines
+    assert sanitize_chat_text("  Привіт\x00\n\n\n\nсвіт  ") == "Привіт\n\nсвіт"
+
+
+@pytest.mark.asyncio
+async def test_room_chat_presence_mentions_orders_and_deletion(test_env):
+    sf = test_env["session_factory"]
+    radio = test_env["radio"]
+    client = test_env["client"]
+
+    # Seed registered user + anime + tracks
+    async with sf() as s:
+        alice = User(
+            username="Alice",
+            username_normalized="alice",
+            role="user",
+            nick_source="custom",
+        )
+        s.add(alice)
+        anime = Anime(title="Bocchi the Rock!", title_ua="Самітниця-рокерка")
+        s.add(anime)
+        await s.flush()
+        t1, _ = await upsert_anime_track(
+            s, anime_id=anime.id, title="Seishun Complex", primary_artist="Kessoku Band", track_type="OP", type_number=1
+        )
+        t2, _ = await upsert_anime_track(
+            s, anime_id=anime.id, title="Distortion!!", primary_artist="Kessoku Band", track_type="ED", type_number=1
+        )
+        await s.commit()
+        alice_id = alice.id
+
+    ws_alice = FakeWS()
+    ws_guest = FakeWS()
+    ws_anon = FakeWS()
+
+    await radio.register_ws(ws_alice, "cli_alice_1111", "10.0.0.1", user_id=alice_id)
+    await radio.register_ws(ws_guest, "cli_guest_2222", "10.0.0.2", nick="Bob")
+    await radio.register_ws(ws_anon, "cli_anon_3333", "10.0.0.3")
+
+    # Verify room users payload never leaks raw clientId and tracks anonymous count separately
+    room_payload = radio.build_room_users_payload(client_id="cli_guest_2222")
+    assert room_payload["listenersCount"] == 3
+    assert room_payload["anonymousCount"] == 1
+    assert [u["nick"] for u in room_payload["users"]] == ["Alice", "Bob"]
+    for u in room_payload["users"]:
+        assert "cli_guest_2222" not in u["key"]
+        assert "cli_alice_1111" not in u["key"]
+
+    # Guest cannot impersonate registered user's nick in chat or identify (and gets notified!)
+    ws_anon.sent.clear()
+    await radio.handle_ws_message(ws_anon, {"type": "chat_identify", "nick": "Alice"})
+    assert radio.build_room_users_payload()["anonymousCount"] == 1
+    assert any(
+        m.get("type") == "error" and "зареєстрованому учаснику" in m.get("message", "")
+        for m in ws_anon.sent
+    )
+
+    with pytest.raises(RadioError, match="зареєстрованому учаснику"):
+        await radio.send_chat_message(
+            client_id="cli_anon_3333",
+            client_ip="10.0.0.3",
+            text="Я фейк",
+            nick="Alice",
+        )
+
+    # Bob mentions @Alice (in room) and @Ghost (not in room)
+    ws_alice.sent.clear()
+    ws_guest.sent.clear()
+    sent_res = await radio.send_chat_message(
+        client_id="cli_guest_2222",
+        client_ip="10.0.0.2",
+        text="Привіт @Alice та @Ghost!",
+        nick="Bob",
+    )
+    msg_id = sent_res["message"]["id"]
+    assert sent_res["message"]["mentions"] == [{"nick": "Alice", "username": "Alice"}]
+
+    # Alice receives broadcast with isMine=False, Bob receives with isMine=True
+    alice_chat_evts = [m for m in ws_alice.sent if m.get("type") == "chat_message"]
+    guest_chat_evts = [m for m in ws_guest.sent if m.get("type") == "chat_message"]
+    assert len(alice_chat_evts) == 1
+    assert alice_chat_evts[0]["message"]["isMine"] is False
+    assert guest_chat_evts[0]["message"]["isMine"] is True
+
+    # Ordering a song automatically posts an order message in chat!
+    ws_alice.sent.clear()
+    await radio.request_track(
+        client_id="cli_alice_1111",
+        client_ip="10.0.0.1",
+        track_id=t1.id,
+        nick="Alice",
+        user_id=alice_id,
+        target="Bob",
+        message="Тримай рок!",
+    )
+    order_evts = [m for m in ws_alice.sent if m.get("type") == "chat_message"]
+    assert len(order_evts) == 1
+    ord_msg = order_evts[0]["message"]
+    assert ord_msg["kind"] == "order"
+    assert ord_msg["trackId"] == t1.id
+    assert ord_msg["order"]["title"] == "Seishun Complex"
+    assert ord_msg["order"]["target"] == "Bob"
+    assert ord_msg["order"]["message"] == "Тримай рок!"
+    assert ord_msg["order"]["initialPosition"] == 1
+
+    # Supporting (+1 vote) the same track does NOT spam a duplicate order card
+    ws_alice.sent.clear()
+    await radio.request_track(
+        client_id="cli_guest_2222",
+        client_ip="10.0.0.2",
+        track_id=t1.id,
+        nick="Bob",
+    )
+    assert [m for m in ws_alice.sent if m.get("type") == "chat_message"] == []
+
+    # Ordering a second track records initialPosition=2 (behind t1 which has 2 votes)
+    ws_alice.sent.clear()
+    await radio.request_track(
+        client_id="cli_anon_3333",
+        client_ip="10.0.0.3",
+        track_id=t2.id,
+        nick="Гість",
+    )
+    order2_evts = [m for m in ws_alice.sent if m.get("type") == "chat_message"]
+    assert len(order2_evts) == 1
+    assert order2_evts[0]["message"]["order"]["initialPosition"] == 2
+
+    # HTTP GET /api/chat/messages returns persisted history + roomUsers (cli_anon_3333 is now 'Гість')
+    r_hist = await client.get("/api/chat/messages")
+    assert r_hist.status_code == 200
+    hist_body = r_hist.json()
+    assert len(hist_body["messages"]) == 3
+    assert [m["kind"] for m in hist_body["messages"]] == ["text", "order", "order"]
+    assert len(hist_body["roomUsers"]) == 3
+    assert hist_body["anonymousCount"] == 0
+
+    # Non-author guest cannot delete Bob's message
+    with pytest.raises(RadioError, match="Немає прав"):
+        await radio.delete_chat_message(message_id=msg_id, client_id="cli_anon_3333", is_admin=False)
+
+    # Admin can delete via REST endpoint and WS clients receive chat_delete
+    login = await client.post("/api/auth/login", json={"password": "secret123"})
+    assert login.status_code == 200
+    csrf_headers = {"X-CSRF-Token": login.json()["csrfToken"]}
+
+    ws_alice.sent.clear()
+    r_del = await client.delete(f"/api/admin/chat/messages/{msg_id}", headers=csrf_headers)
+    assert r_del.status_code == 200
+    assert any(m.get("type") == "chat_delete" and m.get("id") == msg_id for m in ws_alice.sent)
+
+    r_after = await client.get("/api/chat/messages")
+    assert len(r_after.json()["messages"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_order_cards_are_kept_while_playing_and_deleted_after_finish_or_unvote(test_env):
+    sf = test_env["session_factory"]
+    radio = test_env["radio"]
+    client = test_env["client"]
+
+    async with sf() as s:
+        anime = Anime(title="K-On!", title_ua="Кей-Он!")
+        s.add(anime)
+        await s.flush()
+        t1, _ = await upsert_anime_track(
+            s, anime_id=anime.id, title="Don't say lazy", primary_artist="HTT", track_type="ED", type_number=1
+        )
+        t2, _ = await upsert_anime_track(
+            s, anime_id=anime.id, title="Cagayake! GIRLS", primary_artist="HTT", track_type="OP", type_number=1
+        )
+        t3, _ = await upsert_anime_track(
+            s, anime_id=anime.id, title="GO! GO! MANIAC", primary_artist="HTT", track_type="OP", type_number=2
+        )
+        # Mark local/ytm playable without network by setting ytm_video_id
+        t1.ytm_video_id = "ytm_t1"
+        t2.ytm_video_id = "ytm_t2"
+        t3.ytm_video_id = "ytm_t3"
+        await s.commit()
+
+    ws_alice = FakeWS()
+    await radio.register_ws(ws_alice, "cli_alice_1", "10.0.0.1", nick="Alice")
+
+    await radio.request_track(client_id="cli_alice_1", client_ip="10.0.0.1", track_id=t1.id, nick="Alice")
+    await radio.request_track(client_id="cli_bob_2", client_ip="10.0.0.2", track_id=t2.id, nick="Bob")
+    await radio.request_track(client_id="cli_carol_3", client_ip="10.0.0.3", track_id=t3.id, nick="Carol")
+
+    order_msgs = [m["message"] for m in ws_alice.sent if m.get("type") == "chat_message" and m["message"]["kind"] == "order"]
+    assert len(order_msgs) == 3
+    msg_by_track = {m["trackId"]: m["id"] for m in order_msgs}
+
+    # Unvoting Carol's queued track t3 deletes its order card immediately and broadcasts chat_delete
+    ws_alice.sent.clear()
+    await radio.unvote(client_id="cli_carol_3")
+    assert any(m.get("type") == "chat_delete" and m.get("id") == msg_by_track[t3.id] for m in ws_alice.sent)
+
+    # First play_next() promotes t1 to current: t1's order card is STILL kept while t1 is playing
+    ws_alice.sent.clear()
+    await radio.play_next()
+    assert radio.current is not None and radio.current["id"] == t1.id
+    assert not any(m.get("type") == "chat_delete" for m in ws_alice.sent)
+
+    # Second play_next() finishes t1 and promotes t2: t1's order card is deleted & broadcast, t2 remains
+    ws_alice.sent.clear()
+    await radio.play_next()
+    assert radio.current is not None and radio.current["id"] == t2.id
+    deleted_evts = [m["id"] for m in ws_alice.sent if m.get("type") == "chat_delete"]
+    assert deleted_evts == [msg_by_track[t1.id]]
+
+    r_hist = await client.get("/api/chat/messages")
+    assert r_hist.status_code == 200
+    remaining_tracks = [m["trackId"] for m in r_hist.json()["messages"] if m["kind"] == "order"]
+    assert remaining_tracks == [t2.id]

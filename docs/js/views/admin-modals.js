@@ -1,0 +1,962 @@
+/** Admin modal dialogs (Track form, 3-tab Bind dialog, Edit Anime, Edit Artist, Link Tracks, Rename File). */
+
+import { fmtBytes, fmtDuration, h, icon } from "../core/dom.js";
+import { t } from "../i18n/uk.js";
+import { getAllTracksFlat, store } from "../core/store.js";
+import { apiRequest, fetchCatalog } from "../core/api.js";
+import { mediaUrl } from "../core/config.js";
+import { createAutocomplete } from "../components/autocomplete.js";
+import { openFluentDialog } from "../components/dialog.js";
+import { showToast } from "../components/toast.js";
+
+function buildTrackFormControls({ animeId = "", track = null, prefillFile = null }) {
+  const animes = store.catalog.animes || [];
+  let selectedAnimeId = track?.animeId || animeId || (animes[0]?.id || "");
+  const initialAnime = animes.find((a) => a.id === selectedAnimeId);
+
+  const animeAc = createAutocomplete({
+    required: true,
+    value: initialAnime ? initialAnime.displayTitle || initialAnime.title : "",
+    placeholder: "Оберіть аніме з каталогу…",
+    getOptions: (q) => {
+      const needle = q.trim().toLowerCase();
+      return animes
+        .filter(
+          (a) =>
+            !needle ||
+            (a.titleUa && a.titleUa.toLowerCase().includes(needle)) ||
+            a.title.toLowerCase().includes(needle),
+        )
+        .map((a) => ({
+          label: a.titleUa || a.title,
+          sublabel: a.titleUa && a.title !== a.titleUa ? a.title : undefined,
+          value: a.titleUa || a.title,
+          animeId: a.id,
+        }));
+    },
+    onSelect: (opt) => {
+      selectedAnimeId = opt.animeId;
+    },
+  });
+
+  const resolveAnimeId = () => {
+    const val = animeAc.input.value.trim().toLowerCase();
+    const exact = animes.find(
+      (a) =>
+        a.id === selectedAnimeId &&
+        ((a.titleUa || "").toLowerCase() === val || a.title.toLowerCase() === val),
+    );
+    if (exact) return exact.id;
+    const byName = animes.find(
+      (a) => (a.titleUa || "").toLowerCase() === val || a.title.toLowerCase() === val,
+    );
+    return byName ? byName.id : selectedAnimeId;
+  };
+
+  const titleInput = h("input", {
+    type: "text",
+    class: "textbox",
+    required: true,
+    maxlength: 255,
+    value: track?.title || (prefillFile ? prefillFile.originalName.replace(/\.[^.]+$/, "") : ""),
+    placeholder: "Назва треку",
+  });
+
+  const primaryArtistVal = track?.artists?.[0] || "";
+  const extraArtistsVal = (track?.artists || []).slice(1).join(", ");
+
+  const artistAc = createAutocomplete({
+    value: primaryArtistVal,
+    placeholder: "Основний виконавець",
+    getOptions: (q) => {
+      const needle = q.trim().toLowerCase();
+      return (store.catalog.artists || [])
+        .filter(
+          (a) =>
+            !needle ||
+            a.name.toLowerCase().includes(needle) ||
+            (a.alias && a.alias.toLowerCase().includes(needle)),
+        )
+        .map((a) => ({
+          label: a.alias ? `${a.name} (${a.alias})` : a.name,
+          value: a.name,
+        }));
+    },
+  });
+
+  const extraArtistsInput = h("input", {
+    type: "text",
+    class: "textbox",
+    value: extraArtistsVal,
+    placeholder: "Через кому: Artist 2, Artist 3",
+  });
+
+  const typeSelect = h(
+    "select",
+    { class: "select" },
+    h("option", { value: "" }, "Без типу"),
+    h("option", { value: "OP" }, "Opening (OP)"),
+    h("option", { value: "ED" }, "Ending (ED)"),
+    h("option", { value: "OST" }, "OST / Insert"),
+  );
+  typeSelect.value = track?.type || "";
+
+  const typeNumInput = h("input", {
+    type: "number",
+    class: "textbox",
+    min: "1",
+    value: track?.typeNumber ?? "",
+    placeholder: "Напр. 1, 2",
+  });
+  const episodeInput = h("input", {
+    type: "number",
+    class: "textbox",
+    min: "1",
+    value: track?.episode ?? "",
+    placeholder: "Номер епізоду",
+  });
+  const partInput = h("input", {
+    type: "number",
+    class: "textbox",
+    min: "1",
+    value: track?.part ?? "",
+    placeholder: "Напр. 3",
+  });
+  const partLabelInput = h("input", {
+    type: "text",
+    class: "textbox",
+    maxlength: 200,
+    value: track?.partLabel || "",
+    placeholder: "Напр. Stardust Crusaders",
+  });
+  const albumInput = h("input", {
+    type: "text",
+    class: "textbox",
+    maxlength: 200,
+    value: track?.album || "",
+    placeholder: "Назва альбому / підкатегорії",
+  });
+  const ytmInput = h("input", {
+    type: "url",
+    class: "textbox",
+    maxlength: 500,
+    value: track?.links?.youtubeMusic || "",
+    placeholder: "https://music.youtube.com/watch?v=...",
+  });
+  const spInput = h("input", {
+    type: "url",
+    class: "textbox",
+    maxlength: 500,
+    value: track?.links?.spotify || "",
+    placeholder: "https://open.spotify.com/track/...",
+  });
+
+  const syncConditionalFields = () => {
+    const tv = typeSelect.value;
+    typeNumInput.disabled = !(tv === "OP" || tv === "ED");
+    if (typeNumInput.disabled) typeNumInput.value = "";
+    episodeInput.disabled = tv !== "OST";
+    if (episodeInput.disabled) episodeInput.value = "";
+  };
+  typeSelect.addEventListener("change", syncConditionalFields);
+  syncConditionalFields();
+
+  const formEl = h(
+    "div",
+    { class: "form-grid" },
+    prefillFile
+      ? h(
+          "div",
+          { class: "span-2 badge success", style: { justifySelf: "start" } },
+          `Файл для прив'язки: ${prefillFile.filename}`,
+        )
+      : null,
+    h("div", { class: "field span-2" }, h("label", { class: "req" }, "Аніме"), animeAc.wrap),
+    h("div", { class: "field span-2" }, h("label", { class: "req" }, "Назва треку"), titleInput),
+    h("div", { class: "field" }, h("label", null, "Основний виконавець"), artistAc.wrap),
+    h("div", { class: "field" }, h("label", null, "Додаткові виконавці (через кому)"), extraArtistsInput),
+    h("div", { class: "field" }, h("label", null, "Тип"), typeSelect),
+    h("div", { class: "field" }, h("label", null, "Номер OP / ED"), typeNumInput),
+    h("div", { class: "field" }, h("label", null, "Епізод (для OST)"), episodeInput),
+    h("div", { class: "field" }, h("label", null, "Частина / Сезон (число)"), partInput),
+    h("div", { class: "field" }, h("label", null, "Підпис частини"), partLabelInput),
+    h("div", { class: "field" }, h("label", null, "Альбом"), albumInput),
+    h("div", { class: "field span-2" }, h("label", null, "YouTube Music URL"), ytmInput),
+    h("div", { class: "field span-2" }, h("label", null, "Spotify URL"), spInput),
+  );
+
+  const getPayload = () => {
+    const aid = resolveAnimeId();
+    if (!aid) throw new Error("Оберіть існуюче аніме з каталогу");
+    if (!titleInput.value.trim()) throw new Error("Вкажіть назву треку");
+    return {
+      animeId: aid,
+      title: titleInput.value.trim(),
+      artist: artistAc.input.value.trim() || null,
+      extraArtists: extraArtistsInput.value.trim() || null,
+      type: typeSelect.value || null,
+      typeNumber: typeNumInput.value ? Number(typeNumInput.value) : null,
+      episode: episodeInput.value ? Number(episodeInput.value) : null,
+      part: partInput.value ? Number(partInput.value) : null,
+      partLabel: partLabelInput.value.trim() || null,
+      album: albumInput.value.trim() || null,
+      linkYoutubeMusic: ytmInput.value.trim() || null,
+      linkSpotify: spInput.value.trim() || null,
+      audioFileId: prefillFile?.id || null,
+    };
+  };
+
+  return { formEl, getPayload };
+}
+
+export function openTrackFormModal({ animeId = "", track = null, prefillFile = null, onSaved = null }) {
+  const { formEl, getPayload } = buildTrackFormControls({ animeId, track, prefillFile });
+  let dlg;
+
+  const save = async () => {
+    let payload;
+    try {
+      payload = getPayload();
+    } catch (err) {
+      showToast(err.message, "err");
+      return;
+    }
+    try {
+      if (track) {
+        await apiRequest(`/api/tracks/${encodeURIComponent(track.id)}`, {
+          method: "PUT",
+          body: payload,
+        });
+        showToast("Трек оновлено!", "ok");
+      } else {
+        await apiRequest(`/api/animes/${encodeURIComponent(payload.animeId)}/tracks`, {
+          method: "POST",
+          body: payload,
+        });
+        showToast("Трек додано!", "ok");
+      }
+      await fetchCatalog();
+      if (typeof onSaved === "function") onSaved();
+      dlg.close("saved");
+    } catch (err) {
+      showToast(err.message || "Помилка збереження треку", "err");
+    }
+  };
+
+  dlg = openFluentDialog({
+    title: track ? `Редагувати трек: ${track.title}` : "Додати трек",
+    wide: true,
+    body: [formEl],
+    footer: [
+      h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, t.common.cancel),
+      h("button", { type: "button", class: "btn accent", onclick: save }, t.common.save),
+    ],
+  });
+}
+
+/** 3-tab Bind / Add Track dialog. */
+export function openBindDialog({
+  mode = "from-file",
+  file = null,
+  track = null,
+  animeId = "",
+  unboundFiles = [],
+  onDone = null,
+}) {
+  let activeTab = mode === "from-track" ? "pick-file" : "new-track";
+  const contentBox = h("div", { style: { display: "grid", gap: "12px" } });
+  const tabsBox = h("div", { class: "selector-bar", role: "tablist" });
+  const footerSaveBtn = h("button", { type: "button", class: "btn accent" }, "Зберегти");
+  let dlg;
+  let newTrackHelper = null;
+
+  const renderTabContent = () => {
+    const tabDefs = [
+      { key: "new-track", label: "Новий трек", visible: mode === "from-file" },
+      { key: "pick-track", label: "Вибрати трек", visible: mode === "from-file" },
+      { key: "pick-file", label: "Вибрати файл", visible: mode === "from-track" },
+    ].filter((x) => x.visible);
+
+    tabsBox.replaceChildren(
+      ...tabDefs.map((tb) =>
+        h(
+          "button",
+          {
+            type: "button",
+            role: "tab",
+            "aria-selected": String(activeTab === tb.key),
+            onclick: () => {
+              activeTab = tb.key;
+              renderTabContent();
+            },
+          },
+          tb.label,
+        ),
+      ),
+    );
+
+    if (activeTab === "new-track") {
+      footerSaveBtn.hidden = false;
+      newTrackHelper = buildTrackFormControls({ animeId, prefillFile: file });
+      contentBox.replaceChildren(newTrackHelper.formEl);
+      return;
+    }
+
+    footerSaveBtn.hidden = true;
+
+    if (activeTab === "pick-track") {
+      const candidates = getAllTracksFlat().filter(
+        (tr) => !tr.audioFileId && (!animeId || tr.animeId === animeId),
+      );
+      const searchIn = h("input", {
+        type: "search",
+        class: "textbox",
+        placeholder: "Пошук треку без файлу…",
+      });
+      const list = h("div", { class: "choice-list" });
+      const draw = () => {
+        const q = searchIn.value.trim().toLowerCase();
+        const filtered = candidates.filter(
+          (tr) =>
+            !q ||
+            tr.title.toLowerCase().includes(q) ||
+            tr.animeTitle.toLowerCase().includes(q) ||
+            tr.artistDisplay.toLowerCase().includes(q),
+        );
+        if (!filtered.length) {
+          list.replaceChildren(h("div", { class: "empty" }, h("p", null, "Немає доступних треків без файлу")));
+          return;
+        }
+        list.replaceChildren(
+          ...filtered.map((tr) =>
+            h(
+              "div",
+              { class: "choice-item" },
+              h(
+                "div",
+                { class: "row-main" },
+                h("strong", null, tr.title),
+                h("small", null, `${tr.artistDisplay} · ${tr.animeTitle}`),
+              ),
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: "btn sm accent",
+                  onclick: async () => {
+                    try {
+                      await apiRequest(`/api/tracks/${encodeURIComponent(tr.id)}/bind-file`, {
+                        method: "POST",
+                        body: { fileId: file.id },
+                      });
+                      showToast("Файл прив'язано до треку!", "ok");
+                      await fetchCatalog();
+                      if (typeof onDone === "function") onDone();
+                      dlg.close("bound");
+                    } catch (err) {
+                      showToast(err.message, "err");
+                    }
+                  },
+                },
+                "Прив'язати",
+              ),
+            ),
+          ),
+        );
+      };
+      searchIn.addEventListener("input", draw);
+      draw();
+      contentBox.replaceChildren(searchIn, list);
+      return;
+    }
+
+    if (activeTab === "pick-file") {
+      if (!unboundFiles.length) {
+        contentBox.replaceChildren(
+          h(
+            "div",
+            { class: "empty" },
+            h("p", null, "Немає неприв'язаних файлів у бібліотеці. Завантажте файл у вкладці «Неприв'язані»."),
+          ),
+        );
+        return;
+      }
+      contentBox.replaceChildren(
+        h(
+          "div",
+          { class: "choice-list" },
+          ...unboundFiles.map((f) =>
+            h(
+              "div",
+              { class: "choice-item" },
+              h(
+                "div",
+                { class: "row-main" },
+                h("strong", null, f.filename),
+                h("small", null, `${fmtDuration(f.duration)} · ${fmtBytes(f.size)}`),
+              ),
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: "btn sm accent",
+                  onclick: async () => {
+                    try {
+                      await apiRequest(`/api/tracks/${encodeURIComponent(track.id)}/bind-file`, {
+                        method: "POST",
+                        body: { fileId: f.id },
+                      });
+                      showToast("Файл прив'язано до треку!", "ok");
+                      await fetchCatalog();
+                      if (typeof onDone === "function") onDone();
+                      dlg.close("bound");
+                    } catch (err) {
+                      showToast(err.message, "err");
+                    }
+                  },
+                },
+                "Прив'язати",
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+  };
+
+  footerSaveBtn.addEventListener("click", async () => {
+    if (!newTrackHelper) return;
+    let payload;
+    try {
+      payload = newTrackHelper.getPayload();
+    } catch (err) {
+      showToast(err.message, "err");
+      return;
+    }
+    try {
+      await apiRequest(`/api/animes/${encodeURIComponent(payload.animeId)}/tracks`, {
+        method: "POST",
+        body: payload,
+      });
+      showToast("Трек створено та прив'язано!", "ok");
+      await fetchCatalog();
+      if (typeof onDone === "function") onDone();
+      dlg.close("saved");
+    } catch (err) {
+      showToast(err.message, "err");
+    }
+  });
+
+  renderTabContent();
+  dlg = openFluentDialog({
+    title: mode === "from-track" ? `Прив'язати файл: ${track.title}` : `Прив'язати файл: ${file.filename}`,
+    wide: true,
+    body: [tabsBox, contentBox],
+    footer: [
+      h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, t.common.close),
+      footerSaveBtn,
+    ],
+  });
+}
+
+function createImageFieldWithPreview({ label, initialUrl = "", urlPlaceholder = "", previewClass = "modal-poster-preview" }) {
+  const urlInput = h("input", {
+    type: "text",
+    class: "textbox",
+    value: initialUrl || "",
+    placeholder: urlPlaceholder,
+  });
+  const fileInput = h("input", { type: "file", accept: "image/*" });
+  const previewImg = h("img", {
+    src: mediaUrl(initialUrl || ""),
+    alt: "",
+    class: previewClass,
+    style: { display: initialUrl ? "block" : "none" },
+  });
+
+  const setUrl = (nextUrl) => {
+    urlInput.value = nextUrl || "";
+    if (nextUrl) {
+      previewImg.src = mediaUrl(nextUrl);
+      previewImg.style.display = "block";
+    } else {
+      previewImg.style.display = "none";
+    }
+  };
+
+  urlInput.addEventListener("input", () => {
+    const val = urlInput.value.trim();
+    if (val) {
+      previewImg.src = mediaUrl(val);
+      previewImg.style.display = "block";
+    } else {
+      previewImg.style.display = "none";
+    }
+  });
+  fileInput.addEventListener("change", () => {
+    const f = fileInput.files?.[0];
+    if (f) {
+      previewImg.src = URL.createObjectURL(f);
+      previewImg.style.display = "block";
+    }
+  });
+
+  return { label, urlInput, fileInput, previewImg, setUrl };
+}
+
+export function openEditAnimeModal(anime, onSaved = null) {
+  const titleInput = h("input", { type: "text", class: "textbox", required: true, value: anime.title || "" });
+  const titleUaInput = h("input", { type: "text", class: "textbox", value: anime.titleUa || "" });
+  const posterCtl = createImageFieldWithPreview({
+    label: "Постер",
+    initialUrl: anime.poster || "",
+    urlPlaceholder: "URL постера або завантажте нижче",
+    previewClass: "modal-poster-preview",
+  });
+
+  const yearInput = h("input", { type: "number", class: "textbox", min: "1900", max: "2100", value: anime.year ?? "", placeholder: "2024" });
+  const seasonSelect = h(
+    "select",
+    { class: "select" },
+    h("option", { value: "" }, "—"),
+    h("option", { value: "winter" }, "Зима"),
+    h("option", { value: "spring" }, "Весна"),
+    h("option", { value: "summer" }, "Літо"),
+    h("option", { value: "fall" }, "Осінь"),
+  );
+  seasonSelect.value = anime.season || "";
+
+  const mediaTypeSelect = h(
+    "select",
+    { class: "select" },
+    h("option", { value: "" }, "—"),
+    h("option", { value: "tv" }, "TV"),
+    h("option", { value: "tv_short" }, "TV Short"),
+    h("option", { value: "movie" }, "Фільм"),
+    h("option", { value: "ova" }, "OVA"),
+    h("option", { value: "ona" }, "ONA"),
+    h("option", { value: "special" }, "Спешл"),
+    h("option", { value: "music" }, "Музика"),
+  );
+  mediaTypeSelect.value = anime.mediaType || "";
+
+  const statusSelect = h(
+    "select",
+    { class: "select" },
+    h("option", { value: "" }, "—"),
+    h("option", { value: "finished" }, "Завершено"),
+    h("option", { value: "ongoing" }, "Виходить"),
+    h("option", { value: "announced" }, "Анонс"),
+  );
+  statusSelect.value = anime.status || "";
+
+  const episodesInput = h("input", { type: "number", class: "textbox", min: "1", value: anime.episodes ?? "", placeholder: "12" });
+  const scoreInput = h("input", { type: "number", class: "textbox", min: "0", max: "10", step: "0.01", value: anime.score ?? "", placeholder: "8.5" });
+  const studioInput = h("input", { type: "text", class: "textbox", maxlength: 200, value: anime.studio || "", placeholder: "Напр. Madhouse" });
+  const genresInput = h("input", {
+    type: "text",
+    class: "textbox",
+    value: Array.isArray(anime.genres) ? anime.genres.join(", ") : "",
+    placeholder: "Через кому: Пригоди, Драма, Фентезі",
+  });
+
+  const syncMetaBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn subtle sm",
+      onclick: async () => {
+        syncMetaBtn.disabled = true;
+        try {
+          const res = await apiRequest(`/api/animes/${encodeURIComponent(anime.id)}/sync-metadata`, {
+            method: "POST",
+          });
+          const item = res?.item;
+          if (item) {
+            if (item.titleUa && !titleUaInput.value.trim()) titleUaInput.value = item.titleUa;
+            if (item.poster) posterCtl.setUrl(item.poster);
+            yearInput.value = item.year ?? "";
+            seasonSelect.value = item.season || "";
+            mediaTypeSelect.value = item.mediaType || "";
+            statusSelect.value = item.status || "";
+            episodesInput.value = item.episodes ?? "";
+            scoreInput.value = item.score ?? "";
+            studioInput.value = item.studio || "";
+            genresInput.value = Array.isArray(item.genres) ? item.genres.join(", ") : "";
+          }
+          await fetchCatalog();
+          if (typeof onSaved === "function") onSaved();
+          showToast(
+            res?.updated ? "Метадані підтягнуто з Hikka / AniList!" : "Нових даних не знайдено",
+            res?.updated ? "ok" : "info",
+          );
+        } catch (err) {
+          showToast(err.message || "Не вдалося синхронізувати метадані", "err");
+        } finally {
+          syncMetaBtn.disabled = false;
+        }
+      },
+    },
+    icon("sync", "sm"),
+    "Підтягнути з Hikka / AniList",
+  );
+
+  let dlg;
+  const save = async () => {
+    if (!titleInput.value.trim()) {
+      showToast("Назва аніме обов'язкова", "err");
+      return;
+    }
+    try {
+      const pf = posterCtl.fileInput.files?.[0];
+      if (pf) {
+        const fd = new FormData();
+        fd.append("title", titleInput.value.trim());
+        fd.append("titleUa", titleUaInput.value.trim());
+        fd.append("posterFile", pf);
+        fd.append("year", yearInput.value.trim());
+        fd.append("season", seasonSelect.value);
+        fd.append("mediaType", mediaTypeSelect.value);
+        fd.append("status", statusSelect.value);
+        fd.append("episodes", episodesInput.value.trim());
+        fd.append("score", scoreInput.value.trim());
+        fd.append("studio", studioInput.value.trim());
+        fd.append("genres", genresInput.value.trim());
+        await apiRequest(`/api/animes/${encodeURIComponent(anime.id)}`, { method: "PUT", body: fd });
+      } else {
+        await apiRequest(`/api/animes/${encodeURIComponent(anime.id)}`, {
+          method: "PUT",
+          body: {
+            title: titleInput.value.trim(),
+            titleUa: titleUaInput.value.trim() || null,
+            poster: posterCtl.urlInput.value.trim() || null,
+            year: yearInput.value.trim() ? Number(yearInput.value) : null,
+            season: seasonSelect.value || null,
+            mediaType: mediaTypeSelect.value || null,
+            status: statusSelect.value || null,
+            episodes: episodesInput.value.trim() ? Number(episodesInput.value) : null,
+            score: scoreInput.value.trim() ? Number(scoreInput.value) : null,
+            studio: studioInput.value.trim() || null,
+            genres: genresInput.value.trim(),
+          },
+        });
+      }
+      showToast("Аніме оновлено!", "ok");
+      await fetchCatalog();
+      if (typeof onSaved === "function") onSaved();
+      dlg.close();
+    } catch (err) {
+      showToast(err.message, "err");
+    }
+  };
+
+  dlg = openFluentDialog({
+    title: "Редагувати аніме",
+    wide: true,
+    body: [
+      h(
+        "div",
+        { class: "form-grid" },
+        h("div", { class: "span-2", style: { display: "flex", justifyContent: "flex-end" } }, syncMetaBtn),
+        h("div", { class: "field" }, h("label", { class: "req" }, "Назва (EN / Romaji)"), titleInput),
+        h("div", { class: "field" }, h("label", null, "Назва українською"), titleUaInput),
+        h("div", { class: "field" }, h("label", null, "Постер (URL)"), posterCtl.urlInput),
+        h("div", { class: "field" }, h("label", null, "Завантажити постер"), posterCtl.fileInput),
+        h("div", { class: "span-2" }, posterCtl.previewImg),
+        h("div", { class: "field" }, h("label", null, "Рік"), yearInput),
+        h("div", { class: "field" }, h("label", null, "Сезон"), seasonSelect),
+        h("div", { class: "field" }, h("label", null, "Формат"), mediaTypeSelect),
+        h("div", { class: "field" }, h("label", null, "Статус"), statusSelect),
+        h("div", { class: "field" }, h("label", null, "Епізодів"), episodesInput),
+        h("div", { class: "field" }, h("label", null, "Оцінка (0–10)"), scoreInput),
+        h("div", { class: "field span-2" }, h("label", null, "Студія"), studioInput),
+        h("div", { class: "field span-2" }, h("label", null, "Жанри (через кому)"), genresInput),
+      ),
+    ],
+    footer: [
+      h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, t.common.cancel),
+      h("button", { type: "button", class: "btn accent", onclick: save }, t.common.save),
+    ],
+  });
+}
+
+export function openEditArtistModal(artist, onSaved = null) {
+  const nameInput = h("input", { type: "text", class: "textbox", required: true, value: artist.name || "" });
+  const aliasInput = h("input", { type: "text", class: "textbox", value: artist.alias || "" });
+  const photoCtl = createImageFieldWithPreview({
+    label: "Фото",
+    initialUrl: artist.photo || "",
+    urlPlaceholder: "URL фото або завантажте нижче",
+    previewClass: "modal-avatar-preview",
+  });
+  const bannerCtl = createImageFieldWithPreview({
+    label: "Банер (фон)",
+    initialUrl: artist.banner || "",
+    urlPlaceholder: "URL банера виконавця або завантажте нижче",
+    previewClass: "modal-banner-preview",
+  });
+  const bioInput = h("textarea", {
+    class: "textbox modal-textarea",
+    rows: "4",
+    maxlength: 3000,
+    placeholder: "Біографія виконавця…",
+  });
+  bioInput.value = artist.bio || "";
+  const subscribersInput = h("input", {
+    type: "text",
+    class: "textbox",
+    maxlength: 40,
+    value: artist.subscribers || "",
+    placeholder: "Напр. 7.5M",
+  });
+  const ytmUrlInput = h("input", {
+    type: "url",
+    class: "textbox",
+    maxlength: 500,
+    value: artist.links?.youtubeMusic || "",
+    placeholder: "https://music.youtube.com/channel/...",
+  });
+  const spotifyUrlInput = h("input", {
+    type: "url",
+    class: "textbox",
+    maxlength: 500,
+    value: artist.links?.spotify || "",
+    placeholder: "https://open.spotify.com/artist/...",
+  });
+
+  const syncMetaBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn subtle sm",
+      onclick: async () => {
+        syncMetaBtn.disabled = true;
+        try {
+          const res = await apiRequest(`/api/artists/${encodeURIComponent(artist.id)}/sync-metadata`, {
+            method: "POST",
+          });
+          const item = res?.item;
+          if (item) {
+            if (item.photo) photoCtl.setUrl(item.photo);
+            if (item.banner) bannerCtl.setUrl(item.banner);
+            if (item.bio) bioInput.value = item.bio;
+            if (item.subscribers) subscribersInput.value = item.subscribers;
+            if (item.links?.youtubeMusic) ytmUrlInput.value = item.links.youtubeMusic;
+            if (item.links?.spotify) spotifyUrlInput.value = item.links.spotify;
+          }
+          await fetchCatalog();
+          if (typeof onSaved === "function") onSaved();
+          showToast(
+            res?.updated ? "Фото, банер і біографію підтягнуто з YTM / Hikka!" : "Нових даних не знайдено",
+            res?.updated ? "ok" : "info",
+          );
+        } catch (err) {
+          showToast(err.message || "Не вдалося синхронізувати дані виконавця", "err");
+        } finally {
+          syncMetaBtn.disabled = false;
+        }
+      },
+    },
+    icon("sync", "sm"),
+    "Підтягнути з YTM / Hikka",
+  );
+
+  let dlg;
+  const save = async () => {
+    if (!nameInput.value.trim()) {
+      showToast("Ім'я виконавця обов'язкове", "err");
+      return;
+    }
+    try {
+      const pf = photoCtl.fileInput.files?.[0];
+      const bf = bannerCtl.fileInput.files?.[0];
+      if (pf || bf) {
+        const fd = new FormData();
+        fd.append("name", nameInput.value.trim());
+        fd.append("alias", aliasInput.value.trim());
+        if (pf) fd.append("photoFile", pf);
+        else fd.append("photo", photoCtl.urlInput.value.trim());
+        if (bf) fd.append("bannerFile", bf);
+        else fd.append("banner", bannerCtl.urlInput.value.trim());
+        fd.append("bio", bioInput.value.trim());
+        fd.append("subscribers", subscribersInput.value.trim());
+        fd.append("linkYoutubeMusic", ytmUrlInput.value.trim());
+        fd.append("linkSpotify", spotifyUrlInput.value.trim());
+        await apiRequest(`/api/artists/${encodeURIComponent(artist.id)}`, { method: "PUT", body: fd });
+      } else {
+        await apiRequest(`/api/artists/${encodeURIComponent(artist.id)}`, {
+          method: "PUT",
+          body: {
+            name: nameInput.value.trim(),
+            alias: aliasInput.value.trim() || null,
+            photo: photoCtl.urlInput.value.trim() || null,
+            banner: bannerCtl.urlInput.value.trim() || null,
+            bio: bioInput.value.trim() || null,
+            subscribers: subscribersInput.value.trim() || null,
+            linkYoutubeMusic: ytmUrlInput.value.trim() || null,
+            linkSpotify: spotifyUrlInput.value.trim() || null,
+          },
+        });
+      }
+      showToast("Виконавця оновлено!", "ok");
+      await fetchCatalog();
+      if (typeof onSaved === "function") onSaved();
+      dlg.close();
+    } catch (err) {
+      showToast(err.message, "err");
+    }
+  };
+
+  dlg = openFluentDialog({
+    title: "Редагувати виконавця",
+    wide: true,
+    body: [
+      h(
+        "div",
+        { class: "form-grid" },
+        h("div", { class: "span-2", style: { display: "flex", justifyContent: "flex-end" } }, syncMetaBtn),
+        h("div", { class: "field" }, h("label", { class: "req" }, "Ім'я"), nameInput),
+        h("div", { class: "field" }, h("label", null, "Псевдонім"), aliasInput),
+        h("div", { class: "field" }, h("label", null, "Фото (URL)"), photoCtl.urlInput),
+        h("div", { class: "field" }, h("label", null, "Завантажити фото"), photoCtl.fileInput),
+        h("div", { class: "span-2" }, photoCtl.previewImg),
+        h("div", { class: "field" }, h("label", null, "Банер (URL)"), bannerCtl.urlInput),
+        h("div", { class: "field" }, h("label", null, "Завантажити банер"), bannerCtl.fileInput),
+        h("div", { class: "span-2" }, bannerCtl.previewImg),
+        h("div", { class: "field span-2" }, h("label", null, "Біографія"), bioInput),
+        h("div", { class: "field" }, h("label", null, "Підписників YTM"), subscribersInput),
+        h("div", { class: "field" }, h("label", null, "YouTube Music (URL)"), ytmUrlInput),
+        h("div", { class: "field span-2" }, h("label", null, "Spotify (URL)"), spotifyUrlInput),
+      ),
+    ],
+    footer: [
+      h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, t.common.cancel),
+      h("button", { type: "button", class: "btn accent", onclick: save }, t.common.save),
+    ],
+  });
+}
+
+export function openLinkTracksModal(artist, onSaved = null) {
+  const searchIn = h("input", {
+    type: "search",
+    class: "textbox",
+    placeholder: "Пошук за назвою треку, аніме або виконавцем…",
+    autofocus: true,
+  });
+  const list = h("div", { class: "choice-list" });
+  const linkedSet = new Set(artist.trackIds || []);
+
+  const draw = () => {
+    const q = searchIn.value.trim().toLowerCase();
+    const tracks = getAllTracksFlat().filter(
+      (tr) =>
+        !q ||
+        tr.title.toLowerCase().includes(q) ||
+        tr.animeTitle.toLowerCase().includes(q) ||
+        tr.artistDisplay.toLowerCase().includes(q),
+    );
+    if (!tracks.length) {
+      list.replaceChildren(h("div", { class: "empty" }, h("p", null, "Треків не знайдено")));
+      return;
+    }
+    list.replaceChildren(
+      ...tracks.slice(0, 60).map((tr) => {
+        const isLinked = linkedSet.has(tr.id) || (tr.artistIds || []).includes(artist.id);
+        return h(
+          "div",
+          { class: "choice-item" },
+          h(
+            "div",
+            { class: "row-main" },
+            h("strong", null, tr.title),
+            h("small", null, `${tr.animeTitle} · ${tr.artistDisplay}`),
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              class: `btn sm ${isLinked ? "" : "accent"}`,
+              disabled: isLinked,
+              onclick: async () => {
+                try {
+                  await apiRequest(`/api/artists/${encodeURIComponent(artist.id)}/link-track`, {
+                    method: "POST",
+                    body: { trackId: tr.id },
+                  });
+                  linkedSet.add(tr.id);
+                  showToast("Виконавця прив'язано до треку", "ok");
+                  await fetchCatalog();
+                  draw();
+                  if (typeof onSaved === "function") onSaved();
+                } catch (err) {
+                  showToast(err.message, "err");
+                }
+              },
+            },
+            isLinked ? "Вже прив'язано" : "Прив'язати",
+          ),
+        );
+      }),
+    );
+  };
+
+  searchIn.addEventListener("input", draw);
+  draw();
+
+  const dlg = openFluentDialog({
+    title: `Прив'язати треки: ${artist.alias || artist.name}`,
+    wide: true,
+    body: [searchIn, list],
+    footer: [h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, t.common.close)],
+  });
+}
+
+export function openRenameFileModal(file, onSaved = null) {
+  const stem = file.filename.replace(/\.[^.]+$/, "");
+  const ext = file.filename.slice(stem.length);
+  const newNameInput = h("input", {
+    type: "text",
+    class: "textbox",
+    value: stem,
+    required: true,
+    autofocus: true,
+  });
+
+  let dlg;
+  const save = async (e) => {
+    e?.preventDefault();
+    if (!newNameInput.value.trim()) return;
+    try {
+      await apiRequest(`/api/files/${encodeURIComponent(file.id)}/rename`, {
+        method: "POST",
+        body: { newName: newNameInput.value.trim() },
+      });
+      showToast("Файл перейменовано!", "ok");
+      if (typeof onSaved === "function") onSaved();
+      dlg.close();
+    } catch (err) {
+      showToast(err.message, "err");
+    }
+  };
+
+  dlg = openFluentDialog({
+    title: "Перейменувати файл",
+    subtitle: `Поточна назва: ${file.filename}`,
+    body: [
+      h(
+        "form",
+        { onsubmit: save },
+        h(
+          "div",
+          { class: "field" },
+          h("label", { class: "req" }, `Нова назва (розширення ${ext} збережеться)`),
+          newNameInput,
+        ),
+      ),
+    ],
+    footer: [
+      h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, t.common.cancel),
+      h("button", { type: "button", class: "btn accent", onclick: save }, t.common.save),
+    ],
+  });
+}

@@ -1,0 +1,1082 @@
+"""Admin REST API endpoints (proposals moderation, anime/track/artist/file CRUD, YTM version switching)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from sqlalchemy import delete, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from backend.db.database import get_session
+from backend.db.models import Anime, Artist, AudioFile, Track, TrackArtist
+from backend.schemas.api import (
+    ActivePlaylistRequest,
+    AnimeHikkaCreateRequest,
+    ArtistLinkTrackRequest,
+    CooldownSettingsRequest,
+    FileRenameRequest,
+    ProposalRejectRequest,
+    TrackBindFileRequest,
+    TrackCooldownRequest,
+    TrackUpsertRequest,
+    TrackYtmVersionRequest,
+)
+from backend.services.animethemes import fetch_anime_by_mal_id
+from backend.services.audio_meta import normalize_playable_duration
+from backend.services.catalog import (
+    VALID_ANIME_SEASONS,
+    apply_anime_external_metadata,
+    apply_artist_external_metadata,
+    delete_audio_file_record,
+    dump_genres_json,
+    enrich_anime_metadata,
+    enrich_artist_metadata,
+    fetch_anime_external_metadata,
+    fetch_artist_external_metadata,
+    get_or_create_artist,
+    get_unbound_overview,
+    load_track_with_relations,
+    normalize_name,
+    normalize_track_fields,
+    parse_artist_names_csv,
+    remove_ignored_matching,
+    rename_audio_file,
+    resolve_artist_list,
+    save_uploaded_audio,
+    save_uploaded_image,
+    serialize_anime,
+    serialize_artist,
+    serialize_audio_file,
+    serialize_track,
+    set_track_artists,
+    sync_themes_into_anime,
+    upsert_anime_track,
+)
+from backend.services.proposals import approve_proposal, delete_proposal, reject_proposal
+from backend.services.radio import radio_engine
+from backend.services.security import clean_optional_str, require_admin, validate_optional_url
+from backend.services.ytm import extract_video_id, ytm_service, ytm_watch_url
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/api", tags=["admin"], dependencies=[Depends(require_admin)])
+
+
+# ── Proposals moderation ──────────────────────────────────────────────────────
+@router.post("/proposals/{proposal_id}/approve")
+async def admin_approve_proposal(
+    proposal_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    item, catalog_changed = await approve_proposal(session, proposal_id)
+    await session.commit()
+    if catalog_changed:
+        await radio_engine.on_catalog_changed(f"proposal approved {proposal_id}")
+    return {"ok": True, "item": item}
+
+
+@router.post("/proposals/{proposal_id}/reject")
+async def admin_reject_proposal(
+    proposal_id: str,
+    body: ProposalRejectRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    item = await reject_proposal(session, proposal_id, body.reason)
+    await session.commit()
+    return {"ok": True, "item": item}
+
+
+@router.delete("/proposals/{proposal_id}")
+async def admin_delete_proposal(
+    proposal_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    await delete_proposal(session, proposal_id)
+    await session.commit()
+    return {"ok": True}
+
+
+# ── Animes CRUD ───────────────────────────────────────────────────────────────
+@router.post("/animes", status_code=201)
+async def create_anime_from_hikka(
+    body: AnimeHikkaCreateRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    if body.malId is not None:
+        existing = (
+            await session.execute(select(Anime).where(Anime.mal_id == body.malId))
+        ).scalar_one_or_none()
+        if existing:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Аніме з MAL ID {body.malId} уже є в каталозі («{existing.title_ua or existing.title}»)",
+            )
+
+    poster_url = validate_optional_url(body.poster, 1000) if body.poster and not body.poster.startswith("/media/") else body.poster
+    anime = Anime(
+        mal_id=body.malId,
+        hikka_slug=clean_optional_str(body.hikkaSlug, 255),
+        title=body.title.strip()[:255],
+        title_ua=clean_optional_str(body.titleUa, 255),
+        poster=poster_url,
+    )
+    session.add(anime)
+    await session.flush()
+
+    sync_info = {"tracksAdded": 0, "tracksUpdated": 0, "tracksSkippedIgnored": 0}
+    if body.importThemes and body.malId:
+        at_data = await fetch_anime_by_mal_id(body.malId)
+        if at_data:
+            sync_info = await sync_themes_into_anime(session, anime, at_data)
+
+    try:
+        await enrich_anime_metadata(session, anime, force=False)
+    except Exception as exc:
+        logger.debug("Best-effort anime metadata enrich skipped on create %s: %s", anime.id, exc)
+
+    await remove_ignored_matching(
+        session,
+        mal_id=anime.mal_id,
+        hikka_slug=anime.hikka_slug,
+        animethemes_id=anime.animethemes_id,
+    )
+    await session.commit()
+    await radio_engine.on_catalog_changed(f"anime created {anime.id}")
+
+    reloaded = (
+        await session.execute(
+            select(Anime)
+            .where(Anime.id == anime.id)
+            .options(
+                selectinload(Anime.tracks).selectinload(Track.artist_links).selectinload(TrackArtist.artist),
+                selectinload(Anime.tracks).selectinload(Track.audio_file),
+            )
+        )
+    ).scalar_one()
+    return {"ok": True, "item": serialize_anime(reloaded), "themesSync": sync_info}
+
+
+@router.post("/animes/manual", status_code=201)
+async def create_anime_manual(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    form = await request.form()
+    title = str(form.get("title") or "").strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="Оригінальна назва аніме обов'язкова")
+    title_ua = clean_optional_str(str(form.get("titleUa") or ""), 255)
+    poster_val: str | None = None
+
+    upload = form.get("poster") or form.get("file")
+    if isinstance(upload, UploadFile) and upload.filename:
+        poster_val = await save_uploaded_image(session, upload)
+    else:
+        raw_poster_url = str(form.get("posterUrl") or "").strip()
+        if raw_poster_url:
+            poster_val = validate_optional_url(raw_poster_url, 1000)
+
+    anime = Anime(title=title[:255], title_ua=title_ua, poster=poster_val)
+    session.add(anime)
+    await session.commit()
+    await radio_engine.on_catalog_changed(f"anime manual created {anime.id}")
+    return {"ok": True, "item": serialize_anime(anime, include_tracks=False)}
+
+
+def _parse_image_ref(raw_val: Any) -> str | None:
+    p = str(raw_val or "").strip()
+    if not p:
+        return None
+    if p.startswith("/media/"):
+        return p
+    return validate_optional_url(p, 1000)
+
+
+def _parse_optional_int(raw_val: Any, label: str, min_v: int, max_v: int) -> int | None:
+    if raw_val is None:
+        return None
+    s = str(raw_val).strip()
+    if not s:
+        return None
+    try:
+        val = int(s)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Поле «{label}» має бути цілим числом") from exc
+    if val < min_v or val > max_v:
+        raise HTTPException(status_code=400, detail=f"Поле «{label}» має бути в межах {min_v}–{max_v}")
+    return val
+
+
+def _parse_optional_score(raw_val: Any) -> float | None:
+    if raw_val is None:
+        return None
+    s = str(raw_val).strip().replace(",", ".")
+    if not s:
+        return None
+    try:
+        val = float(s)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Поле «Оцінка» має бути числом") from exc
+    if val < 0 or val > 10:
+        raise HTTPException(status_code=400, detail="Оцінка має бути в межах від 0 до 10")
+    return round(val, 2)
+
+
+def _apply_anime_meta_fields(anime: Anime, payload: dict[str, Any]) -> None:
+    if "year" in payload:
+        anime.year = _parse_optional_int(payload.get("year"), "Рік", 1900, 2100)
+    if "season" in payload:
+        s = str(payload.get("season") or "").strip().lower()
+        if s and s not in VALID_ANIME_SEASONS:
+            raise HTTPException(status_code=400, detail="Невідомий сезон (очікується winter/spring/summer/fall)")
+        anime.season = s or None
+    if "mediaType" in payload:
+        mt = str(payload.get("mediaType") or "").strip().lower()
+        anime.media_type = mt[:20] if mt else None
+    if "status" in payload:
+        st = str(payload.get("status") or "").strip().lower()
+        anime.status = st[:24] if st else None
+    if "episodes" in payload:
+        anime.episodes = _parse_optional_int(payload.get("episodes"), "Епізоди", 1, 10000)
+    if "score" in payload:
+        anime.score = _parse_optional_score(payload.get("score"))
+    if "studio" in payload:
+        anime.studio = clean_optional_str(payload.get("studio"), 200)
+    if "genres" in payload:
+        anime.genres_json = dump_genres_json(payload.get("genres"))
+
+
+@router.put("/animes/{anime_id}")
+async def update_anime(
+    anime_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    anime = await session.get(Anime, anime_id)
+    if not anime:
+        raise HTTPException(status_code=404, detail="Аніме не знайдено")
+
+    content_type = request.headers.get("content-type", "")
+    if "multipart/form-data" in content_type:
+        form = await request.form()
+        title = str(form.get("title") or "").strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="Назва аніме обов'язкова")
+        anime.title = title[:255]
+        anime.title_ua = clean_optional_str(str(form.get("titleUa") or ""), 255)
+        poster_up = form.get("posterFile") or form.get("file")
+        if isinstance(poster_up, UploadFile) and poster_up.filename:
+            anime.poster = await save_uploaded_image(session, poster_up)
+        elif "poster" in form:
+            anime.poster = _parse_image_ref(form.get("poster"))
+
+        banner_up = form.get("bannerFile")
+        if isinstance(banner_up, UploadFile) and banner_up.filename:
+            anime.banner = await save_uploaded_image(session, banner_up)
+        elif "banner" in form:
+            anime.banner = _parse_image_ref(form.get("banner"))
+
+        meta_payload = {
+            k: form.get(k)
+            for k in ("year", "season", "mediaType", "status", "episodes", "score", "studio", "genres")
+            if k in form
+        }
+        _apply_anime_meta_fields(anime, meta_payload)
+    else:
+        data = await request.json()
+        title = str(data.get("title") or "").strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="Назва аніме обов'язкова")
+        anime.title = title[:255]
+        anime.title_ua = clean_optional_str(data.get("titleUa"), 255)
+        if "poster" in data:
+            anime.poster = _parse_image_ref(data.get("poster"))
+        if "banner" in data:
+            anime.banner = _parse_image_ref(data.get("banner"))
+        _apply_anime_meta_fields(anime, data)
+
+    await session.commit()
+    await radio_engine.on_catalog_changed(f"anime updated {anime.id}")
+    return {"ok": True, "item": serialize_anime(anime, include_tracks=False)}
+
+
+@router.post("/animes/{anime_id}/sync-metadata")
+async def sync_single_anime_metadata(
+    anime_id: str,
+    force: bool = Query(default=True),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    anime = (
+        await session.execute(
+            select(Anime)
+            .where(Anime.id == anime_id)
+            .options(
+                selectinload(Anime.tracks).selectinload(Track.artist_links).selectinload(TrackArtist.artist),
+                selectinload(Anime.tracks).selectinload(Track.audio_file),
+            )
+        )
+    ).scalar_one_or_none()
+    if not anime:
+        raise HTTPException(status_code=404, detail="Аніме не знайдено")
+
+    updated = await enrich_anime_metadata(session, anime, force=force)
+    if updated:
+        await session.commit()
+        await session.refresh(anime)
+        await radio_engine.on_catalog_changed(f"anime metadata synced {anime.id}")
+    return {"ok": True, "updated": updated, "item": serialize_anime(anime)}
+
+
+@router.post("/admin/animes/sync-metadata-missing")
+async def sync_missing_anime_metadata(
+    force: bool = Query(default=False),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    stmt = select(Anime).order_by(Anime.title.asc())
+    if not force:
+        stmt = stmt.where(
+            or_(
+                Anime.genres_json.is_(None),
+                Anime.year.is_(None),
+                Anime.studio.is_(None),
+            )
+        )
+    animes = list((await session.execute(stmt)).scalars().all())
+    if not animes:
+        return {"ok": True, "processed": 0, "updated": 0, "failed": 0}
+
+    sem = asyncio.Semaphore(4)
+
+    async def _fetch_one(a: Anime) -> tuple[Anime, dict[str, Any] | None]:
+        async with sem:
+            try:
+                data = await fetch_anime_external_metadata(
+                    title=a.title,
+                    title_ua=a.title_ua,
+                    mal_id=a.mal_id,
+                    hikka_slug=a.hikka_slug,
+                )
+                return a, data
+            except Exception as exc:
+                logger.warning("Bulk anime metadata fetch failed for %s: %s", a.id, exc)
+                return a, None
+
+    fetched_pairs = await asyncio.gather(*(_fetch_one(a) for a in animes))
+
+    existing_mal_ids = {
+        int(mid)
+        for mid in (await session.execute(select(Anime.mal_id).where(Anime.mal_id.is_not(None)))).scalars().all()
+        if mid is not None
+    }
+
+    updated = 0
+    failed = 0
+    for anime, data in fetched_pairs:
+        if data is None:
+            failed += 1
+            continue
+        cand_mal = data.get("malId")
+        allow_mal = False
+        if anime.mal_id is None and cand_mal is not None and int(cand_mal) not in existing_mal_ids:
+            allow_mal = True
+            existing_mal_ids.add(int(cand_mal))
+        if apply_anime_external_metadata(anime, data, force=force, allow_mal_id=allow_mal):
+            updated += 1
+
+    if updated > 0:
+        await session.commit()
+        await radio_engine.on_catalog_changed(f"bulk anime metadata synced ({updated})")
+
+    return {"ok": True, "processed": len(animes), "updated": updated, "failed": failed}
+
+
+@router.delete("/animes/{anime_id}")
+async def delete_anime(
+    anime_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    anime = await session.get(Anime, anime_id)
+    if not anime:
+        raise HTTPException(status_code=404, detail="Аніме не знайдено")
+    await session.delete(anime)
+    await session.commit()
+    await radio_engine.on_catalog_changed(f"anime deleted {anime_id}")
+    return {"ok": True}
+
+
+# ── Tracks CRUD, file binding & YTM version switching ────────────────────────
+@router.post("/animes/{anime_id}/tracks", status_code=201)
+async def create_or_upsert_track(
+    anime_id: str,
+    body: TrackUpsertRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    track, created = await upsert_anime_track(
+        session,
+        anime_id=anime_id,
+        title=body.title,
+        primary_artist=body.artist,
+        extra_artists=body.extraArtists,
+        artist_ids=body.artistIds,
+        track_type=body.type,
+        type_number=body.typeNumber,
+        episode=body.episode,
+        part=body.part,
+        part_label=body.partLabel,
+        album=body.album,
+        link_youtube_music=body.linkYoutubeMusic,
+        link_spotify=body.linkSpotify,
+        audio_file_id=body.audioFileId,
+        unban_if_matched=True,
+    )
+    await session.commit()
+    await radio_engine.on_catalog_changed(f"track {'created' if created else 'upserted'} {track.id}")
+    return {"ok": True, "created": created, "item": serialize_track(track)}
+
+
+@router.put("/tracks/{track_id}")
+async def update_track(
+    track_id: str,
+    body: TrackUpsertRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    track = await load_track_with_relations(session, track_id)
+    if not track:
+        raise HTTPException(status_code=404, detail="Трек не знайдено")
+
+    if body.animeId and body.animeId != track.anime_id:
+        target_anime = await session.get(Anime, body.animeId)
+        if not target_anime:
+            raise HTTPException(status_code=404, detail="Обране аніме не знайдено")
+        track.anime_id = target_anime.id
+
+    norm = normalize_track_fields(
+        track_type=body.type,
+        type_number=body.typeNumber,
+        episode=body.episode,
+        part=body.part,
+        part_label=body.partLabel,
+        album=body.album,
+        link_youtube_music=body.linkYoutubeMusic,
+        link_spotify=body.linkSpotify,
+    )
+    track.title = body.title.strip()[:255]
+    track.type = norm["type"]
+    track.type_number = norm["type_number"]
+    track.episode = norm["episode"]
+    track.part = norm["part"]
+    track.part_label = norm["part_label"]
+    track.album = norm["album"]
+
+    old_ytm_link = track.link_youtube_music
+    track.link_youtube_music = norm["link_youtube_music"]
+    track.link_spotify = norm["link_spotify"]
+
+    if norm["link_youtube_music"] != old_ytm_link:
+        new_vid = extract_video_id(norm["link_youtube_music"])
+        if new_vid:
+            track.ytm_video_id = new_vid
+            track.ytm_status = "resolved"
+        elif not norm["link_youtube_music"]:
+            track.ytm_video_id = None
+            track.ytm_status = "unsearched"
+
+    artists = await resolve_artist_list(
+        session,
+        primary_artist=body.artist,
+        extra_artists=body.extraArtists,
+        artist_ids=body.artistIds,
+    )
+    await set_track_artists(session, track, artists)
+
+    await session.commit()
+    reloaded = await load_track_with_relations(session, track.id)
+    assert reloaded is not None
+    await radio_engine.on_catalog_changed(f"track updated {track.id}")
+    return {"ok": True, "item": serialize_track(reloaded)}
+
+
+@router.delete("/tracks/{track_id}")
+async def delete_track(
+    track_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    track = await session.get(Track, track_id)
+    if not track:
+        raise HTTPException(status_code=404, detail="Трек не знайдено")
+    await session.delete(track)
+    await session.commit()
+    await radio_engine.on_catalog_changed(f"track deleted {track_id}")
+    return {"ok": True}
+
+
+@router.post("/tracks/{track_id}/bind-file")
+async def bind_file_to_track(
+    track_id: str,
+    body: TrackBindFileRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    track = await load_track_with_relations(session, track_id)
+    if not track:
+        raise HTTPException(status_code=404, detail="Трек не знайдено")
+
+    af = await session.get(AudioFile, body.fileId)
+    if not af or af.status != "library":
+        raise HTTPException(status_code=404, detail="Аудіофайл у бібліотеці не знайдено")
+
+    other = (
+        await session.execute(
+            select(Track).where(Track.audio_file_id == af.id, Track.id != track.id)
+        )
+    ).scalar_one_or_none()
+    if other:
+        raise HTTPException(status_code=409, detail="Цей файл уже прив'язано до іншого треку")
+
+    track.audio_file_id = af.id
+    track.duration = normalize_playable_duration(af.duration)
+    await session.commit()
+
+    reloaded = await load_track_with_relations(session, track.id)
+    assert reloaded is not None
+    await radio_engine.on_catalog_changed(f"file bound to track {track.id}")
+    return {"ok": True, "item": serialize_track(reloaded)}
+
+
+@router.delete("/tracks/{track_id}/bind-file")
+async def unbind_file_from_track(
+    track_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    track = await load_track_with_relations(session, track_id)
+    if not track:
+        raise HTTPException(status_code=404, detail="Трек не знайдено")
+    track.audio_file_id = None
+    await session.commit()
+
+    reloaded = await load_track_with_relations(session, track.id)
+    assert reloaded is not None
+    await radio_engine.on_catalog_changed(f"file unbound from track {track.id}")
+    return {"ok": True, "item": serialize_track(reloaded)}
+
+
+@router.post("/tracks/{track_id}/ytm-version")
+async def replace_track_ytm_version(
+    track_id: str,
+    body: TrackYtmVersionRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Admin-only: replace YouTube Music version and/or fix track title/artists, updating live air if playing."""
+    track = await load_track_with_relations(session, track_id)
+    if not track:
+        raise HTTPException(status_code=404, detail="Трек не знайдено")
+
+    raw_version = (body.videoId or body.url or "").strip()
+    raw_clip = (body.clipVideoId or body.clipUrl or "").strip()
+    has_clip_update = bool(raw_clip or body.clearClip)
+    has_title_update = body.title is not None and bool(body.title.strip())
+    has_artist_update = body.artist is not None
+
+    if not raw_version and not has_clip_update and not has_title_update and not has_artist_update:
+        raise HTTPException(
+            status_code=400,
+            detail="Вкажіть коректний YouTube / YouTube Music ID, посилання на кліп або нові метадані треку",
+        )
+
+    version_changed = False
+    if raw_version:
+        vid = extract_video_id(raw_version)
+        if not vid:
+            raise HTTPException(status_code=400, detail="Вкажіть коректний YouTube / YouTube Music ID або посилання")
+
+        stream = await ytm_service.extract_stream_info(vid, force=True)
+        if not stream:
+            raise HTTPException(
+                status_code=422,
+                detail="Не вдалося отримати аудіопотік для цієї версії на YouTube. Оберіть інший варіант.",
+            )
+
+        track.ytm_video_id = vid
+        track.link_youtube_music = ytm_watch_url(vid)
+        track.ytm_status = "resolved"
+        if not track.audio_file_id:
+            track.duration = normalize_playable_duration(stream.get("duration"))
+        version_changed = True
+
+    clip_changed = False
+    if body.clearClip:
+        if track.ytm_clip_video_id is not None:
+            ytm_service.invalidate_stream(track.ytm_clip_video_id)
+            track.ytm_clip_video_id = None
+            clip_changed = True
+    elif raw_clip:
+        clip_vid = extract_video_id(raw_clip)
+        if not clip_vid:
+            raise HTTPException(status_code=400, detail="Вкажіть коректний YouTube ID або посилання на кліп")
+        v_stream = await ytm_service.extract_video_stream_info(clip_vid, force=True)
+        if not v_stream:
+            raise HTTPException(
+                status_code=422,
+                detail="Не вдалося отримати відеопотік для обраного кліпу на YouTube. Оберіть інший варіант.",
+            )
+        if track.ytm_clip_video_id != clip_vid:
+            old_clip = track.ytm_clip_video_id
+            if old_clip and old_clip != track.ytm_video_id:
+                ytm_service.invalidate_stream(old_clip)
+            track.ytm_clip_video_id = clip_vid
+            clip_changed = True
+
+    meta_changed = False
+    if has_title_update and body.title is not None:
+        new_title = body.title.strip()[:255]
+        if new_title != track.title:
+            track.title = new_title
+            meta_changed = True
+
+    if has_artist_update:
+        artist_names = parse_artist_names_csv(body.artist)
+        artists = await resolve_artist_list(session, extra_artists=artist_names)
+        await set_track_artists(session, track, artists)
+        meta_changed = True
+
+    await session.commit()
+
+    reloaded = await load_track_with_relations(session, track.id)
+    assert reloaded is not None
+    if version_changed:
+        await radio_engine.hot_swap_track_version(track.id)
+    if (meta_changed or clip_changed) and (not version_changed or track.audio_file_id):
+        await radio_engine.on_catalog_changed(f"track metadata/clip updated {track.id}")
+    logger.info(
+        "Admin updated track %s (version=%s, clip=%s, meta=%s)",
+        track.id,
+        track.ytm_video_id if version_changed else "unchanged",
+        track.ytm_clip_video_id if clip_changed else "unchanged",
+        meta_changed,
+    )
+    return {"ok": True, "item": serialize_track(reloaded)}
+
+
+@router.delete("/tracks/{track_id}/ytm-version")
+async def clear_track_ytm_version(
+    track_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Reset track YTM mapping back to auto-search."""
+    track = await load_track_with_relations(session, track_id)
+    if not track:
+        raise HTTPException(status_code=404, detail="Трек не знайдено")
+    if track.ytm_video_id:
+        ytm_service.invalidate_stream(track.ytm_video_id)
+    track.ytm_video_id = None
+    track.link_youtube_music = None
+    track.ytm_status = "unsearched"
+    await session.commit()
+
+    reloaded = await load_track_with_relations(session, track.id)
+    assert reloaded is not None
+    await radio_engine.on_catalog_changed(f"ytm version reset {track.id}")
+    return {"ok": True, "item": serialize_track(reloaded)}
+
+
+# ── Artists CRUD ──────────────────────────────────────────────────────────────
+@router.get("/artists")
+async def list_artists(session: AsyncSession = Depends(get_session)) -> dict:
+    artists = (
+        await session.execute(
+            select(Artist).options(selectinload(Artist.track_links)).order_by(Artist.name.asc())
+        )
+    ).scalars().all()
+    return {
+        "items": [
+            serialize_artist(a, track_ids=[lnk.track_id for lnk in a.track_links])
+            for a in artists
+        ]
+    }
+
+
+@router.post("/artists", status_code=201)
+async def create_artist(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    content_type = request.headers.get("content-type", "")
+    name = ""
+    alias: str | None = None
+    photo: str | None = None
+
+    if "multipart/form-data" in content_type:
+        form = await request.form()
+        name = str(form.get("name") or "").strip()
+        alias = clean_optional_str(str(form.get("alias") or ""), 200)
+        upload = form.get("photoFile") or form.get("file")
+        if isinstance(upload, UploadFile) and upload.filename:
+            photo = await save_uploaded_image(session, upload)
+        else:
+            raw_photo = str(form.get("photo") or "").strip()
+            if raw_photo:
+                photo = raw_photo if raw_photo.startswith("/media/") else validate_optional_url(raw_photo, 1000)
+    else:
+        data = await request.json()
+        name = str(data.get("name") or "").strip()
+        alias = clean_optional_str(data.get("alias"), 200)
+        raw_photo = str(data.get("photo") or "").strip()
+        if raw_photo:
+            photo = raw_photo if raw_photo.startswith("/media/") else validate_optional_url(raw_photo, 1000)
+
+    if not name:
+        raise HTTPException(status_code=400, detail="Ім'я виконавця обов'язкове")
+
+    artist, created = await get_or_create_artist(
+        session, name, alias=alias, photo=photo, match_alias=True
+    )
+    await session.commit()
+    if created:
+        await radio_engine.on_catalog_changed(f"artist created {artist.id}")
+    return {"ok": True, "created": created, "item": serialize_artist(artist)}
+
+
+@router.put("/artists/{artist_id}")
+async def update_artist(
+    artist_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    artist = await session.get(Artist, artist_id)
+    if not artist:
+        raise HTTPException(status_code=404, detail="Виконавця не знайдено")
+
+    content_type = request.headers.get("content-type", "")
+    photo_update: Any = ...
+    banner_update: Any = ...
+    if "multipart/form-data" in content_type:
+        form = await request.form()
+        name = str(form.get("name") or "").strip()
+        alias = clean_optional_str(str(form.get("alias") or ""), 200)
+        upload = form.get("photoFile") or form.get("file")
+        if isinstance(upload, UploadFile) and upload.filename:
+            photo_update = await save_uploaded_image(session, upload)
+        elif "photo" in form:
+            photo_update = _parse_image_ref(form.get("photo"))
+
+        banner_up = form.get("bannerFile")
+        if isinstance(banner_up, UploadFile) and banner_up.filename:
+            banner_update = await save_uploaded_image(session, banner_up)
+        elif "banner" in form:
+            banner_update = _parse_image_ref(form.get("banner"))
+
+        extra_fields: dict[str, Any] = {
+            k: form.get(k)
+            for k in ("bio", "subscribers", "linkYoutubeMusic", "linkSpotify")
+            if k in form
+        }
+    else:
+        data = await request.json()
+        name = str(data.get("name") or "").strip()
+        alias = clean_optional_str(data.get("alias"), 200)
+        if "photo" in data:
+            photo_update = _parse_image_ref(data.get("photo"))
+        if "banner" in data:
+            banner_update = _parse_image_ref(data.get("banner"))
+        extra_fields = data
+
+    if not name:
+        raise HTTPException(status_code=400, detail="Ім'я виконавця обов'язкове")
+
+    new_norm = normalize_name(name)
+    collision = (
+        await session.execute(
+            select(Artist.id).where(Artist.name_normalized == new_norm, Artist.id != artist.id)
+        )
+    ).scalar_one_or_none()
+    if collision:
+        raise HTTPException(status_code=409, detail="Виконавець із таким ім'ям уже існує")
+
+    artist.name = name[:200]
+    artist.name_normalized = new_norm[:200]
+    artist.alias = alias
+    if photo_update is not ...:
+        artist.photo = photo_update
+    if banner_update is not ...:
+        artist.banner = banner_update
+    if "bio" in extra_fields:
+        artist.bio = clean_optional_str(extra_fields.get("bio"), 3000)
+    if "subscribers" in extra_fields:
+        artist.subscribers = clean_optional_str(extra_fields.get("subscribers"), 40)
+    if "linkYoutubeMusic" in extra_fields:
+        artist.link_youtube_music = validate_optional_url(extra_fields.get("linkYoutubeMusic"), 500)
+    if "linkSpotify" in extra_fields:
+        artist.link_spotify = validate_optional_url(extra_fields.get("linkSpotify"), 500)
+
+    await session.commit()
+    await radio_engine.on_catalog_changed(f"artist updated {artist.id}")
+    return {"ok": True, "item": serialize_artist(artist)}
+
+
+@router.post("/artists/{artist_id}/sync-metadata")
+async def sync_single_artist_metadata(
+    artist_id: str,
+    force: bool = Query(default=True),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    artist = (
+        await session.execute(
+            select(Artist).where(Artist.id == artist_id).options(selectinload(Artist.track_links))
+        )
+    ).scalar_one_or_none()
+    if not artist:
+        raise HTTPException(status_code=404, detail="Виконавця не знайдено")
+
+    updated = await enrich_artist_metadata(session, artist, force=force)
+    if updated:
+        await session.commit()
+        await session.refresh(artist)
+        await radio_engine.on_catalog_changed(f"artist metadata synced {artist.id}")
+    return {
+        "ok": True,
+        "updated": updated,
+        "item": serialize_artist(artist, track_ids=[lnk.track_id for lnk in artist.track_links]),
+    }
+
+
+@router.post("/admin/artists/sync-metadata-missing")
+async def sync_missing_artist_metadata(
+    force: bool = Query(default=False),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    stmt = select(Artist).order_by(Artist.name.asc())
+    if not force:
+        stmt = stmt.where(
+            or_(
+                Artist.photo.is_(None),
+                Artist.banner.is_(None),
+                Artist.bio.is_(None),
+            )
+        )
+    artists = list((await session.execute(stmt)).scalars().all())
+    if not artists:
+        return {"ok": True, "processed": 0, "updated": 0, "failed": 0}
+
+    sem = asyncio.Semaphore(3)
+
+    async def _fetch_one(art: Artist) -> tuple[Artist, dict[str, Any] | None]:
+        async with sem:
+            try:
+                data = await fetch_artist_external_metadata(art.name, alias=art.alias)
+                return art, data
+            except Exception as exc:
+                logger.warning("Bulk artist metadata fetch failed for %s: %s", art.id, exc)
+                return art, None
+
+    fetched_pairs = await asyncio.gather(*(_fetch_one(a) for a in artists))
+
+    updated = 0
+    failed = 0
+    for artist, data in fetched_pairs:
+        if data is None:
+            failed += 1
+            continue
+        if apply_artist_external_metadata(artist, data, force=force):
+            updated += 1
+
+    if updated > 0:
+        await session.commit()
+        await radio_engine.on_catalog_changed(f"bulk artist metadata synced ({updated})")
+
+    return {"ok": True, "processed": len(artists), "updated": updated, "failed": failed}
+
+
+@router.delete("/artists/{artist_id}")
+async def delete_artist(
+    artist_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    artist = await session.get(Artist, artist_id)
+    if not artist:
+        raise HTTPException(status_code=404, detail="Виконавця не знайдено")
+
+    # Remove artist from all tracks (preserving remaining artists)
+    await session.execute(delete(TrackArtist).where(TrackArtist.artist_id == artist_id))
+    await session.delete(artist)
+    await session.commit()
+    await radio_engine.on_catalog_changed(f"artist deleted {artist_id}")
+    return {"ok": True}
+
+
+@router.post("/artists/{artist_id}/link-track")
+async def link_artist_to_track(
+    artist_id: str,
+    body: ArtistLinkTrackRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    artist = await session.get(Artist, artist_id)
+    if not artist:
+        raise HTTPException(status_code=404, detail="Виконавця не знайдено")
+
+    track = await load_track_with_relations(session, body.trackId)
+    if not track:
+        raise HTTPException(status_code=404, detail="Трек не знайдено")
+
+    if any(lnk.artist_id == artist_id for lnk in track.artist_links):
+        return {"ok": True, "alreadyLinked": True, "item": serialize_track(track)}
+
+    next_pos = max((lnk.position for lnk in track.artist_links), default=-1) + 1
+    session.add(TrackArtist(track_id=track.id, artist_id=artist.id, position=next_pos))
+    await session.commit()
+
+    reloaded = await load_track_with_relations(session, track.id)
+    assert reloaded is not None
+    await radio_engine.on_catalog_changed(f"artist {artist.id} linked to track {track.id}")
+    return {"ok": True, "alreadyLinked": False, "item": serialize_track(reloaded)}
+
+
+# ── Files & Unbound ───────────────────────────────────────────────────────────
+@router.get("/files/unbound")
+async def list_unbound(session: AsyncSession = Depends(get_session)) -> dict:
+    return await get_unbound_overview(session)
+
+
+@router.post("/files", status_code=201)
+async def upload_library_file(
+    file: UploadFile = File(...),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    af = await save_uploaded_audio(session, file, status="library")
+    await session.commit()
+    return {"ok": True, "item": serialize_audio_file(af)}
+
+
+@router.post("/files/{file_id}/rename")
+async def admin_rename_file(
+    file_id: str,
+    body: FileRenameRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    af = await rename_audio_file(session, file_id, body.newName)
+    await session.commit()
+    await radio_engine.on_catalog_changed(f"file renamed {file_id}")
+    return {"ok": True, "item": serialize_audio_file(af)}
+
+
+@router.delete("/files/{file_id}")
+async def admin_delete_file(
+    file_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    af = await session.get(AudioFile, file_id)
+    if not af:
+        raise HTTPException(status_code=404, detail="Файл не знайдено")
+
+    bound_track = (
+        await session.execute(select(Track.id).where(Track.audio_file_id == file_id))
+    ).scalar_one_or_none()
+    if bound_track:
+        raise HTTPException(
+            status_code=409,
+            detail="Неможливо видалити файл, прив'язаний до треку. Спочатку відв'яжіть його.",
+        )
+
+    await delete_audio_file_record(session, af)
+    await session.commit()
+    return {"ok": True}
+
+
+# ── Admin broadcast utility ───────────────────────────────────────────────────
+@router.post("/admin/radio/skip")
+async def admin_skip_track() -> dict:
+    if radio_engine.broadcast_paused:
+        raise HTTPException(status_code=409, detail="Ефір зупинено. Спочатку запустіть ефір.")
+    await radio_engine.play_next()
+    return {"ok": True}
+
+
+@router.post("/admin/radio/pause")
+async def admin_pause_broadcast() -> dict:
+    paused = await radio_engine.pause_broadcast()
+    return {"ok": True, "broadcastPaused": paused}
+
+
+@router.post("/admin/radio/resume")
+async def admin_resume_broadcast() -> dict:
+    paused = await radio_engine.resume_broadcast()
+    return {"ok": True, "broadcastPaused": paused}
+
+
+@router.put("/admin/radio/active-playlist")
+async def admin_set_active_playlist(body: ActivePlaylistRequest) -> dict:
+    from backend.services.radio import RadioError
+
+    try:
+        active = await radio_engine.set_active_playlist(body.playlistId, mode=body.mode)
+    except RadioError as err:
+        raise HTTPException(status_code=400, detail=err.message)
+    return {"ok": True, "activePlaylist": active}
+
+
+@router.get("/admin/radio/cooldowns")
+async def admin_get_cooldowns() -> dict:
+    return await radio_engine.get_cooldowns_overview()
+
+
+@router.put("/admin/radio/cooldown-settings")
+async def admin_update_cooldown_settings(body: CooldownSettingsRequest) -> dict:
+    await radio_engine.set_cooldown_settings(
+        cooldown_seconds=body.cooldownSeconds,
+        anime_cooldown_seconds=body.animeCooldownSeconds,
+    )
+    return {"ok": True, **(await radio_engine.get_cooldowns_overview())}
+
+
+@router.put("/admin/radio/cooldowns/{track_id}")
+async def admin_update_track_cooldown(track_id: str, body: TrackCooldownRequest) -> dict:
+    await radio_engine.set_track_cooldown(track_id, body.remainingSeconds)
+    return {"ok": True, **(await radio_engine.get_cooldowns_overview())}
+
+
+@router.delete("/admin/radio/cooldowns/{track_id}")
+async def admin_clear_track_cooldown(track_id: str) -> dict:
+    await radio_engine.set_track_cooldown(track_id, 0)
+    return {"ok": True, **(await radio_engine.get_cooldowns_overview())}
+
+
+@router.delete("/admin/radio/cooldowns")
+async def admin_clear_all_cooldowns() -> dict:
+    cleared = await radio_engine.clear_all_cooldowns()
+    return {"ok": True, "cleared": cleared, **(await radio_engine.get_cooldowns_overview())}
+
+
+@router.put("/admin/radio/anime-cooldowns/{anime_id}")
+async def admin_update_anime_cooldown(anime_id: str, body: TrackCooldownRequest) -> dict:
+    await radio_engine.set_anime_cooldown(anime_id, body.remainingSeconds)
+    return {"ok": True, **(await radio_engine.get_cooldowns_overview())}
+
+
+@router.delete("/admin/radio/anime-cooldowns/{anime_id}")
+async def admin_clear_anime_cooldown(anime_id: str) -> dict:
+    await radio_engine.set_anime_cooldown(anime_id, 0)
+    return {"ok": True, **(await radio_engine.get_cooldowns_overview())}
+
+
+@router.delete("/admin/radio/anime-cooldowns")
+async def admin_clear_all_anime_cooldowns() -> dict:
+    cleared = await radio_engine.clear_all_anime_cooldowns()
+    return {"ok": True, "cleared": cleared, **(await radio_engine.get_cooldowns_overview())}
+
+
+@router.delete("/admin/chat/messages/{message_id}")
+async def admin_delete_chat_message(message_id: str) -> dict:
+    from backend.services.radio import RadioError
+
+    try:
+        await radio_engine.delete_chat_message(message_id=message_id, is_admin=True)
+    except RadioError as err:
+        raise HTTPException(status_code=404, detail=err.message)
+    return {"ok": True, "id": message_id}
+
+
+@router.delete("/admin/stats")
+async def admin_reset_stats() -> dict:
+    deleted = await radio_engine.reset_statistics()
+    return {"ok": True, **deleted}

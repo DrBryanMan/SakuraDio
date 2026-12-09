@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <title>SakuraDio — Перенаправлення…</title>
+  <script>
+    // GitHub Pages SPA redirect: preserves clean History API routes under subpaths
+    (function () {
+      var loc = window.location;
+      var segments = loc.pathname.split("/").filter(Boolean);
+      var knownRoutes = ["catalog", "artists", "artist", "playlists", "chat", "requests", "users", "admin", "settings", "profile", "u", "auth"];
+      var baseSegments = [];
+      for (var i = 0; i < segments.length; i++) {
+        if (knownRoutes.indexOf(segments[i]) !== -1) break;
+        baseSegments.push(segments[i]);
+      }
+      var basePath = baseSegments.length ? "/" + baseSegments.join("/") + "/" : "/";
+      var target = loc.pathname + loc.search + loc.hash;
+      try {
+        sessionStorage.setItem("sakuradio:spa-redirect", target);
+      } catch (e) {}
+      loc.replace(loc.origin + basePath);
+    })();
+  </script>
+</head>
+<body></body>
+</html>

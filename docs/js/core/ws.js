@@ -1,0 +1,322 @@
+/** WebSocket real-time client with exponential backoff, presence sync, and server clock skew sync. */
+
+import { getAdminBearer, wsUrl } from "./config.js";
+import { fetchCatalog } from "./api.js";
+import {
+  applyGuestNickUpdateToMessages,
+  isMessageMentioningUser,
+  pruneFinishedOrderMessages,
+} from "./chat-logic.js";
+import { applyGuestState, emit, getDisplayNick, store, subscribe } from "./store.js";
+import { showToast } from "../components/toast.js";
+
+const MAX_CHAT_MESSAGES_IN_STORE = 150;
+
+let socket = null;
+let reconnectTimer = null;
+let backoffMs = 1000;
+const MAX_BACKOFF_MS = 15000;
+let closedManually = false;
+let boundUserId = null;
+let lastSentListening = null;
+let hooksWired = false;
+
+function wirePresenceHooks() {
+  if (hooksWired) return;
+  hooksWired = true;
+
+  // Send live listening status whenever playback starts/stops
+  subscribe("audio", () => {
+    const isListening = Boolean(store.audio.listening);
+    if (isListening !== lastSentListening) {
+      wsSendPresence(isListening);
+    }
+  });
+
+  // Reconnect WS when participant logs in or out so WS binds to the updated userId
+  subscribe("session", () => {
+    const curUid = store.session.user?.id || null;
+    if (socket && curUid !== boundUserId) {
+      reconnectWsFresh();
+    }
+  });
+
+  // Sync local guest nick changes into room presence for @mentions (skip echoes from server sync)
+  subscribe("nick", (payload) => {
+    if (payload?.fromServer) return;
+    if (!store.session.user) {
+      wsIdentifyChatNick(store.nick);
+    }
+  });
+}
+
+export function wsIdentifyChatNick(nick) {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+  try {
+    socket.send(JSON.stringify({ type: "chat_identify", nick: String(nick || "").trim().slice(0, 30) }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function wsSendPresence(listening) {
+  const flag = Boolean(listening);
+  lastSentListening = flag;
+  if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+  try {
+    socket.send(JSON.stringify({ type: "presence", listening: flag }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function connectWs() {
+  wirePresenceHooks();
+  closedManually = false;
+  clearTimeout(reconnectTimer);
+  if (socket) {
+    try {
+      socket.close();
+    } catch {}
+    socket = null;
+  }
+
+  boundUserId = store.session.user?.id || null;
+  store.wsStatus = backoffMs > 1000 ? "reconnecting" : "connecting";
+  emit("wsStatus");
+
+  let url;
+  try {
+    url = wsUrl(store.clientId, getAdminBearer(), store.session.user ? "" : store.nick);
+  } catch {
+    scheduleReconnect();
+    return;
+  }
+
+  const ws = new WebSocket(url);
+  socket = ws;
+
+  ws.addEventListener("open", () => {
+    backoffMs = 1000;
+    store.wsStatus = "connected";
+    emit("wsStatus");
+    wsSendPresence(store.audio.listening);
+  });
+
+  ws.addEventListener("message", (evt) => {
+    let msg;
+    try {
+      msg = JSON.parse(evt.data);
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg !== "object") return;
+
+    if (msg.type === "hello") {
+      if (typeof msg.serverTime === "number") {
+        store.clockOffsetMs = msg.serverTime - Date.now();
+      }
+      if (msg.guest && !store.session.user) {
+        applyGuestState(msg.guest, { syncNick: true });
+      }
+      return;
+    }
+
+    if (msg.type === "presence") {
+      if (store.session.user && msg.userId === store.session.user.id) {
+        store.session.user = {
+          ...store.session.user,
+          presence: msg.presence || store.session.user.presence,
+          lastSeenAt: msg.lastSeenAt || store.session.user.lastSeenAt,
+        };
+      }
+      emit("presence", msg);
+      return;
+    }
+
+    if (msg.type === "chat_history") {
+      const incoming = Array.isArray(msg.messages) ? msg.messages : [];
+      store.chat.messages = incoming.slice(-MAX_CHAT_MESSAGES_IN_STORE);
+      store.chat.roomUsers = Array.isArray(msg.roomUsers) ? msg.roomUsers : store.chat.roomUsers;
+      store.chat.anonymousCount = Number(msg.anonymousCount || 0);
+      store.chat.loaded = true;
+      emit("chat");
+      emit("roomUsers");
+      return;
+    }
+
+    if (msg.type === "room_users") {
+      store.chat.roomUsers = Array.isArray(msg.users) ? msg.users : [];
+      store.chat.anonymousCount = Number(msg.anonymousCount || 0);
+      emit("roomUsers");
+      return;
+    }
+
+    if (msg.type === "chat_message" && msg.message) {
+      const incoming = msg.message;
+      const existsIdx = store.chat.messages.findIndex((m) => m.id === incoming.id);
+      if (existsIdx >= 0) {
+        store.chat.messages[existsIdx] = incoming;
+        emit("chat", { updatedIds: [incoming.id] });
+        return;
+      } else {
+        store.chat.messages.push(incoming);
+        if (store.chat.messages.length > MAX_CHAT_MESSAGES_IN_STORE) {
+          store.chat.messages.splice(0, store.chat.messages.length - MAX_CHAT_MESSAGES_IN_STORE);
+        }
+        if (store.chat.activeViewCount === 0 && !incoming.isMine) {
+          store.chat.unreadCount += 1;
+          const mentionedMe = isMessageMentioningUser(incoming, {
+            nick: getDisplayNick(),
+            username: store.session.user?.username || "",
+          });
+          if (mentionedMe) {
+            store.chat.unreadMentions += 1;
+            showToast(`@${incoming.nick} згадав(ла) вас у чаті`, "info");
+          }
+          emit("chatUnread");
+        }
+      }
+      emit("chat", incoming);
+      return;
+    }
+
+    if (msg.type === "chat_nick_update" && Array.isArray(msg.messageIds) && msg.nick) {
+      const { updatedIds } = applyGuestNickUpdateToMessages(
+        store.chat.messages,
+        msg.messageIds,
+        msg.nick,
+        typeof msg.avatarHue === "number" ? msg.avatarHue : undefined,
+      );
+      if (updatedIds.length > 0) {
+        emit("chat", { updatedIds });
+      }
+      return;
+    }
+
+    if (msg.type === "chat_delete" && msg.id) {
+      const prevLen = store.chat.messages.length;
+      store.chat.messages = store.chat.messages.filter((m) => m.id !== msg.id);
+      if (store.chat.messages.length !== prevLen) {
+        emit("chat");
+      }
+      return;
+    }
+
+    if (msg.type === "state") {
+      if (typeof msg.serverTime === "number") {
+        store.clockOffsetMs = msg.serverTime - Date.now();
+      }
+      store.radio = {
+        broadcastPaused: Boolean(msg.broadcastPaused),
+        current: msg.current || null,
+        upcoming: msg.upcoming || null,
+        queue: Array.isArray(msg.queue) ? msg.queue : [],
+        cooldownTrackIds: Array.isArray(msg.cooldownTrackIds) ? msg.cooldownTrackIds : [],
+        cooldowns: msg.cooldowns && typeof msg.cooldowns === "object" ? msg.cooldowns : {},
+        cooldownSeconds:
+          typeof msg.cooldownSeconds === "number" ? msg.cooldownSeconds : store.radio.cooldownSeconds,
+        animeCooldowns: msg.animeCooldowns && typeof msg.animeCooldowns === "object" ? msg.animeCooldowns : {},
+        animeCooldownSeconds:
+          typeof msg.animeCooldownSeconds === "number"
+            ? msg.animeCooldownSeconds
+            : store.radio.animeCooldownSeconds,
+        stats: msg.stats || { recentRequests: [], recentPlays: [], trackRequestCounts: {}, trackPlayCounts: {} },
+        catalogVersion: Number(msg.catalogVersion || 0),
+        listenersCount: Number(msg.listenersCount || 0),
+        activePlaylist: msg.activePlaylist || null,
+      };
+      if (store.chat.messages.length > 0) {
+        const pruned = pruneFinishedOrderMessages(store.chat.messages, store.radio);
+        if (pruned !== store.chat.messages) {
+          store.chat.messages = pruned;
+          emit("chat");
+        }
+      }
+      emit("radio");
+
+      // Refresh catalog only when version changed
+      if (
+        store.radio.catalogVersion > 0 &&
+        store.radio.catalogVersion !== store.catalog.catalogVersion
+      ) {
+        fetchCatalog().catch(() => {});
+      }
+      return;
+    }
+
+    if (msg.type === "error" && msg.message) {
+      showToast(msg.message, "err");
+      return;
+    }
+
+    if ((msg.type === "event" || msg.type === "toast") && msg.message) {
+      showToast(msg.message, "info");
+    }
+  });
+
+  ws.addEventListener("close", () => {
+    if (socket !== ws) return;
+    socket = null;
+    if (!closedManually) {
+      scheduleReconnect();
+    }
+  });
+
+  ws.addEventListener("error", () => {
+    // Close event handles reconnect
+  });
+}
+
+function scheduleReconnect() {
+  store.wsStatus = "reconnecting";
+  emit("wsStatus");
+  clearTimeout(reconnectTimer);
+  const wait = backoffMs;
+  backoffMs = Math.min(MAX_BACKOFF_MS, backoffMs * 2);
+  reconnectTimer = setTimeout(() => {
+    if (!closedManually) connectWs();
+  }, wait);
+}
+
+export function reconnectWsFresh() {
+  backoffMs = 1000;
+  connectWs();
+}
+
+export function sendWsMessage(payload) {
+  if (!socket || socket.readyState !== WebSocket.OPEN) {
+    showToast("Немає підключення до ефіру. Зачекайте перепідключення…", "err");
+    return false;
+  }
+  socket.send(JSON.stringify(payload));
+  return true;
+}
+
+export function wsRequestTrack({ trackId, nick, target = "", message = "" }) {
+  return sendWsMessage({
+    type: "request",
+    trackId,
+    nick: nick || "Анонім",
+    target: target || null,
+    message: message || null,
+  });
+}
+
+export function wsUnvote() {
+  return sendWsMessage({ type: "unvote" });
+}
+
+export function wsSendChatMessage({ text, nick = "" }) {
+  return sendWsMessage({
+    type: "chat_send",
+    text: String(text || ""),
+    nick: String(nick || "").trim() || "Анонім",
+  });
+}
+
+export function wsDeleteChatMessage(id) {
+  return sendWsMessage({ type: "chat_delete", id: String(id || "") });
+}

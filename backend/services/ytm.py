@@ -1,0 +1,447 @@
+"""YouTube Music search and yt-dlp cached audio stream resolution (inspired by LastMusic)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import threading
+import time
+from collections import OrderedDict
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+import yt_dlp
+from ytmusicapi import YTMusic
+
+from backend.services.audio_meta import normalize_playable_duration
+from backend.services.theme_sources import person_names_match
+
+logger = logging.getLogger(__name__)
+
+STREAM_TTL_SEC = 3.5 * 3600  # googlevideo URLs live ~6h; refresh after 3.5h
+STREAM_CACHE_MAX = 300
+VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+class BoundedLRUCache:
+    """Thread-safe LRU cache with optional TTL."""
+
+    def __init__(self, maxsize: int = 300, ttl: float | None = None) -> None:
+        self.maxsize = max(1, maxsize)
+        self.ttl = ttl
+        self._data: OrderedDict[str, tuple[Any, float]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: str, default: Any = None) -> Any:
+        with self._lock:
+            item = self._data.get(key)
+            if item is None:
+                return default
+            value, ts = item
+            if self.ttl is not None and (time.time() - ts) >= self.ttl:
+                self._data.pop(key, None)
+                return default
+            self._data.move_to_end(key)
+            return value
+
+    def set(self, key: str, value: Any) -> None:
+        with self._lock:
+            now = time.time()
+            if key in self._data:
+                self._data.move_to_end(key)
+            self._data[key] = (value, now)
+            while len(self._data) > self.maxsize:
+                self._data.popitem(last=False)
+
+    def delete(self, key: str) -> None:
+        with self._lock:
+            self._data.pop(key, None)
+
+
+def extract_video_id(raw: str | None) -> str | None:
+    """Parse a YouTube/YouTube Music video ID from a URL or bare ID."""
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    if VIDEO_ID_RE.match(cleaned):
+        return cleaned
+    try:
+        parsed = urlparse(cleaned)
+        host = (parsed.hostname or "").lower()
+        if host in {"youtu.be"}:
+            candidate = parsed.path.lstrip("/").split("/")[0]
+            return candidate if VIDEO_ID_RE.match(candidate) else None
+        if host.endswith("youtube.com"):
+            qs = parse_qs(parsed.query)
+            if "v" in qs and qs["v"]:
+                candidate = qs["v"][0].strip()
+                if VIDEO_ID_RE.match(candidate):
+                    return candidate
+            parts = [p for p in parsed.path.split("/") if p]
+            if len(parts) >= 2 and parts[0] in {"shorts", "embed", "live"}:
+                candidate = parts[1]
+                if VIDEO_ID_RE.match(candidate):
+                    return candidate
+    except Exception:
+        return None
+    return None
+
+
+def ytm_watch_url(video_id: str) -> str:
+    return f"https://music.youtube.com/watch?v={video_id}"
+
+
+def _upgrade_thumb(thumbnails: list[dict[str, Any]] | None) -> str | None:
+    if not thumbnails:
+        return None
+    url = thumbnails[-1].get("url")
+    if not url:
+        return None
+    return re.sub(r"=w\d+-h\d+", "=w544-h544", str(url))
+
+
+def _pick_wide_banner_thumb(thumbnails: list[dict[str, Any]] | None) -> str | None:
+    if not thumbnails:
+        return None
+    wide = [
+        t for t in thumbnails
+        if isinstance(t, dict) and t.get("url") and int(t.get("width") or 0) > int(t.get("height") or 0)
+    ]
+    pool = wide or [t for t in thumbnails if isinstance(t, dict) and t.get("url")]
+    if not pool:
+        return None
+    best = max(pool, key=lambda t: (int(t.get("width") or 0), int(t.get("height") or 0)))
+    return str(best.get("url") or "").strip() or None
+
+
+class YTMService:
+    """Async wrapper over ytmusicapi and yt-dlp with stream caching and deduplication."""
+
+    def __init__(self) -> None:
+        self._ytm_client: YTMusic | None = None
+        self._ytm_init_lock = threading.Lock()
+        self._stream_cache = BoundedLRUCache(maxsize=STREAM_CACHE_MAX, ttl=STREAM_TTL_SEC)
+        self._key_locks_guard = threading.Lock()
+        self._key_locks: OrderedDict[str, threading.Lock] = OrderedDict()
+
+    def _get_ytm(self) -> YTMusic:
+        if self._ytm_client is None:
+            with self._ytm_init_lock:
+                if self._ytm_client is None:
+                    self._ytm_client = YTMusic()
+        return self._ytm_client
+
+    def _get_key_lock(self, key: str) -> threading.Lock:
+        with self._key_locks_guard:
+            if key in self._key_locks:
+                self._key_locks.move_to_end(key)
+                return self._key_locks[key]
+            lock = threading.Lock()
+            self._key_locks[key] = lock
+            if len(self._key_locks) > 512:
+                for k in list(self._key_locks.keys()):
+                    if len(self._key_locks) <= 512:
+                        break
+                    if k != key and not self._key_locks[k].locked():
+                        self._key_locks.pop(k, None)
+            return lock
+
+    def _search_sync(self, query_str: str, search_filter: str = "songs", limit: int = 10) -> list[dict[str, Any]]:
+        if not query_str.strip():
+            return []
+        safe_filter = search_filter if search_filter in {"songs", "videos"} else "songs"
+        safe_limit = max(1, min(int(limit or 10), 25))
+        out: list[dict[str, Any]] = []
+        try:
+            results = self._get_ytm().search(query_str.strip(), filter=safe_filter, limit=safe_limit)
+            for item in results or []:
+                vid = item.get("videoId")
+                if not vid:
+                    continue
+                artists_list = [
+                    a.get("name")
+                    for a in (item.get("artists") or [])
+                    if isinstance(a, dict) and a.get("name")
+                ]
+                artist_name = ", ".join(artists_list)
+                title = item.get("title") or ""
+                duration = int(item.get("duration_seconds") or 0)
+                out.append(
+                    {
+                        "id": vid,
+                        "title": title,
+                        "artist": artist_name,
+                        "duration": duration,
+                        "thumbnail": _upgrade_thumb(item.get("thumbnails")),
+                        "type": "video" if safe_filter == "videos" else "song",
+                        "url": ytm_watch_url(vid),
+                    }
+                )
+        except Exception as exc:
+            logger.warning("YTMusic search error for %r (%s): %s", query_str, safe_filter, exc)
+        return out
+
+    def _ytdlp_search_first_sync(self, query_str: str) -> dict[str, Any] | None:
+        if not query_str.strip():
+            return None
+        opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "extract_flat": True,
+            "noplaylist": True,
+        }
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(f"ytsearch1:{query_str.strip()}", download=False)
+                entries = info.get("entries") or []
+                first = entries[0] if entries else None
+                if first and first.get("id"):
+                    vid = str(first["id"])
+                    return {
+                        "id": vid,
+                        "title": first.get("title") or "",
+                        "artist": first.get("uploader") or first.get("channel") or "",
+                        "duration": int(first.get("duration") or 0),
+                        "thumbnail": first.get("thumbnail"),
+                        "type": "video",
+                        "url": ytm_watch_url(vid),
+                    }
+        except Exception as exc:
+            logger.warning("yt-dlp ytsearch1 fallback failed for %r: %s", query_str, exc)
+        return None
+
+    def _extract_stream_sync(self, video_id: str, *, force: bool = False) -> dict[str, Any] | None:
+        with self._get_key_lock(f"stream:{video_id}"):
+            if not force:
+                cached = self._stream_cache.get(video_id)
+                if cached and (time.time() - cached["ts"] < STREAM_TTL_SEC):
+                    return cached
+
+            url = f"https://www.youtube.com/watch?v={video_id}"
+            ydl_opts = {
+                "quiet": True,
+                "no_warnings": True,
+                "noplaylist": True,
+            }
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    info = ydl.extract_info(url, download=False)
+            except Exception as exc:
+                logger.warning("yt-dlp extract_info failed for %s: %s", video_id, exc)
+                return None
+
+            formats = info.get("formats") or []
+            https_fmts = [f for f in formats if f.get("protocol") == "https" and f.get("url")]
+            if not https_fmts:
+                https_fmts = [f for f in formats if f.get("url")]
+
+            # Prefer audio-only m4a for fast HTTP Range seeking across all browsers
+            aud_fmts = [f for f in https_fmts if f.get("acodec") != "none" and f.get("vcodec") == "none"]
+            if not aud_fmts:
+                aud_fmts = [f for f in https_fmts if f.get("acodec") != "none"]
+            if not aud_fmts:
+                return None
+
+            aud_fmts.sort(key=lambda f: (f.get("ext") == "m4a", f.get("abr") or 0, f.get("tbr") or 0))
+            best = aud_fmts[-1]
+            ext = best.get("ext") or "m4a"
+            content_type = "audio/mp4" if ext in {"m4a", "mp4"} else f"audio/{ext}"
+            duration = normalize_playable_duration(info.get("duration"))
+            base_headers = dict(info.get("http_headers") or {})
+
+            # Pick best browser-friendly video stream (<= 720p H.264 MP4 preferred for fast seeking)
+            vid_fmts = [f for f in https_fmts if f.get("vcodec") not in {None, "none"}]
+            video_entry: dict[str, Any] | None = None
+            if vid_fmts:
+                cap_fmts = [f for f in vid_fmts if 0 < (f.get("height") or 0) <= 720] or vid_fmts
+                cap_fmts.sort(
+                    key=lambda f: (
+                        str(f.get("vcodec") or "").startswith("avc1"),
+                        f.get("ext") == "mp4",
+                        f.get("height") or 0,
+                        f.get("tbr") or 0,
+                    )
+                )
+                best_v = cap_fmts[-1]
+                v_ext = best_v.get("ext") or "mp4"
+                video_entry = {
+                    "url": best_v["url"],
+                    "headers": dict(best_v.get("http_headers") or base_headers),
+                    "content_type": "video/mp4" if v_ext == "mp4" else f"video/{v_ext}",
+                }
+
+            entry = {
+                "videoId": video_id,
+                "url": best["url"],
+                "headers": dict(best.get("http_headers") or base_headers),
+                "content_type": content_type,
+                "video": video_entry,
+                "duration": duration,
+                "title": info.get("title") or "",
+                "ts": time.time(),
+            }
+            self._stream_cache.set(video_id, entry)
+            return entry
+
+    async def search(self, query_str: str, search_filter: str = "songs", limit: int = 10) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(self._search_sync, query_str, search_filter, limit)
+
+    async def extract_stream_info(self, video_id: str, *, force: bool = False) -> dict[str, Any] | None:
+        return await asyncio.to_thread(self._extract_stream_sync, video_id, force=force)
+
+    async def extract_video_stream_info(self, video_id: str, *, force: bool = False) -> dict[str, Any] | None:
+        entry = await self.extract_stream_info(video_id, force=force)
+        if not entry:
+            return None
+        vid = entry.get("video")
+        if not vid or not vid.get("url"):
+            return None
+        return {
+            "videoId": video_id,
+            "url": vid["url"],
+            "headers": vid.get("headers") or {},
+            "content_type": vid.get("content_type") or "video/mp4",
+            "duration": entry.get("duration"),
+        }
+
+    def _fetch_artist_metadata_sync(self, name: str, alias: str | None = None) -> dict[str, Any] | None:
+        queries: list[str] = []
+        for cand in (name, alias):
+            cleaned = str(cand or "").strip()
+            if cleaned and cleaned not in queries:
+                queries.append(cleaned)
+        if not queries:
+            return None
+
+        ytm = self._get_ytm()
+        matched_item: dict[str, Any] | None = None
+        for q in queries:
+            try:
+                results = ytm.search(q, filter="artists", limit=5) or []
+            except Exception as exc:
+                logger.warning("YTMusic artist search failed for %r: %s", q, exc)
+                continue
+            for res in results:
+                if not isinstance(res, dict):
+                    continue
+                cand_name = str(res.get("artist") or res.get("name") or "").strip()
+                if cand_name and person_names_match(queries, [cand_name]):
+                    matched_item = res
+                    break
+            if matched_item:
+                break
+
+        if not matched_item or not matched_item.get("browseId"):
+            return None
+
+        browse_id = str(matched_item["browseId"]).strip()
+        photo = _upgrade_thumb(matched_item.get("thumbnails"))
+        banner: str | None = None
+        bio: str | None = None
+        subscribers: str | None = None
+        ytm_channel_id = browse_id
+
+        try:
+            detail = ytm.get_artist(browse_id)
+            if isinstance(detail, dict):
+                banner = _pick_wide_banner_thumb(detail.get("thumbnails"))
+                if not photo:
+                    photo = _upgrade_thumb(detail.get("thumbnails"))
+                raw_desc = str(detail.get("description") or "").strip()
+                bio = raw_desc[:2500] if raw_desc else None
+                raw_subs = str(detail.get("subscribers") or "").strip()
+                subscribers = raw_subs[:40] if raw_subs else None
+                if detail.get("channelId"):
+                    ytm_channel_id = str(detail["channelId"]).strip()[:64]
+        except Exception as exc:
+            logger.warning("YTMusic get_artist failed for %s (%r): %s", browse_id, queries[0], exc)
+
+        return {
+            "photo": photo,
+            "banner": banner,
+            "bio": bio,
+            "subscribers": subscribers,
+            "ytmChannelId": ytm_channel_id,
+            "linkYoutubeMusic": f"https://music.youtube.com/channel/{browse_id}",
+        }
+
+    async def fetch_artist_metadata(self, name: str, *, alias: str | None = None) -> dict[str, Any] | None:
+        return await asyncio.to_thread(self._fetch_artist_metadata_sync, name, alias)
+
+    def invalidate_stream(self, video_id: str) -> None:
+        self._stream_cache.delete(video_id)
+
+    async def resolve_track(
+        self,
+        title: str,
+        artist_display: str = "",
+        anime_title: str = "",
+    ) -> dict[str, Any] | None:
+        """Find the best matching YouTube Music audio stream for a catalog track."""
+        clean_artist = artist_display.strip() if artist_display and artist_display.strip() != "Невідомий" else ""
+        queries: list[str] = []
+        if clean_artist:
+            queries.append(f"{clean_artist} {title}".strip())
+        if anime_title.strip():
+            queries.append(f"{title} {anime_title}".strip())
+        if title.strip() and title.strip() not in queries:
+            queries.append(title.strip())
+
+        candidate: dict[str, Any] | None = None
+        for q in queries:
+            items = await self.search(q, "songs", limit=3)
+            if items:
+                candidate = items[0]
+                break
+
+        if candidate is None:
+            for q in queries:
+                items = await self.search(q, "videos", limit=3)
+                if items:
+                    candidate = items[0]
+                    break
+
+        if candidate is None and queries:
+            candidate = await asyncio.to_thread(self._ytdlp_search_first_sync, queries[0])
+
+        if candidate is None:
+            return None
+
+        vid = candidate["id"]
+        stream = await self.extract_stream_info(vid)
+        if not stream:
+            return None
+
+        return {
+            "videoId": vid,
+            "url": ytm_watch_url(vid),
+            "duration": normalize_playable_duration(stream.get("duration") or candidate.get("duration")),
+            "stream": stream,
+        }
+
+    def schedule_prefetch(self, video_id: str) -> None:
+        """Trigger non-blocking stream extraction warmup."""
+        if not video_id:
+            return
+        if self._stream_cache.get(video_id) is not None:
+            return
+
+        async def _run() -> None:
+            try:
+                await self.extract_stream_info(video_id)
+            except Exception as exc:
+                logger.debug("Prefetch for %s ignored error: %s", video_id, exc)
+
+        try:
+            asyncio.get_running_loop().create_task(_run())
+        except RuntimeError:
+            pass
+
+
+ytm_service = YTMService()
+
+
+async def fetch_artist_metadata(name: str, *, alias: str | None = None) -> dict[str, Any] | None:
+    """Convenience wrapper delegating to `ytm_service.fetch_artist_metadata`."""
+    return await ytm_service.fetch_artist_metadata(name, alias=alias)

@@ -1,0 +1,132 @@
+"""SakuraDio FastAPI application entrypoint."""
+
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from backend.config import settings
+from backend.db.database import async_session_factory, init_db
+from backend.routers import admin, auth, importers, media, playlists, public, users, ws
+from backend.services.radio import radio_engine
+from backend.services.stats import backfill_legacy_order_events
+
+logging.basicConfig(
+    level=getattr(logging, settings.log_level, logging.INFO),
+    format="%(asctime)s %(levelname)-7s [%(name)s] %(message)s",
+)
+logger = logging.getLogger("sakuradio")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    settings.ensure_dirs()
+    await init_db()
+    async with async_session_factory() as session:
+        migrated = await backfill_legacy_order_events(session)
+        if migrated:
+            await session.commit()
+            logger.info("Reclassified %d legacy order RequestLog rows from 'vote' to 'order'", migrated)
+    if settings.admin_password == "changeme":
+        logger.warning(
+            "ADMIN_PASSWORD is still set to default 'changeme'! Set a strong password in .env before tunneling."
+        )
+    await radio_engine.start()
+    logger.info("SakuraDio started on http://%s:%s", settings.host, settings.port)
+    try:
+        yield
+    finally:
+        await radio_engine.stop()
+        logger.info("SakuraDio stopped cleanly")
+
+
+def create_app() -> FastAPI:
+    application = FastAPI(
+        title="SakuraDio API",
+        version="2.0.0",
+        lifespan=lifespan,
+    )
+
+    # CORS configured to support both local same-origin and GitHub Pages -> Tunnel cross-origin
+    cors_origins = settings.cors_origins
+    if cors_origins == ["*"]:
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origin_regex=r"https?://.*",
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+            expose_headers=["Content-Range", "Accept-Ranges", "Content-Length"],
+        )
+    else:
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_origins,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+            expose_headers=["Content-Range", "Accept-Ranges", "Content-Length"],
+        )
+
+    @application.middleware("http")
+    async def add_security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        return response
+
+    application.include_router(public.router)
+    application.include_router(auth.router)
+    application.include_router(users.router)
+    application.include_router(playlists.router)
+    application.include_router(media.router)
+    application.include_router(admin.router)
+    application.include_router(importers.router)
+    application.include_router(ws.router)
+
+    static_root: Path = settings.static_dir
+    if static_root.exists():
+        for subdir in ("css", "js", "assets"):
+            sub_path = static_root / subdir
+            if sub_path.exists():
+                application.mount(f"/{subdir}", StaticFiles(directory=str(sub_path)), name=f"static-{subdir}")
+
+        @application.get("/config.json")
+        async def serve_config_json():
+            cfg = static_root / "config.json"
+            if cfg.exists():
+                return FileResponse(str(cfg), media_type="application/json", headers={"Cache-Control": "no-store"})
+            return JSONResponse({"apiBaseUrl": ""})
+
+        @application.get("/{full_path:path}", include_in_schema=False)
+        async def spa_fallback(full_path: str):
+            # Never swallow API / audio / video / media / ws 404s
+            if full_path.startswith(("api/", "audio/", "video/", "media/", "ws")) or full_path in {
+                "api",
+                "audio",
+                "video",
+                "media",
+            }:
+                raise HTTPException(status_code=404, detail="Не знайдено")
+            candidate = (static_root / full_path).resolve()
+            if full_path and candidate.is_file():
+                try:
+                    candidate.relative_to(static_root.resolve())
+                    return FileResponse(str(candidate))
+                except ValueError:
+                    raise HTTPException(status_code=404, detail="Не знайдено")
+            index_file = static_root / "index.html"
+            if index_file.exists():
+                return FileResponse(str(index_file), media_type="text/html; charset=utf-8")
+            return JSONResponse({"service": "SakuraDio API", "status": "ok"})
+
+    return application
+
+
+app = create_app()

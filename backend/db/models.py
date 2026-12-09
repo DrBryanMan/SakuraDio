@@ -1,0 +1,559 @@
+"""SQLAlchemy 2.0 ORM models for SakuraDio."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from backend.db.database import Base
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def new_uuid() -> str:
+    return str(uuid4())
+
+
+class Anime(Base):
+    __tablename__ = "animes"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    mal_id: Mapped[int | None] = mapped_column(Integer, unique=True, index=True, nullable=True)
+    animethemes_id: Mapped[int | None] = mapped_column(Integer, unique=True, index=True, nullable=True)
+    hikka_slug: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    title_ua: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    poster: Mapped[str | None] = mapped_column(Text, nullable=True)
+    banner: Mapped[str | None] = mapped_column(Text, nullable=True)
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    season: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    media_type: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    status: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    episodes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    studio: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    genres_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    tracks: Mapped[list[Track]] = relationship(
+        "Track", back_populates="anime", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class Artist(Base):
+    __tablename__ = "artists"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    name_normalized: Mapped[str] = mapped_column(String(200), unique=True, index=True, nullable=False)
+    alias: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    photo: Mapped[str | None] = mapped_column(Text, nullable=True)
+    banner: Mapped[str | None] = mapped_column(Text, nullable=True)
+    bio: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ytm_channel_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    subscribers: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    link_youtube_music: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    link_spotify: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    track_links: Mapped[list[TrackArtist]] = relationship(
+        "TrackArtist", back_populates="artist", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class AudioFile(Base):
+    __tablename__ = "audio_files"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    filename: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    original_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    mime: Mapped[str] = mapped_column(String(100), nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    duration: Mapped[float | None] = mapped_column(Float, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="library")
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    track: Mapped[Track | None] = relationship("Track", back_populates="audio_file", uselist=False)
+
+
+class Track(Base):
+    __tablename__ = "tracks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    anime_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("animes.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    type: Mapped[str | None] = mapped_column(String(10), nullable=True)  # OP | ED | OST | None
+    type_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    episode: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    part: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    part_label: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    album: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    link_youtube_music: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    link_spotify: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    ytm_video_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    ytm_clip_video_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    ytm_status: Mapped[str] = mapped_column(String(20), nullable=False, default="unsearched")
+    animethemes_slug: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    tv_video_hq: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    tv_video_mq: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    tv_audio: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    tv_video_duration: Mapped[float | None] = mapped_column(Float, nullable=True)
+    audio_file_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("audio_files.id", ondelete="SET NULL"), unique=True, nullable=True
+    )
+    duration: Mapped[float] = mapped_column(Float, nullable=False, default=180.0)
+    is_banned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    banned_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    banned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    anime: Mapped[Anime] = relationship("Anime", back_populates="tracks")
+    audio_file: Mapped[AudioFile | None] = relationship("AudioFile", back_populates="track")
+    artist_links: Mapped[list[TrackArtist]] = relationship(
+        "TrackArtist",
+        back_populates="track",
+        order_by="TrackArtist.position",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class TrackArtist(Base):
+    __tablename__ = "track_artists"
+
+    track_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tracks.id", ondelete="CASCADE"), primary_key=True
+    )
+    artist_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("artists.id", ondelete="CASCADE"), primary_key=True
+    )
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    track: Mapped[Track] = relationship("Track", back_populates="artist_links")
+    artist: Mapped[Artist] = relationship("Artist", back_populates="track_links")
+
+
+class QueueItem(Base):
+    __tablename__ = "queue_items"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    track_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tracks.id", ondelete="CASCADE"), unique=True, nullable=False
+    )
+    target: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    message: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    track: Mapped[Track] = relationship("Track")
+    votes: Mapped[list[QueueVote]] = relationship(
+        "QueueVote",
+        back_populates="queue_item",
+        order_by="QueueVote.voted_at",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class QueueVote(Base):
+    __tablename__ = "queue_votes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    queue_item_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("queue_items.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    client_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    client_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    nick: Mapped[str] = mapped_column(String(30), nullable=False)
+    voted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    queue_item: Mapped[QueueItem] = relationship("QueueItem", back_populates="votes")
+    user: Mapped[User | None] = relationship("User")
+
+
+class SongProposal(Base):
+    __tablename__ = "song_proposals"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    client_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    nick: Mapped[str] = mapped_column(String(30), nullable=False)
+    title: Mapped[str] = mapped_column(String(60), nullable=False)
+    artist: Mapped[str] = mapped_column(String(60), nullable=False)
+    anime: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    link_youtube_music: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    link_spotify: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    audio_file_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("audio_files.id", ondelete="SET NULL"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    reject_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    frozen_votes_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    bound_track_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("tracks.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    moderated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    audio_file: Mapped[AudioFile | None] = relationship("AudioFile")
+    votes: Mapped[list[ProposalVote]] = relationship(
+        "ProposalVote", back_populates="proposal", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class ProposalVote(Base):
+    __tablename__ = "proposal_votes"
+
+    proposal_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("song_proposals.id", ondelete="CASCADE"), primary_key=True
+    )
+    client_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    voted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    proposal: Mapped[SongProposal] = relationship("SongProposal", back_populates="votes")
+
+
+class PlayLog(Base):
+    __tablename__ = "play_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    track_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("tracks.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    track_title: Mapped[str] = mapped_column(String(255), nullable=False)
+    artist_display: Mapped[str] = mapped_column(String(500), nullable=False)
+    anime_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    anime_title: Mapped[str] = mapped_column(String(255), nullable=False)
+    anime_poster: Mapped[str | None] = mapped_column(Text, nullable=True)
+    requested_by: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    requested_by_user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    played_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True, nullable=False)
+
+
+class RequestLog(Base):
+    __tablename__ = "request_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    track_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("tracks.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    anime_id: Mapped[str | None] = mapped_column(String(36), index=True, nullable=True)
+    track_title: Mapped[str] = mapped_column(String(255), nullable=False)
+    artist_display: Mapped[str] = mapped_column(String(500), nullable=False)
+    anime_title: Mapped[str] = mapped_column(String(255), nullable=False)
+    nick: Mapped[str] = mapped_column(String(30), nullable=False)
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    target: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    message: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    event_type: Mapped[str] = mapped_column(String(20), nullable=False, default="vote")  # order | vote | played
+    requested_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True, nullable=False
+    )
+
+
+class ListenLog(Base):
+    __tablename__ = "listen_logs"
+    __table_args__ = (UniqueConstraint("play_log_id", "user_id", name="uq_listen_logs_play_user"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    play_log_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("play_logs.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    track_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("tracks.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    anime_id: Mapped[str | None] = mapped_column(String(36), index=True, nullable=True)
+    listened_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True, nullable=False
+    )
+
+
+class MediaImage(Base):
+    __tablename__ = "media_images"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    filename: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    mime: Mapped[str] = mapped_column(String(100), nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    username: Mapped[str] = mapped_column(String(30), nullable=False)
+    username_normalized: Mapped[str] = mapped_column(String(30), unique=True, index=True, nullable=False)
+    login: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    login_normalized: Mapped[str | None] = mapped_column(String(40), unique=True, index=True, nullable=True)
+    custom_username: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    nick_source: Mapped[str] = mapped_column(String(16), nullable=False, default="custom")  # custom | hikka
+    password_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+    role: Mapped[str] = mapped_column(String(20), nullable=False, default="user")  # user | premium | admin
+    avatar: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cover: Mapped[str | None] = mapped_column(Text, nullable=True)
+    hikka_reference: Mapped[str | None] = mapped_column(String(64), unique=True, index=True, nullable=True)
+    hikka_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    favorites: Mapped[list[UserFavorite]] = relationship(
+        "UserFavorite", back_populates="user", cascade="all, delete-orphan", passive_deletes=True
+    )
+    playlists: Mapped[list[Playlist]] = relationship(
+        "Playlist", back_populates="owner", cascade="all, delete-orphan", passive_deletes=True
+    )
+    playlist_likes: Mapped[list[PlaylistLike]] = relationship(
+        "PlaylistLike", back_populates="user", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class UserFavorite(Base):
+    __tablename__ = "user_favorites"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    track_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tracks.id", ondelete="CASCADE"), primary_key=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    user: Mapped[User] = relationship("User", back_populates="favorites")
+    track: Mapped[Track] = relationship("Track")
+
+
+class IgnoredAnime(Base):
+    __tablename__ = "ignored_animes"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    mal_id: Mapped[int | None] = mapped_column(Integer, unique=True, index=True, nullable=True)
+    hikka_slug: Mapped[str | None] = mapped_column(String(255), unique=True, index=True, nullable=True)
+    animethemes_id: Mapped[int | None] = mapped_column(Integer, unique=True, index=True, nullable=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    title_ua: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    poster: Mapped[str | None] = mapped_column(Text, nullable=True)
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    season: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    themes_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class IgnoredTrack(Base):
+    __tablename__ = "ignored_tracks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    anime_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("animes.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    mal_id: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
+    hikka_slug: Mapped[str | None] = mapped_column(String(255), index=True, nullable=True)
+    animethemes_id: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
+    anime_title: Mapped[str] = mapped_column(String(255), nullable=False)
+    anime_title_ua: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    anime_poster: Mapped[str | None] = mapped_column(Text, nullable=True)
+    track_slug: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    track_type: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    type_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    canonical_title: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
+    artists_display: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False, default="text")  # text | order | playlist
+    client_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+    guest_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("guest_profiles.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    nick: Mapped[str] = mapped_column(String(30), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    mentions_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    track_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("tracks.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    meta_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True, nullable=False
+    )
+
+    user: Mapped[User | None] = relationship("User")
+    guest: Mapped[GuestProfile | None] = relationship("GuestProfile")
+    track: Mapped[Track | None] = relationship("Track")
+
+
+class Playlist(Base):
+    __tablename__ = "playlists"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    owner_user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=True
+    )
+    title: Mapped[str] = mapped_column(String(60), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    cover: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    is_official: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    owner: Mapped[User | None] = relationship("User", back_populates="playlists")
+    items: Mapped[list[PlaylistTrack]] = relationship(
+        "PlaylistTrack",
+        back_populates="playlist",
+        order_by="PlaylistTrack.position",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    likes: Mapped[list[PlaylistLike]] = relationship(
+        "PlaylistLike",
+        back_populates="playlist",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class PlaylistTrack(Base):
+    __tablename__ = "playlist_tracks"
+
+    playlist_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("playlists.id", ondelete="CASCADE"), primary_key=True
+    )
+    track_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tracks.id", ondelete="CASCADE"), primary_key=True
+    )
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    added_by_user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    playlist: Mapped[Playlist] = relationship("Playlist", back_populates="items")
+    track: Mapped[Track] = relationship("Track")
+
+
+class PlaylistLike(Base):
+    __tablename__ = "playlist_likes"
+
+    playlist_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("playlists.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    playlist: Mapped[Playlist] = relationship("Playlist", back_populates="likes")
+    user: Mapped[User] = relationship("User", back_populates="playlist_likes")
+
+
+class GuestProfile(Base):
+    __tablename__ = "guest_profiles"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    current_nick: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    current_nick_normalized: Mapped[str | None] = mapped_column(String(30), index=True, nullable=True)
+    avatar_hue: Mapped[int] = mapped_column(Integer, nullable=False, default=200)
+    last_nick_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    client_ids: Mapped[list[GuestClientId]] = relationship(
+        "GuestClientId", back_populates="guest", cascade="all, delete-orphan", passive_deletes=True
+    )
+    ips: Mapped[list[GuestIp]] = relationship(
+        "GuestIp", back_populates="guest", cascade="all, delete-orphan", passive_deletes=True
+    )
+    nick_history: Mapped[list[GuestNickHistory]] = relationship(
+        "GuestNickHistory",
+        back_populates="guest",
+        order_by="GuestNickHistory.changed_at.desc()",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class GuestClientId(Base):
+    __tablename__ = "guest_client_ids"
+
+    client_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    guest_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("guest_profiles.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    last_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    guest: Mapped[GuestProfile] = relationship("GuestProfile", back_populates="client_ids")
+
+
+class GuestIp(Base):
+    __tablename__ = "guest_ips"
+
+    guest_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("guest_profiles.id", ondelete="CASCADE"), primary_key=True
+    )
+    ip_address: Mapped[str] = mapped_column(String(64), primary_key=True, index=True)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    guest: Mapped[GuestProfile] = relationship("GuestProfile", back_populates="ips")
+
+
+class GuestNickHistory(Base):
+    __tablename__ = "guest_nick_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    guest_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("guest_profiles.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    nick: Mapped[str] = mapped_column(String(30), nullable=False)
+    nick_normalized: Mapped[str] = mapped_column(String(30), index=True, nullable=False)
+    ip_address: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+    client_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    changed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True, nullable=False
+    )
+
+    guest: Mapped[GuestProfile] = relationship("GuestProfile", back_populates="nick_history")

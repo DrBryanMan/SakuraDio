@@ -1,0 +1,469 @@
+/** Shared Anime-Title Track Cards (used in Profile Favorites & Artist page), Artist Links, and Live Cooldown Ticker. */
+
+import { createPosterEl, fmtDuration, h, icon } from "../core/dom.js";
+import { t } from "../i18n/uk.js";
+import { getServerNowMs, store } from "../core/store.js";
+import {
+  formatCooldownRemaining,
+  getAnimeCooldownRemainingSec,
+  getAnimeOrderState,
+  getTrackAvailability,
+  getTrackCooldownRemainingSec,
+  normalizeQuery,
+} from "../core/catalog-logic.js";
+import { artistRoute, catalogRoute, navigate, routeHref } from "../core/router.js";
+import { createFavoriteButton } from "./auth-dialog.js";
+import { createPlaylistAddButton } from "./playlist-picker.js";
+import { createTvVideoButton } from "./tv-video-modal.js";
+import { createPreviewButton } from "../core/preview.js";
+import { openOrderDialog, quickOrderTrack } from "./order-dialog.js";
+
+export function typeChipClass(type, { muted = false } = {}) {
+  if (muted) return "type-chip is-muted";
+  if (type === "OP") return "type-chip op";
+  if (type === "ED") return "type-chip ed";
+  if (type === "OST") return "type-chip ost";
+  return "type-chip";
+}
+
+export function typeDividerClass(type) {
+  if (type === "OP") return "list-divider is-op";
+  if (type === "ED") return "list-divider is-ed";
+  if (type === "OST") return "list-divider is-ost";
+  return "list-divider";
+}
+
+export function getTrackYtmUrl(track) {
+  return (
+    track?.links?.youtubeMusic ||
+    (track?.ytmVideoId ? `https://music.youtube.com/watch?v=${encodeURIComponent(track.ytmVideoId)}` : null)
+  );
+}
+
+/**
+ * Render clickable YouTube Music / Spotify icon links when available on a track.
+ */
+export function renderTrackExternalLinks(track) {
+  const ytmHref = getTrackYtmUrl(track);
+  const spotifyHref = track?.links?.spotify || null;
+  if (!ytmHref && !spotifyHref) return null;
+
+  return h(
+    "span",
+    { class: "track-ext-links" },
+    ytmHref
+      ? h(
+          "a",
+          {
+            href: ytmHref,
+            target: "_blank",
+            rel: "noopener noreferrer",
+            class: "badge icon-badge ytm",
+            title: "Відкрити у YouTube Music",
+            "aria-label": "Відкрити у YouTube Music",
+            onclick: (e) => e.stopPropagation(),
+          },
+          icon("ytm", "sm"),
+        )
+      : null,
+    spotifyHref
+      ? h(
+          "a",
+          {
+            href: spotifyHref,
+            target: "_blank",
+            rel: "noopener noreferrer",
+            class: "badge icon-badge spotify",
+            title: "Відкрити у Spotify",
+            "aria-label": "Відкрити у Spotify",
+            onclick: (e) => e.stopPropagation(),
+          },
+          icon("spotify", "sm"),
+        )
+      : null,
+  );
+}
+
+export function availabilityReason(status) {
+  switch (status) {
+    case "playing":
+      return t.availability.errPlaying;
+    case "queued":
+      return t.availability.errQueued;
+    case "cooldown":
+      return t.availability.errCooldown;
+    case "animeCooldown":
+      return t.availability.errAnimeCooldown;
+    case "busy":
+      return t.availability.errBusy;
+    case "unavailable":
+      return t.availability.errUnavailable;
+    default:
+      return "Натисніть, щоб замовити трек";
+  }
+}
+
+/**
+ * Render clickable artist link(s) for a track, navigating to /artist/:id.
+ */
+export function renderArtistLinks(track, { onNavigate = null, excludeArtistId = null } = {}) {
+  const ids = Array.isArray(track?.artistIds) ? track.artistIds : [];
+  const names = Array.isArray(track?.artists) ? track.artists : [];
+  const pairs = [];
+
+  if (ids.length && ids.length === names.length) {
+    for (let i = 0; i < ids.length; i++) {
+      if (excludeArtistId && ids[i] === excludeArtistId) continue;
+      pairs.push({ id: ids[i], name: names[i] });
+    }
+  } else if (ids.length) {
+    const byId = new Map((store.catalog.artists || []).map((a) => [a.id, a]));
+    for (const id of ids) {
+      if (excludeArtistId && id === excludeArtistId) continue;
+      const found = byId.get(id);
+      if (found) pairs.push({ id: found.id, name: found.name });
+    }
+  } else if (track?.artistDisplay || track?.artist) {
+    const raw = String(track.artistDisplay || track.artist);
+    const byName = new Map(
+      (store.catalog.artists || []).map((a) => [normalizeQuery(a.name), a]),
+    );
+    for (const part of raw.split(",").map((s) => s.trim()).filter(Boolean)) {
+      const found = byName.get(normalizeQuery(part));
+      if (found) {
+        if (excludeArtistId && found.id === excludeArtistId) continue;
+        pairs.push({ id: found.id, name: part });
+      } else {
+        pairs.push({ id: null, name: part });
+      }
+    }
+  }
+
+  if (!pairs.length) {
+    if (excludeArtistId) return null;
+    return track?.artistDisplay || track?.artist || t.common.unknownArtist;
+  }
+
+  const out = [];
+  pairs.forEach((p, idx) => {
+    if (idx > 0) out.push(", ");
+    if (p.id) {
+      out.push(
+        h(
+          "a",
+          {
+            href: routeHref(artistRoute(p.id)),
+            class: "artist-link",
+            onclick: (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              if (typeof onNavigate === "function") onNavigate();
+              navigate(artistRoute(p.id));
+            },
+          },
+          p.name,
+        ),
+      );
+    } else {
+      out.push(p.name);
+    }
+  });
+  return out;
+}
+
+export function hasAnimeInCatalog(animeTitle) {
+  const norm = normalizeQuery(animeTitle);
+  if (!norm) return false;
+  return (store.catalog.animes || []).some(
+    (a) =>
+      normalizeQuery(a.titleUa) === norm ||
+      normalizeQuery(a.title) === norm ||
+      normalizeQuery(a.displayTitle) === norm,
+  );
+}
+
+/**
+ * Render a clickable anime title link that opens /catalog with the title prefilled in search.
+ */
+export function renderAnimeLink(
+  animeTitle,
+  { query = null, className = "anime-link", onNavigate = null, label = null, tabindex = null, ariaHidden = null } = {},
+) {
+  const cleanTitle = String(animeTitle || "").trim();
+  const searchVal = String(query || cleanTitle).trim();
+  if (!searchVal) return label ?? null;
+  const targetRoute = catalogRoute(searchVal);
+  return h(
+    "a",
+    {
+      href: routeHref(targetRoute),
+      class: className,
+      tabindex,
+      "aria-hidden": ariaHidden,
+      title: ariaHidden ? null : `Відкрити «${searchVal}» у каталозі`,
+      onclick: (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof onNavigate === "function") onNavigate();
+        navigate(targetRoute);
+      },
+    },
+    label ?? cleanTitle,
+  );
+}
+
+/**
+ * Render "Artist(s) · Anime Title" with clickable links to /artist/:id and /catalog?q=Title.
+ */
+export function renderMetaLinks(item, { onNavigate = null, excludeArtistId = null, fallbackText = "" } = {}) {
+  const hasArtist = Boolean(
+    item?.artistIds?.length || item?.artists?.length || item?.artistDisplay || item?.artist,
+  );
+  const artistNodes = hasArtist ? renderArtistLinks(item, { onNavigate, excludeArtistId }) : null;
+  const animeTitle = String(item?.animeTitle || "").trim();
+  const animeNode = animeTitle ? renderAnimeLink(animeTitle, { onNavigate }) : null;
+
+  const out = [];
+  if (artistNodes) {
+    if (Array.isArray(artistNodes)) out.push(...artistNodes);
+    else out.push(artistNodes);
+  }
+  if (animeNode) {
+    if (out.length) out.push(" · ");
+    out.push(animeNode);
+  }
+  return out.length ? out : fallbackText;
+}
+
+export function renderAnimeOrderBadge(animeId, animeState) {
+  if (!animeState?.ordered) return null;
+  if (animeState.reason === "playing") {
+    return h("span", { class: "badge accent" }, "Грає");
+  }
+  if (animeState.reason === "queued") {
+    return h("span", { class: "badge caution" }, "У черзі");
+  }
+  if (animeState.reason === "animeCooldown") {
+    return h(
+      "span",
+      {
+        class: "badge caution num",
+        dataset: { animeCd: animeId },
+        title: t.availability.errAnimeCooldown,
+      },
+      icon("history", "sm"),
+      h("span", { class: "cd-val" }, formatCooldownRemaining(animeState.cooldownRemainingSec)),
+    );
+  }
+  return null;
+}
+
+export function renderTrackStatusBadge(track, avail, { showAnimeCooldown = true } = {}) {
+  switch (avail.status) {
+    case "playing":
+      return h("span", { class: "badge accent" }, "грає");
+    case "queued":
+      return h("span", { class: "badge caution" }, "черга");
+    case "cooldown": {
+      const remText =
+        typeof avail.cooldownRemainingSec === "number"
+          ? formatCooldownRemaining(avail.cooldownRemainingSec)
+          : t.availability.cooldown;
+      return h(
+        "span",
+        {
+          class: "badge caution num",
+          dataset: { trackCd: track.id },
+          title: t.availability.errCooldown,
+        },
+        icon("history", "sm"),
+        h("span", { class: "cd-val" }, remText),
+      );
+    }
+    case "animeCooldown": {
+      if (!showAnimeCooldown) return null;
+      return h(
+        "span",
+        {
+          class: "badge caution num",
+          dataset: { animeCd: track.animeId || "" },
+          title: t.availability.errAnimeCooldown,
+        },
+        icon("history", "sm"),
+        h("span", { class: "cd-val" }, formatCooldownRemaining(avail.cooldownRemainingSec)),
+      );
+    }
+    case "unavailable":
+      return h("span", { class: "badge critical" }, "немає аудіо");
+    default:
+      return null;
+  }
+}
+
+/**
+ * Render a 2-column grid of anime-title cards, each listing its tracks with click-to-order.
+ * Cards whose anime was recently ordered/played are dimmed; individually played tracks are crossed out.
+ */
+export function renderAnimeTrackCards(
+  groups,
+  { nowMs = getServerNowMs(), showArtist = true, excludeArtistId = null } = {},
+) {
+  return h(
+    "div",
+    { class: "fav-anime-grid" },
+    ...groups.map((group) => {
+      const animeState = getAnimeOrderState(group.animeId, store.radio, nowMs);
+      const animeOrderBadge = renderAnimeOrderBadge(group.animeId, animeState);
+
+      return h(
+        "article",
+        { class: `fav-anime-card${animeState.ordered ? " is-anime-ordered" : ""}` },
+        h(
+          "div",
+          { class: "fav-anime-head" },
+          renderAnimeLink(group.animeTitle, {
+            className: "anime-poster-link",
+            tabindex: "-1",
+            ariaHidden: "true",
+            label: createPosterEl(group.animePoster, group.animeTitle, "thumb poster fav-anime-poster"),
+          }),
+          h(
+            "div",
+            { class: "fav-anime-info" },
+            h("h3", { title: group.animeTitle }, renderAnimeLink(group.animeTitle)),
+            group.animeOriginalTitle && group.animeOriginalTitle !== group.animeTitle
+              ? h("p", { title: group.animeOriginalTitle }, group.animeOriginalTitle)
+              : null,
+            h(
+              "div",
+              { class: "fav-anime-badges" },
+              h("span", { class: "badge num" }, `${group.tracks.length} трек.`),
+              animeOrderBadge,
+            ),
+          ),
+        ),
+        h(
+          "div",
+          { class: "fav-track-list" },
+          ...group.tracks.map((tr) => {
+            const avail = getTrackAvailability(tr, store.radio, nowMs);
+            const isPlaying = avail.status === "playing";
+            const isPlayed = avail.status === "cooldown";
+            const reason = availabilityReason(avail.status);
+            const artistLinks =
+              showArtist || excludeArtistId ? renderArtistLinks(tr, { excludeArtistId }) : null;
+
+            return h(
+              "div",
+              {
+                class: `fav-track-row${isPlaying ? " is-current" : ""}${isPlayed ? " is-played-cooldown" : ""}${
+                  !avail.canOrder && !isPlaying ? " is-dim" : ""
+                }`,
+                onclick: (e) => {
+                  if (!avail.canOrder) return;
+                  if (e.target instanceof Element && e.target.closest("a, button")) return;
+                  quickOrderTrack(tr);
+                },
+              },
+              tr.typeLabel ? h("span", { class: typeChipClass(tr.type) }, tr.typeLabel) : null,
+              h(
+                "div",
+                { class: "fav-track-main-wrap" },
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "fav-track-trigger",
+                    disabled: !avail.canOrder,
+                    title: reason,
+                    onclick: () => quickOrderTrack(tr),
+                  },
+                  h(
+                    "span",
+                    { class: "fav-track-meta" },
+                    h("strong", { title: tr.title }, tr.title),
+                  ),
+                ),
+                artistLinks
+                  ? h(
+                      "div",
+                      { class: "fav-track-sub truncate" },
+                      excludeArtistId ? ["feat. ", artistLinks] : artistLinks,
+                    )
+                  : null,
+              ),
+              h(
+                "div",
+                { class: "fav-track-right" },
+                renderTrackStatusBadge(tr, avail, { showAnimeCooldown: false }),
+                h("span", { class: "duration" }, fmtDuration(tr.duration)),
+                renderTrackExternalLinks(tr),
+                h(
+                  "div",
+                  { class: "fav-track-actions" },
+                  createPreviewButton(tr, { size: "sm" }),
+                  createTvVideoButton(tr, { size: "sm" }),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "btn subtle sm icon-only",
+                      disabled: !avail.canOrder,
+                      title: avail.canOrder ? "Замовити з повідомленням" : reason,
+                      "aria-label": "Замовити з повідомленням",
+                      onclick: () => openOrderDialog(tr),
+                    },
+                    icon("mail", "sm"),
+                  ),
+                  createFavoriteButton(tr, { size: "sm" }),
+                  createPlaylistAddButton(tr, { size: "sm" }),
+                ),
+              ),
+            );
+          }),
+        ),
+      );
+    }),
+  );
+}
+
+/**
+ * Tick all live track & anime cooldown countdown badges inside rootEl.
+ * Calls onAnyExpired() once any displayed countdown hits 0.
+ */
+export function tickCooldownBadges(rootEl, onAnyExpired) {
+  if (!rootEl) return;
+  const trackEls = rootEl.querySelectorAll("[data-track-cd]");
+  const animeEls = rootEl.querySelectorAll("[data-anime-cd]");
+  if (!trackEls.length && !animeEls.length) return;
+
+  const nowMs = getServerNowMs();
+  let expiredAny = false;
+
+  trackEls.forEach((el) => {
+    const tid = el.dataset.trackCd;
+    const rem = getTrackCooldownRemainingSec(tid, store.radio, nowMs);
+    if (rem === 0) {
+      expiredAny = true;
+    } else if (typeof rem === "number") {
+      const valEl = el.querySelector(".cd-val");
+      if (valEl) valEl.textContent = formatCooldownRemaining(rem);
+    }
+  });
+
+  animeEls.forEach((el) => {
+    const aid = el.dataset.animeCd;
+    if (!aid) return;
+    const rem = getAnimeCooldownRemainingSec(aid, store.radio, nowMs);
+    if (rem === 0) {
+      expiredAny = true;
+    } else {
+      const valEl = el.querySelector(".cd-val");
+      if (valEl) valEl.textContent = formatCooldownRemaining(rem);
+    }
+  });
+
+  if (expiredAny && typeof onAnyExpired === "function") {
+    onAnyExpired();
+  }
+}

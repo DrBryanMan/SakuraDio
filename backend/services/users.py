@@ -1,0 +1,890 @@
+"""Participant accounts, Hikka OAuth exchange, local credentials, Favorites, and Profile aggregation."""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Callable
+from datetime import datetime, timezone
+from typing import Any
+from urllib.parse import urlencode
+
+import httpx
+from fastapi import HTTPException, UploadFile
+from sqlalchemy import case, desc, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from backend.config import settings
+from backend.db.models import Anime, ListenLog, PlayLog, QueueItem, RequestLog, Track, TrackArtist, User, UserFavorite, utcnow
+from backend.services.catalog import load_track_with_relations, save_uploaded_image, serialize_track
+from backend.services.security import hash_password, validate_optional_url, verify_password
+from backend.services.stats import QUEUE_ACTION_EVENTS
+
+logger = logging.getLogger(__name__)
+
+HIKKA_API_BASE = "https://api.hikka.io"
+HIKKA_OAUTH_PAGE = "https://hikka.io/oauth"
+USERNAME_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f<>\"'\\/@]")
+LOGIN_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f\s<>\"'\\/]")
+RESERVED_USERNAMES = {"admin", "anonymous", "анонім", "system", "sakuradio", "me", "profile", "users"}
+MAX_PROFILE_RECENT_ITEMS = 10
+
+
+def _dt_to_ms(dt: datetime | None) -> int | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return int(dt.timestamp() * 1000)
+
+
+def normalize_username(raw: str) -> str:
+    return re.sub(r"\s+", " ", (raw or "").strip()).casefold()
+
+
+def normalize_login(raw: str) -> str:
+    return (raw or "").strip().casefold()
+
+
+def validate_username(raw: str) -> tuple[str, str]:
+    cleaned = re.sub(r"\s+", " ", (raw or "").strip())
+    if len(cleaned) < 2 or len(cleaned) > 30:
+        raise HTTPException(status_code=400, detail="Нікнейм має містити від 2 до 30 символів")
+    if USERNAME_CONTROL_RE.search(cleaned):
+        raise HTTPException(status_code=400, detail="Нікнейм містить недопустимі символи")
+    norm = cleaned.casefold()
+    if norm in RESERVED_USERNAMES:
+        raise HTTPException(status_code=400, detail="Цей нікнейм зарезервований системою")
+    return cleaned, norm
+
+
+def validate_login(raw: str) -> tuple[str, str]:
+    cleaned = (raw or "").strip()
+    if len(cleaned) < 3 or len(cleaned) > 40:
+        raise HTTPException(status_code=400, detail="Логін має містити від 3 до 40 символів")
+    if LOGIN_CONTROL_RE.search(cleaned):
+        raise HTTPException(status_code=400, detail="Логін не може містити пробілів або спецсимволів")
+    norm = cleaned.casefold()
+    if norm in RESERVED_USERNAMES:
+        raise HTTPException(status_code=400, detail="Цей логін зарезервований системою")
+    return cleaned, norm
+
+
+def _parse_env_name_list(raw: str) -> set[str]:
+    out: set[str] = set()
+    for part in (raw or "").split(","):
+        cleaned = part.strip().lstrip("@").strip().casefold()
+        if cleaned:
+            out.add(cleaned)
+    return out
+
+
+def should_grant_admin_role(*, username: str = "", login: str = "", hikka_username: str = "") -> bool:
+    admin_users = _parse_env_name_list(settings.admin_username)
+    if admin_users:
+        if username and username.strip().casefold() in admin_users:
+            return True
+        if login and login.strip().casefold() in admin_users:
+            return True
+    admin_hikkas = _parse_env_name_list(settings.admin_hikka_username)
+    if admin_hikkas and hikka_username and hikka_username.strip().lstrip("@").casefold() in admin_hikkas:
+        return True
+    return False
+
+
+def sync_admin_role_from_env(user: User) -> bool:
+    """Promote user to admin if their username/login/hikka_username matches .env config. Returns True if mutated."""
+    if user.role != "admin" and should_grant_admin_role(
+        username=user.username or "",
+        login=user.login or "",
+        hikka_username=user.hikka_username or "",
+    ):
+        user.role = "admin"
+        return True
+    return False
+
+
+def hikka_oauth_enabled() -> bool:
+    return bool(settings.hikka_client_reference and settings.hikka_client_secret)
+
+
+def build_hikka_authorize_url() -> str | None:
+    if not hikka_oauth_enabled():
+        return None
+    query = urlencode({"reference": settings.hikka_client_reference, "scope": "user-details"})
+    return f"{HIKKA_OAUTH_PAGE}?{query}"
+
+
+async def exchange_hikka_oauth_code(request_reference: str) -> dict[str, Any]:
+    """Exchange Hikka OAuth request_reference for access token and fetch /user/me."""
+    if not hikka_oauth_enabled():
+        raise HTTPException(
+            status_code=503,
+            detail="Вхід через Hikka не налаштований на сервері (вкажіть HIKKA_CLIENT_REFERENCE та HIKKA_CLIENT_SECRET у .env)",
+        )
+    ref = (request_reference or "").strip()
+    if not ref:
+        raise HTTPException(status_code=400, detail="Відсутній ідентифікатор запиту Hikka OAuth")
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            tok_resp = await client.post(
+                f"{HIKKA_API_BASE}/auth/token",
+                json={"request_reference": ref, "client_secret": settings.hikka_client_secret},
+                headers={"Accept": "application/json"},
+            )
+            if tok_resp.status_code != 200:
+                logger.warning("Hikka /auth/token failed (%s): %s", tok_resp.status_code, tok_resp.text[:250])
+                raise HTTPException(
+                    status_code=401,
+                    detail="Не вдалося підтвердити авторизацію Hikka (код застарів або недійсний)",
+                )
+            tok_data = tok_resp.json()
+            secret = str(tok_data.get("secret") or "").strip()
+            if not secret:
+                raise HTTPException(status_code=502, detail="Hikka не повернула токен доступу")
+
+            me_resp = await client.get(
+                f"{HIKKA_API_BASE}/user/me",
+                headers={"auth": secret, "Accept": "application/json"},
+            )
+            if me_resp.status_code != 200:
+                logger.warning("Hikka /user/me failed (%s): %s", me_resp.status_code, me_resp.text[:250])
+                raise HTTPException(status_code=502, detail="Не вдалося отримати профіль користувача з Hikka")
+            me = me_resp.json()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("Hikka OAuth network error: %s", exc)
+        raise HTTPException(status_code=502, detail="Помилка з'єднання з сервером Hikka") from exc
+
+    hikka_ref = str(me.get("reference") or "").strip()
+    if not hikka_ref:
+        raise HTTPException(status_code=502, detail="Некоректна відповідь профілю Hikka")
+
+    return {
+        "reference": hikka_ref,
+        "username": str(me.get("username") or "").strip() or f"hikka_{hikka_ref[:8]}",
+        "avatar": validate_optional_url(me.get("avatar"), 1000),
+        "cover": validate_optional_url(me.get("cover"), 1000),
+    }
+
+
+def serialize_user_brief(user: User, presence: str = "offline", *, include_private: bool = False) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "id": user.id,
+        "username": user.username,
+        "role": user.role,
+        "isAdmin": user.role == "admin",
+        "isPremium": user.role in {"premium", "admin"},
+        "avatar": user.avatar,
+        "cover": user.cover,
+        "hikkaUsername": user.hikka_username,
+        "hasHikka": bool(user.hikka_reference),
+        "hasPassword": bool(user.password_hash),
+        "nickSource": user.nick_source or "custom",
+        "customUsername": user.custom_username,
+        "presence": presence,
+        "lastSeenAt": _dt_to_ms(user.last_seen_at),
+        "createdAt": _dt_to_ms(user.created_at),
+    }
+    if include_private:
+        data["login"] = user.login
+    return data
+
+
+async def get_user_by_username(session: AsyncSession, username: str) -> User | None:
+    norm = normalize_username(username)
+    if not norm:
+        return None
+    return (await session.execute(select(User).where(User.username_normalized == norm))).scalar_one_or_none()
+
+
+async def is_username_taken(session: AsyncSession, nick: str, *, exclude_user_id: str | None = None) -> bool:
+    norm = normalize_username(nick)
+    if not norm:
+        return False
+    stmt = select(User.id).where(User.username_normalized == norm)
+    if exclude_user_id:
+        stmt = stmt.where(User.id != exclude_user_id)
+    return (await session.execute(stmt)).scalar_one_or_none() is not None
+
+
+async def is_login_taken(session: AsyncSession, login_raw: str, *, exclude_user_id: str | None = None) -> bool:
+    norm = normalize_login(login_raw)
+    if not norm:
+        return False
+    stmt = select(User.id).where(or_(User.login_normalized == norm, User.username_normalized == norm))
+    if exclude_user_id:
+        stmt = stmt.where(User.id != exclude_user_id)
+    return (await session.execute(stmt)).scalar_one_or_none() is not None
+
+
+async def _pick_unique_username(
+    session: AsyncSession, base_raw: str, *, exclude_user_id: str | None = None
+) -> tuple[str, str]:
+    cleaned = re.sub(r"[\x00-\x1f\x7f<>\"'\\/@]+", "", re.sub(r"\s+", " ", (base_raw or "").strip()))
+    if len(cleaned) < 2:
+        cleaned = "Listener"
+    cleaned = cleaned[:26]
+    if cleaned.casefold() in RESERVED_USERNAMES:
+        cleaned = f"{cleaned}_user"[:26]
+    candidate = cleaned
+    suffix = 2
+    while await is_username_taken(session, candidate, exclude_user_id=exclude_user_id):
+        candidate = f"{cleaned[:24]}_{suffix}"
+        suffix += 1
+    return candidate, candidate.casefold()
+
+
+async def register_local_user(session: AsyncSession, *, username: str, password: str) -> User:
+    clean_name, norm = validate_username(username)
+    if len(password or "") < 6:
+        raise HTTPException(status_code=400, detail="Пароль має містити щонайменше 6 символів")
+    if await is_username_taken(session, clean_name) or await is_login_taken(session, clean_name):
+        raise HTTPException(status_code=409, detail="Цей нікнейм або логін уже зайнятий")
+
+    role = "admin" if should_grant_admin_role(username=clean_name, login=clean_name) else "user"
+    user = User(
+        username=clean_name,
+        username_normalized=norm,
+        login=clean_name,
+        login_normalized=normalize_login(clean_name),
+        custom_username=clean_name,
+        nick_source="custom",
+        password_hash=hash_password(password),
+        role=role,
+        last_seen_at=utcnow(),
+    )
+    session.add(user)
+    await session.flush()
+    return user
+
+
+async def authenticate_local_user(session: AsyncSession, *, username: str, password: str) -> User | None:
+    norm_login = normalize_login(username)
+    norm_user = normalize_username(username)
+    if not norm_login:
+        return None
+    user = (
+        await session.execute(
+            select(User).where(
+                or_(User.login_normalized == norm_login, User.username_normalized == norm_user)
+            )
+        )
+    ).scalar_one_or_none()
+    if not user or not user.password_hash:
+        return None
+    if not verify_password(password, user.password_hash):
+        return None
+    sync_admin_role_from_env(user)
+    user.last_seen_at = utcnow()
+    await session.flush()
+    return user
+
+
+async def upsert_hikka_user(session: AsyncSession, hikka_profile: dict[str, Any]) -> User:
+    h_ref = hikka_profile["reference"]
+    h_name = hikka_profile["username"]
+    h_avatar = hikka_profile.get("avatar")
+    h_cover = hikka_profile.get("cover")
+
+    user = (await session.execute(select(User).where(User.hikka_reference == h_ref))).scalar_one_or_none()
+    if user:
+        user.hikka_username = h_name
+        if not user.avatar and h_avatar:
+            user.avatar = h_avatar
+        if not user.cover and h_cover:
+            user.cover = h_cover
+        if user.nick_source == "hikka":
+            clean_h, norm_h = await _pick_unique_username(session, h_name, exclude_user_id=user.id)
+            user.username = clean_h
+            user.username_normalized = norm_h
+        sync_admin_role_from_env(user)
+        user.last_seen_at = utcnow()
+        await session.flush()
+        return user
+
+    clean_name, norm = await _pick_unique_username(session, h_name)
+    role = "admin" if should_grant_admin_role(username=clean_name, hikka_username=h_name) else "user"
+    user = User(
+        username=clean_name,
+        username_normalized=norm,
+        login=None,
+        login_normalized=None,
+        custom_username=None,
+        nick_source="hikka",
+        password_hash=None,
+        role=role,
+        avatar=h_avatar,
+        cover=h_cover,
+        hikka_reference=h_ref,
+        hikka_username=h_name,
+        last_seen_at=utcnow(),
+    )
+    session.add(user)
+    await session.flush()
+    return user
+
+
+async def link_hikka_to_user(session: AsyncSession, user: User, hikka_profile: dict[str, Any]) -> User:
+    h_ref = hikka_profile["reference"]
+    h_name = hikka_profile["username"]
+    other = (
+        await session.execute(select(User).where(User.hikka_reference == h_ref, User.id != user.id))
+    ).scalar_one_or_none()
+    if other is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Цей акаунт Hikka вже прив'язаний до іншого профілю SakuraDio",
+        )
+    # Preserve existing local nick as custom_username so user can freely switch between Hikka & Custom
+    if not user.custom_username:
+        user.custom_username = user.username
+    user.hikka_reference = h_ref
+    user.hikka_username = h_name
+    if not user.avatar and hikka_profile.get("avatar"):
+        user.avatar = hikka_profile["avatar"]
+    if not user.cover and hikka_profile.get("cover"):
+        user.cover = hikka_profile["cover"]
+    sync_admin_role_from_env(user)
+    await session.flush()
+    return user
+
+
+async def unlink_hikka_from_user(session: AsyncSession, user: User) -> User:
+    if not user.hikka_reference:
+        raise HTTPException(status_code=400, detail="Акаунт Hikka не прив'язаний")
+    if not user.password_hash or not user.login:
+        raise HTTPException(
+            status_code=400,
+            detail="Спочатку створіть локальний логін і пароль, щоб не втратити доступ до профілю",
+        )
+    if not user.custom_username:
+        user.custom_username = user.username
+    user.hikka_reference = None
+    user.hikka_username = None
+    user.nick_source = "custom"
+    await session.flush()
+    return user
+
+
+async def update_user_profile(
+    session: AsyncSession,
+    user: User,
+    *,
+    username: str | None = None,
+    nick_source: str | None = None,
+    login: str | None = None,
+    avatar_url: str | None = None,
+    avatar_file: UploadFile | None = None,
+    clear_avatar: bool = False,
+    cover_url: str | None = None,
+    current_password: str | None = None,
+    new_password: str | None = None,
+) -> User:
+    # 1. Nickname source & display username update
+    if nick_source is not None:
+        src = nick_source.strip().lower()
+        if src not in {"hikka", "custom"}:
+            raise HTTPException(status_code=400, detail="Некоректне джерело нікнейму")
+        if src == "hikka":
+            if not user.hikka_reference or not user.hikka_username:
+                raise HTTPException(status_code=400, detail="Спочатку прив'яжіть акаунт Hikka")
+            # Preserve custom username if user had one before switching
+            if user.nick_source == "custom" and user.username:
+                user.custom_username = user.username
+            clean_h, norm_h = await _pick_unique_username(
+                session, user.hikka_username, exclude_user_id=user.id
+            )
+            user.username = clean_h
+            user.username_normalized = norm_h
+            user.nick_source = "hikka"
+        else:
+            desired_custom = (username or "").strip() or (user.custom_username or "").strip() or user.username
+            clean_name, norm = validate_username(desired_custom)
+            if await is_username_taken(session, clean_name, exclude_user_id=user.id):
+                raise HTTPException(status_code=409, detail="Цей нікнейм уже зайнятий")
+            user.custom_username = clean_name
+            user.username = clean_name
+            user.username_normalized = norm
+            user.nick_source = "custom"
+    elif username is not None and username.strip():
+        clean_name, norm = validate_username(username)
+        if await is_username_taken(session, clean_name, exclude_user_id=user.id):
+            raise HTTPException(status_code=409, detail="Цей нікнейм уже зайнятий")
+        user.custom_username = clean_name
+        user.username = clean_name
+        user.username_normalized = norm
+        user.nick_source = "custom"
+
+    # 2. Local login / password setup or update
+    if login is not None and login.strip():
+        clean_login, norm_login = validate_login(login)
+        if await is_login_taken(session, clean_login, exclude_user_id=user.id):
+            raise HTTPException(status_code=409, detail="Цей логін уже використовується іншим учасником")
+        user.login = clean_login
+        user.login_normalized = norm_login
+
+    if new_password is not None and new_password != "":
+        if len(new_password) < 6:
+            raise HTTPException(status_code=400, detail="Пароль має містити щонайменше 6 символів")
+        if user.password_hash:
+            if not current_password or not verify_password(current_password, user.password_hash):
+                raise HTTPException(status_code=400, detail="Невірний поточний пароль")
+        else:
+            # Creating local credentials for a Hikka-only user: ensure login is set!
+            if not user.login:
+                fallback_login = re.sub(r"\s+", "_", user.username.strip())[:40]
+                if len(fallback_login) < 3:
+                    fallback_login = f"user_{user.id[:8]}"
+                clean_login, norm_login = validate_login(fallback_login)
+                if await is_login_taken(session, clean_login, exclude_user_id=user.id):
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Вкажіть унікальний логін для локального входу",
+                    )
+                user.login = clean_login
+                user.login_normalized = norm_login
+        user.password_hash = hash_password(new_password)
+
+    # 3. Avatar & cover
+    if avatar_file is not None and avatar_file.filename:
+        user.avatar = await save_uploaded_image(session, avatar_file)
+    elif clear_avatar:
+        user.avatar = None
+    elif avatar_url is not None:
+        cleaned_av = avatar_url.strip()
+        if not cleaned_av:
+            user.avatar = None
+        elif cleaned_av.startswith("/media/"):
+            user.avatar = cleaned_av
+        else:
+            user.avatar = validate_optional_url(cleaned_av, 1000)
+
+    if cover_url is not None:
+        cleaned_cov = cover_url.strip()
+        if not cleaned_cov:
+            user.cover = None
+        elif cleaned_cov.startswith("/media/"):
+            user.cover = cleaned_cov
+        else:
+            user.cover = validate_optional_url(cleaned_cov, 1000)
+
+    sync_admin_role_from_env(user)
+    await session.flush()
+    return user
+
+
+async def get_favorite_track_ids(session: AsyncSession, user_id: str) -> list[str]:
+    rows = (
+        await session.execute(
+            select(UserFavorite.track_id)
+            .join(Track, Track.id == UserFavorite.track_id)
+            .where(UserFavorite.user_id == user_id, Track.is_banned.is_(False))
+            .order_by(desc(UserFavorite.created_at))
+        )
+    ).scalars().all()
+    return [str(tid) for tid in rows]
+
+
+async def get_favorite_tracks(session: AsyncSession, user_id: str) -> list[dict[str, Any]]:
+    stmt = (
+        select(UserFavorite)
+        .where(UserFavorite.user_id == user_id)
+        .options(
+            selectinload(UserFavorite.track).selectinload(Track.anime),
+            selectinload(UserFavorite.track).selectinload(Track.audio_file),
+            selectinload(UserFavorite.track).selectinload(Track.artist_links).selectinload(TrackArtist.artist),
+        )
+        .order_by(desc(UserFavorite.created_at))
+    )
+    favs = (await session.execute(stmt)).scalars().all()
+    out: list[dict[str, Any]] = []
+    for fav in favs:
+        if fav.track is None or fav.track.is_banned:
+            continue
+        ser = serialize_track(fav.track)
+        out.append({**ser, "favoritedAt": _dt_to_ms(fav.created_at)})
+    return out
+
+
+async def add_favorite_track(session: AsyncSession, user_id: str, track_id: str) -> dict[str, Any]:
+    track = await load_track_with_relations(session, track_id)
+    if not track or track.is_banned:
+        raise HTTPException(status_code=404, detail="Трек не знайдено")
+    existing = await session.get(UserFavorite, {"user_id": user_id, "track_id": track_id})
+    if existing is None:
+        session.add(UserFavorite(user_id=user_id, track_id=track_id))
+        await session.flush()
+    return serialize_track(track)
+
+
+async def remove_favorite_track(session: AsyncSession, user_id: str, track_id: str) -> bool:
+    existing = await session.get(UserFavorite, {"user_id": user_id, "track_id": track_id})
+    if existing is not None:
+        await session.delete(existing)
+        await session.flush()
+        return True
+    return False
+
+
+async def build_user_profile_payload(
+    session: AsyncSession,
+    user: User,
+    *,
+    presence: str,
+    current_track: dict[str, Any] | None,
+    sorted_queue: list[QueueItem],
+    viewer_user_id: str | None = None,
+    viewer_is_admin: bool = False,
+    active_playlist_id: str | None = None,
+) -> dict[str, Any]:
+    """Assemble full public/own profile payload: Overview (Active Order + Recent Orders), Favorites, Achievements."""
+    active_order: dict[str, Any] | None = None
+    if current_track and current_track.get("requestedByUserId") == user.id:
+        active_order = {
+            "status": "playing",
+            "trackId": current_track.get("id"),
+            "title": current_track.get("title"),
+            "artistDisplay": current_track.get("artistDisplay"),
+            "animeTitle": current_track.get("animeTitle"),
+            "animePoster": current_track.get("animePoster"),
+            "typeLabel": current_track.get("typeLabel"),
+            "target": current_track.get("target"),
+            "message": current_track.get("message"),
+            "startedAt": current_track.get("startedAt"),
+            "duration": current_track.get("duration"),
+        }
+    else:
+        for idx, q_item in enumerate(sorted_queue, start=1):
+            if any(v.user_id == user.id for v in q_item.votes):
+                ser = serialize_track(q_item.track)
+                first_vote = min(q_item.votes, key=lambda v: v.voted_at)
+                active_order = {
+                    "status": "queued",
+                    "position": idx,
+                    "votesCount": len(q_item.votes),
+                    "isRequester": first_vote.user_id == user.id,
+                    "trackId": ser["id"],
+                    "title": ser["title"],
+                    "artistDisplay": ser["artistDisplay"],
+                    "animeTitle": ser["animeTitle"],
+                    "animePoster": ser["animePoster"],
+                    "typeLabel": ser["typeLabel"],
+                    "target": q_item.target,
+                    "message": q_item.message,
+                }
+                break
+
+    async def _load_recent_requests(event_type: str) -> list[RequestLog]:
+        return list(
+            (
+                await session.execute(
+                    select(RequestLog)
+                    .where(RequestLog.user_id == user.id, RequestLog.event_type == event_type)
+                    .order_by(desc(RequestLog.requested_at), desc(RequestLog.id))
+                    .limit(MAX_PROFILE_RECENT_ITEMS)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    order_rows = await _load_recent_requests("order")
+    vote_rows = await _load_recent_requests("vote")
+
+    req_counts_row = (
+        await session.execute(
+            select(
+                func.sum(case((RequestLog.event_type == "order", 1), else_=0)),
+                func.sum(case((RequestLog.event_type == "vote", 1), else_=0)),
+                func.sum(case((RequestLog.event_type == "played", 1), else_=0)),
+                func.count(
+                    func.distinct(
+                        case((RequestLog.event_type.in_(QUEUE_ACTION_EVENTS), RequestLog.track_id), else_=None)
+                    )
+                ),
+                func.count(
+                    func.distinct(
+                        case((RequestLog.event_type.in_(QUEUE_ACTION_EVENTS), RequestLog.anime_id), else_=None)
+                    )
+                ),
+            ).where(RequestLog.user_id == user.id)
+        )
+    ).one()
+    direct_orders = int(req_counts_row[0] or 0)
+    direct_votes = int(req_counts_row[1] or 0)
+    total_orders = direct_orders + direct_votes
+    played_orders = int(req_counts_row[2] or 0)
+    unique_tracks = int(req_counts_row[3] or 0)
+    unique_animes = int(req_counts_row[4] or 0)
+
+    total_listens = (
+        await session.execute(
+            select(func.count(ListenLog.id)).where(ListenLog.user_id == user.id)
+        )
+    ).scalar_one()
+
+    cnt_expr = func.count(RequestLog.id).label("cnt")
+    last_expr = func.max(RequestLog.requested_at).label("last_at")
+    top_ordered_rows = (
+        await session.execute(
+            select(
+                RequestLog.track_id,
+                func.max(RequestLog.track_title).label("title"),
+                func.max(RequestLog.artist_display).label("artist"),
+                func.max(RequestLog.anime_id).label("anime_id"),
+                func.max(RequestLog.anime_title).label("anime_title"),
+                cnt_expr,
+                last_expr,
+            )
+            .where(
+                RequestLog.user_id == user.id,
+                RequestLog.event_type.in_(QUEUE_ACTION_EVENTS),
+                RequestLog.track_id.is_not(None),
+            )
+            .group_by(RequestLog.track_id)
+            .order_by(desc(cnt_expr), desc(last_expr))
+            .limit(10)
+        )
+    ).all()
+
+    anime_cnt_expr = func.count(RequestLog.id).label("cnt")
+    anime_last_expr = func.max(RequestLog.requested_at).label("last_at")
+    anime_tracks_expr = func.count(func.distinct(RequestLog.track_id)).label("tracks_cnt")
+    top_ordered_anime_rows = (
+        await session.execute(
+            select(
+                RequestLog.anime_id,
+                func.max(RequestLog.anime_title).label("anime_title"),
+                anime_cnt_expr,
+                anime_tracks_expr,
+                anime_last_expr,
+            )
+            .where(
+                RequestLog.user_id == user.id,
+                RequestLog.event_type.in_(QUEUE_ACTION_EVENTS),
+                RequestLog.anime_id.is_not(None),
+            )
+            .group_by(RequestLog.anime_id)
+            .order_by(desc(anime_cnt_expr), desc(anime_last_expr))
+            .limit(10)
+        )
+    ).all()
+
+    all_track_ids = list(
+        {str(r.track_id) for r in order_rows if r.track_id}
+        | {str(r.track_id) for r in vote_rows if r.track_id}
+        | {str(r.track_id) for r in top_ordered_rows if r.track_id}
+    )
+    posters_by_track: dict[str, str | None] = {}
+    animes_by_id: dict[str, Anime] = {}
+    if all_track_ids:
+        t_rows = (
+            await session.execute(
+                select(Track).where(Track.id.in_(all_track_ids)).options(selectinload(Track.anime))
+            )
+        ).scalars().all()
+        for tr in t_rows:
+            posters_by_track[tr.id] = tr.anime.poster if tr.anime else None
+            if tr.anime:
+                animes_by_id[tr.anime.id] = tr.anime
+
+    missing_anime_ids = [
+        str(r.anime_id)
+        for r in top_ordered_anime_rows
+        if r.anime_id and str(r.anime_id) not in animes_by_id
+    ]
+    if missing_anime_ids:
+        a_rows = (await session.execute(select(Anime).where(Anime.id.in_(missing_anime_ids)))).scalars().all()
+        for an in a_rows:
+            animes_by_id[an.id] = an
+
+    def _serialize_recent_req(r: RequestLog) -> dict[str, Any]:
+        return {
+            "id": r.id,
+            "trackId": r.track_id,
+            "title": r.track_title,
+            "artist": r.artist_display,
+            "animeTitle": r.anime_title,
+            "animePoster": posters_by_track.get(r.track_id) if r.track_id else None,
+            "target": r.target,
+            "message": r.message,
+            "eventType": r.event_type,
+            "requestedAt": _dt_to_ms(r.requested_at),
+        }
+
+    recent_orders = [_serialize_recent_req(r) for r in order_rows]
+    recent_votes = [_serialize_recent_req(r) for r in vote_rows]
+
+    top_ordered_tracks = [
+        {
+            "trackId": str(r.track_id),
+            "title": r.title or "",
+            "artist": r.artist or "",
+            "animeId": r.anime_id,
+            "animeTitle": r.anime_title or "",
+            "animePoster": posters_by_track.get(str(r.track_id)),
+            "ordersCount": int(r.cnt or 0),
+            "lastRequestedAt": _dt_to_ms(r.last_at),
+        }
+        for r in top_ordered_rows
+    ]
+
+    top_ordered_animes = []
+    for r in top_ordered_anime_rows:
+        aid = str(r.anime_id)
+        an = animes_by_id.get(aid)
+        top_ordered_animes.append(
+            {
+                "animeId": aid,
+                "animeTitle": (an.title_ua or an.title) if an else (r.anime_title or ""),
+                "animeOriginalTitle": an.title if an else "",
+                "animePoster": an.poster if an else None,
+                "ordersCount": int(r.cnt or 0),
+                "uniqueTracksCount": int(r.tracks_cnt or 0),
+                "lastRequestedAt": _dt_to_ms(r.last_at),
+            }
+        )
+
+    from backend.services.playlists import get_user_playlists_for_profile
+
+    favorites = await get_favorite_tracks(session, user.id)
+    user_playlists = await get_user_playlists_for_profile(
+        session,
+        user.id,
+        current_user_id=viewer_user_id,
+        is_admin=viewer_is_admin,
+        active_playlist_id=active_playlist_id,
+    )
+
+    return {
+        "user": serialize_user_brief(user, presence=presence),
+        "stats": {
+            "ordersCount": int(total_orders or 0),
+            "directOrdersCount": int(direct_orders or 0),
+            "votesCount": int(direct_votes or 0),
+            "playedOrdersCount": int(played_orders or 0),
+            "listensCount": int(total_listens or 0),
+            "uniqueTracksCount": int(unique_tracks or 0),
+            "uniqueAnimesCount": int(unique_animes or 0),
+            "favoritesCount": len(favorites),
+            "playlistsCount": len(user_playlists),
+            "achievementsCount": 0,
+        },
+        "activeOrder": active_order,
+        "recentOrders": recent_orders,
+        "recentVotes": recent_votes,
+        "topOrderedTracks": top_ordered_tracks,
+        "topOrderedAnimes": top_ordered_animes,
+        "favorites": favorites,
+        "playlists": user_playlists,
+        "achievements": [],
+    }
+
+
+async def list_users_with_stats(
+    session: AsyncSession,
+    *,
+    presence_lookup: Callable[[str], str],
+) -> dict[str, Any]:
+    """Return all registered users with non-random order/listen counts and global summary."""
+    users = (await session.execute(select(User))).scalars().all()
+
+    req_agg_rows = (
+        await session.execute(
+            select(
+                RequestLog.user_id,
+                func.sum(case((RequestLog.event_type.in_(QUEUE_ACTION_EVENTS), 1), else_=0)),
+                func.sum(case((RequestLog.event_type == "played", 1), else_=0)),
+                func.max(case((RequestLog.event_type.in_(QUEUE_ACTION_EVENTS), RequestLog.requested_at), else_=None)),
+            )
+            .where(RequestLog.user_id.is_not(None))
+            .group_by(RequestLog.user_id)
+        )
+    ).all()
+    orders_by_user: dict[str, tuple[int, int | None]] = {}
+    played_by_user: dict[str, int] = {}
+    for uid, vote_cnt, played_cnt, last_dt in req_agg_rows:
+        if not uid:
+            continue
+        uid_str = str(uid)
+        orders_by_user[uid_str] = (int(vote_cnt or 0), _dt_to_ms(last_dt))
+        played_by_user[uid_str] = int(played_cnt or 0)
+
+    listen_rows = (
+        await session.execute(
+            select(ListenLog.user_id, func.count(ListenLog.id)).group_by(ListenLog.user_id)
+        )
+    ).all()
+    listens_by_user = {str(uid): int(cnt or 0) for uid, cnt in listen_rows if uid}
+
+    fav_rows = (
+        await session.execute(
+            select(UserFavorite.user_id, func.count(UserFavorite.track_id))
+            .join(Track, Track.id == UserFavorite.track_id)
+            .where(Track.is_banned.is_(False))
+            .group_by(UserFavorite.user_id)
+        )
+    ).all()
+    favs_by_user = {str(uid): int(cnt or 0) for uid, cnt in fav_rows if uid}
+
+    total_orders = int(
+        (
+            await session.execute(
+                select(func.count(RequestLog.id)).where(RequestLog.event_type.in_(QUEUE_ACTION_EVENTS))
+            )
+        ).scalar_one()
+        or 0
+    )
+    total_played_orders = int(
+        (
+            await session.execute(
+                select(func.count(PlayLog.id)).where(PlayLog.requested_by.is_not(None))
+            )
+        ).scalar_one()
+        or 0
+    )
+    total_listens = int(
+        (await session.execute(select(func.count(ListenLog.id)))).scalar_one() or 0
+    )
+
+    items: list[dict[str, Any]] = []
+    online_count = 0
+    for u in users:
+        presence = presence_lookup(u.id)
+        if presence in {"listening", "online"}:
+            online_count += 1
+        orders_cnt, last_order_ms = orders_by_user.get(u.id, (0, None))
+        items.append(
+            {
+                **serialize_user_brief(u, presence=presence),
+                "ordersCount": orders_cnt,
+                "playedOrdersCount": played_by_user.get(u.id, 0),
+                "listensCount": listens_by_user.get(u.id, 0),
+                "favoritesCount": favs_by_user.get(u.id, 0),
+                "lastOrderAt": last_order_ms,
+            }
+        )
+
+    items.sort(
+        key=lambda x: (
+            -x["ordersCount"],
+            -x["listensCount"],
+            -x["playedOrdersCount"],
+            str(x["username"]).casefold(),
+        )
+    )
+
+    return {
+        "items": items,
+        "summary": {
+            "usersCount": len(items),
+            "onlineCount": online_count,
+            "totalOrders": total_orders,
+            "totalPlayedOrders": total_played_orders,
+            "totalListens": total_listens,
+        },
+    }

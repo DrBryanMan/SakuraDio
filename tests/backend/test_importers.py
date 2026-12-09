@@ -1,0 +1,1139 @@
+"""Unit tests for AnimeThemes.moe parsing and Hikka enrichment deduplication."""
+
+from __future__ import annotations
+
+import pytest
+from sqlalchemy import select
+
+from backend.db.models import Anime, Artist, Track
+from backend.services.animethemes import parse_animethemes_anime
+from backend.services.catalog import import_anime_from_animethemes_entry
+from backend.services.hikka import parse_hikka_ost
+
+
+def test_parse_hikka_ost_payload():
+    ost = [
+        {"index": 1, "title": "again", "author": "YUI", "spotify": "https://open.spotify.com/track/abc", "ost_type": "opening"},
+        {"index": 1, "title": "Uso", "author": "SID", "spotify": None, "ost_type": "ending"},
+    ]
+    parsed = parse_hikka_ost(ost)
+    assert len(parsed) == 2
+    assert parsed[0]["type"] == "OP" and parsed[0]["typeNumber"] == 1
+    assert parsed[0]["artists"] == ["YUI"]
+    assert parsed[0]["spotify"] == "https://open.spotify.com/track/abc"
+    assert parsed[1]["type"] == "ED" and parsed[1]["typeNumber"] == 1
+
+
+def test_parse_animethemes_payload():
+    raw = {
+        "id": 42,
+        "slug": "fullmetal_alchemist_brotherhood",
+        "name": "Fullmetal Alchemist: Brotherhood",
+        "year": 2009,
+        "season": "Spring",
+        "resources": [
+            {"site": "AniList", "external_id": 5114},
+            {"site": "MyAnimeList", "external_id": 5114},
+        ],
+        "images": [
+            {"facet": "Small Cover", "link": "https://img.example/small.jpg"},
+            {"facet": "Large Cover", "link": "https://img.example/large.jpg"},
+        ],
+        "animethemes": [
+            {
+                "slug": "OP1",
+                "type": "OP",
+                "sequence": 1,
+                "song": {
+                    "title": "again",
+                    "artists": [{"name": "YUI"}],
+                },
+            },
+            {
+                "slug": "ED1",
+                "type": "ED",
+                "sequence": 1,
+                "song": {
+                    "title": "Uso",
+                    "artists": [{"name": "SID"}],
+                },
+            },
+        ],
+    }
+
+    parsed = parse_animethemes_anime(raw)
+    assert parsed["malId"] == 5114
+    assert parsed["poster"] == "https://img.example/large.jpg"
+    assert len(parsed["themes"]) == 2
+    assert parsed["themes"][0]["type"] == "OP"
+    assert parsed["themes"][0]["typeNumber"] == 1
+    assert parsed["themes"][0]["artists"] == ["YUI"]
+
+
+@pytest.mark.asyncio
+async def test_import_animethemes_with_hikka_and_resync_deduplicates(test_env, monkeypatch):
+    import backend.services.catalog as catalog_mod
+
+    async def fake_hikka(mal_id: int):
+        return {
+            "malId": mal_id,
+            "hikkaSlug": "fullmetal-alchemist-brotherhood-fc524a",
+            "title": "Fullmetal Alchemist: Brotherhood",
+            "titleUa": "Сталевий алхімік: Братерство",
+            "poster": "https://cdn.hikka.io/fmab.jpg",
+        }
+
+    monkeypatch.setattr(catalog_mod, "fetch_hikka_anime", fake_hikka)
+
+    entry = {
+        "animethemesId": 42,
+        "malId": 5114,
+        "title": "Fullmetal Alchemist: Brotherhood",
+        "poster": "https://img.example/large.jpg",
+        "themes": [
+            {"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "again", "artists": ["YUI"], "partLabel": None},
+            {"slug": "ED1", "type": "ED", "typeNumber": 1, "title": "Uso", "artists": ["SID"], "partLabel": None},
+        ],
+    }
+
+    sf = test_env["session_factory"]
+    async with sf() as s:
+        res1 = await import_anime_from_animethemes_entry(s, entry, enrich_hikka=True)
+        await s.commit()
+        assert res1["animeCreated"] is True
+        assert res1["tracksAdded"] == 2
+
+        # Re-importing the exact same entry must not create duplicate anime, tracks, or artists!
+        res2 = await import_anime_from_animethemes_entry(s, entry, enrich_hikka=True)
+        await s.commit()
+        assert res2["animeCreated"] is False
+        assert res2["tracksAdded"] == 0
+        assert res2["tracksUpdated"] == 2
+
+        animes = (await s.execute(select(Anime))).scalars().all()
+        tracks = (await s.execute(select(Track))).scalars().all()
+        artists = (await s.execute(select(Artist))).scalars().all()
+        assert len(animes) == 1
+        assert animes[0].title_ua == "Сталевий алхімік: Братерство"
+        assert len(tracks) == 2
+        assert len(artists) == 2
+
+
+@pytest.mark.asyncio
+async def test_ost_overview_filters_and_ignore_lifecycle(test_env, monkeypatch):
+    import backend.routers.importers as importers_mod
+    from backend.db.models import IgnoredAnime
+
+    client = test_env["client"]
+    sf = test_env["session_factory"]
+
+    # 1. Requires admin auth
+    unauth = await client.get("/api/admin/ost-overview")
+    assert unauth.status_code in (401, 403)
+
+    login = await client.post("/api/auth/login", json={"password": "secret123"})
+    assert login.status_code == 200
+    csrf = login.json()["csrfToken"]
+    headers = {"X-CSRF-Token": csrf}
+
+    # Seed 1 anime with 2 tracks already in DB
+    async with sf() as s:
+        await import_anime_from_animethemes_entry(
+            s,
+            {
+                "malId": 52991,
+                "hikkaSlug": "sousou-no-frieren-ad4e3e",
+                "title": "Frieren: Beyond Journey's End",
+                "titleUa": "Проводжальниця Фрірен",
+                "poster": "https://cdn.hikka.io/frieren.jpg",
+                "themes": [
+                    {"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Yuusha", "artists": ["YOASOBI"]},
+                    {"slug": "ED1", "type": "ED", "typeNumber": 1, "title": "Anytime Anywhere", "artists": ["milet"]},
+                ],
+            },
+            enrich_hikka=False,
+        )
+        await s.commit()
+
+    # Ignore 1 anime via API (and verify idempotency)
+    ign_payload = {
+        "malId": 99999,
+        "hikkaSlug": "skip-me-slug",
+        "title": "Skip Me Anime",
+        "titleUa": "Пропустити тайтл",
+        "year": 2024,
+        "season": "Spring",
+        "themesCount": 2,
+        "reason": "Не підходить формат",
+    }
+    r_ign1 = await client.post("/api/admin/ignored-animes", json=ign_payload, headers=headers)
+    assert r_ign1.status_code == 201
+    assert r_ign1.json()["created"] is True
+    ignored_id = r_ign1.json()["item"]["ignoredId"]
+
+    r_ign2 = await client.post("/api/admin/ignored-animes", json=ign_payload, headers=headers)
+    assert r_ign2.status_code == 201
+    assert r_ign2.json()["created"] is False
+    assert r_ign2.json()["item"]["ignoredId"] == ignored_id
+
+    # Mock upstream Hikka browse page with 4 items: added, ignored, 0-OST, and not_added
+    async def fake_browse_hikka_page(**kwargs):
+        return {
+            "items": [
+                {
+                    "animethemesId": None,
+                    "malId": 52991,
+                    "hikkaSlug": "sousou-no-frieren-ad4e3e",
+                    "title": "Frieren: Beyond Journey's End",
+                    "titleUa": "Проводжальниця Фрірен",
+                    "displayTitle": "Проводжальниця Фрірен",
+                    "poster": "https://cdn.hikka.io/frieren.jpg",
+                    "year": 2023,
+                    "season": "Fall",
+                    "mediaType": "tv",
+                    "score": 9.3,
+                    "themes": [{"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Yuusha", "artists": ["YOASOBI"]}],
+                    "themesCount": 1,
+                    "opCount": 1,
+                    "edCount": 0,
+                    "ostCount": 0,
+                    "source": "hikka",
+                },
+                {
+                    "animethemesId": None,
+                    "malId": 99999,
+                    "hikkaSlug": "skip-me-slug",
+                    "title": "Skip Me Anime",
+                    "titleUa": "Пропустити тайтл",
+                    "displayTitle": "Пропустити тайтл",
+                    "poster": None,
+                    "year": 2024,
+                    "season": "Spring",
+                    "mediaType": "tv",
+                    "score": 7.1,
+                    "themes": [{"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Skip Song", "artists": ["Band"]}],
+                    "themesCount": 1,
+                    "opCount": 1,
+                    "edCount": 0,
+                    "ostCount": 0,
+                    "source": "hikka",
+                },
+                {
+                    "animethemesId": None,
+                    "malId": 88888,
+                    "hikkaSlug": "no-ost-pv",
+                    "title": "No OST Short",
+                    "titleUa": None,
+                    "displayTitle": "No OST Short",
+                    "poster": None,
+                    "year": 2024,
+                    "season": "Winter",
+                    "mediaType": "ova",
+                    "score": 6.0,
+                    "themes": [],
+                    "themesCount": 0,
+                    "opCount": 0,
+                    "edCount": 0,
+                    "ostCount": 0,
+                    "source": "hikka",
+                },
+                {
+                    "animethemesId": None,
+                    "malId": 16498,
+                    "hikkaSlug": "shingeki-no-kyojin",
+                    "title": "Attack on Titan",
+                    "titleUa": "Атака титанів",
+                    "displayTitle": "Атака титанів",
+                    "poster": "https://cdn.hikka.io/aot.jpg",
+                    "year": 2013,
+                    "season": "Spring",
+                    "mediaType": "tv",
+                    "score": 8.5,
+                    "themes": [
+                        {"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Guren no Yumiya", "artists": ["Linked Horizon"]},
+                        {"slug": "ED1", "type": "ED", "typeNumber": 1, "title": "Utsukushiki Zankoku na Sekai", "artists": ["Yoko Hikasa"]},
+                    ],
+                    "themesCount": 2,
+                    "opCount": 1,
+                    "edCount": 1,
+                    "ostCount": 0,
+                    "source": "hikka",
+                },
+            ],
+            "page": 1,
+            "total": 4,
+            "totalPages": 1,
+            "hasNext": False,
+            "source": "hikka",
+        }
+
+    monkeypatch.setattr(importers_mod, "browse_hikka_page", fake_browse_hikka_page)
+
+    # 2. status=all with onlyWithOst=true excludes 0-OST item and annotates statuses
+    r_all = await client.get("/api/admin/ost-overview?status=all&onlyWithOst=true", headers=headers)
+    assert r_all.status_code == 200
+    d_all = r_all.json()
+    assert d_all["counts"] == {"added": 1, "ignored": 1, "ignoredTracks": 0}
+    assert [(x["malId"], x["status"]) for x in d_all["items"]] == [
+        (52991, "added"),
+        (99999, "ignored"),
+        (16498, "not_added"),
+    ]
+
+    # 3. status=not_added returns only Attack on Titan
+    r_not = await client.get("/api/admin/ost-overview?status=not_added", headers=headers)
+    assert r_not.status_code == 200
+    assert [x["malId"] for x in r_not.json()["items"]] == [16498]
+
+    # 4. status=added returns local DB anime with its tracks and supports search
+    r_added = await client.get("/api/admin/ost-overview?status=added&q=yuusha", headers=headers)
+    assert r_added.status_code == 200
+    added_items = r_added.json()["items"]
+    assert len(added_items) == 1
+    assert added_items[0]["malId"] == 52991
+    assert added_items[0]["opCount"] == 1 and added_items[0]["edCount"] == 1
+
+    # 5. status=ignored returns ignored titles from DB
+    r_ign_list = await client.get("/api/admin/ost-overview?status=ignored", headers=headers)
+    assert r_ign_list.status_code == 200
+    assert [x["malId"] for x in r_ign_list.json()["items"]] == [99999]
+
+    # 6. Importing an ignored anime automatically removes it from ignored_animes!
+    r_imp = await client.post(
+        "/api/admin/animethemes/import-batch",
+        json={
+            "entries": [
+                {
+                    "malId": 99999,
+                    "hikkaSlug": "skip-me-slug",
+                    "title": "Skip Me Anime",
+                    "titleUa": "Пропустити тайтл",
+                    "themes": [
+                        {"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Skip Song", "artists": ["Band"]}
+                    ],
+                }
+            ],
+            "enrichHikka": False,
+        },
+        headers=headers,
+    )
+    assert r_imp.status_code == 200
+    async with sf() as s:
+        remaining_ign = (await s.execute(select(IgnoredAnime))).scalars().all()
+        assert len(remaining_ign) == 0
+
+    # 7. Batch ignore + delete unignore
+    r_batch = await client.post(
+        "/api/admin/ignored-animes/batch",
+        json={
+            "entries": [
+                {"malId": 16498, "hikkaSlug": "shingeki-no-kyojin", "title": "Attack on Titan", "themesCount": 2},
+                {"malId": 11061, "hikkaSlug": "hunter-x-hunter", "title": "Hunter x Hunter", "themesCount": 6},
+            ]
+        },
+        headers=headers,
+    )
+    assert r_batch.status_code == 201
+    assert r_batch.json()["count"] == 2
+    first_id = r_batch.json()["ignored"][0]["ignoredId"]
+
+    r_del = await client.delete(f"/api/admin/ignored-animes/{first_id}", headers=headers)
+    assert r_del.status_code == 200
+    r_del_again = await client.delete(f"/api/admin/ignored-animes/{first_id}", headers=headers)
+    assert r_del_again.status_code == 404
+
+
+def test_parse_anisongdb_songs_preserves_full_and_multi_artists():
+    from backend.services.theme_sources import parse_anisongdb_songs
+
+    songs = [
+        {
+            "linked_ids": {"myanimelist": 1535},
+            "songType": "Opening 2",
+            "songName": "What's up, people?!",
+            "songArtist": "Maximum the Hormone",
+            "isDub": False,
+            "isRebroadcast": False,
+            "artists": [{"names": ["Maximum the Hormone"]}],
+        },
+        {
+            "linked_ids": {"myanimelist": 1535},
+            "songType": "Opening 1",
+            "songName": "the WORLD",
+            "songArtist": "Nightmare",
+            "isDub": False,
+            "isRebroadcast": False,
+            "artists": [{"names": ["NIGHTMARE", "Nightmare"]}],
+        },
+        {
+            "linked_ids": {"myanimelist": 1535},
+            "songType": "Insert Song",
+            "songName": "Misa no Uta",
+            "songArtist": "Aya Hirano",
+            "isDub": False,
+            "isRebroadcast": False,
+            "artists": [{"names": ["Aya Hirano"]}],
+        },
+        {
+            "linked_ids": {"myanimelist": 31933},
+            "songType": "Opening 4",
+            "songName": "Great Days",
+            "songArtist": "Karen Aoki・Daisuke Hasegawa",
+            "isDub": False,
+            "isRebroadcast": False,
+            "artists": [{"names": ["Daisuke Hasegawa"]}, {"names": ["Karen Aoki"]}],
+        },
+        {
+            "linked_ids": {"myanimelist": 26055},
+            "songType": "Ending 1",
+            "songName": "LAST TRAIN HOME",
+            "songArtist": "Pat Metheny Group",
+            "isDub": False,
+            "isRebroadcast": False,
+            "artists": [],
+        },
+        {
+            "linked_ids": {"myanimelist": 21},
+            "songType": "Ending 1",
+            "songName": "Dub Song",
+            "songArtist": "Dub Artist",
+            "isDub": True,
+            "isRebroadcast": False,
+            "artists": [{"names": ["Dub Artist"]}],
+        },
+        {
+            "linked_ids": {"myanimelist": 52347},
+            "songType": "Ending 2",
+            "songName": "Sample Song",
+            "songArtist": "AiNA THE END",
+            "isDub": False,
+            "isRebroadcast": False,
+            "artists": [{"names": ["AiNA THE END (BiSH)"]}],
+        },
+    ]
+
+    parsed = parse_anisongdb_songs(songs)
+    dn = parsed[1535]
+    assert [(x["slug"], x["title"], x["artists"]) for x in dn] == [
+        ("OP1", "the WORLD", ["Nightmare"]),
+        ("OP2", "What's up, people?!", ["Maximum the Hormone"]),
+    ]
+    assert parsed[31933][0]["artists"] == ["Karen Aoki", "Daisuke Hasegawa"]
+    assert parsed[26055][0]["artists"] == ["Pat Metheny Group"]
+    assert parsed[52347][0]["artists"] == ["AiNA THE END"]
+    assert 21 not in parsed
+
+
+def test_parse_mal_themes_html_and_merge():
+    from backend.services.theme_sources import merge_theme_lists, parse_mal_themes_html
+
+    sample_html = """
+    <div class="theme-songs js-theme-songs opnening">
+      <table border="0" width="100%">
+        <tr>
+          <td width="84%">"What&#039;s up, people?!"<span class="theme-song-artist"> by Maximum the Hormone</span>
+            <input type="hidden" id="spotify_url_336" value="" />
+            <input type="hidden" id="youtube_url_336" value="" />
+          </td>
+        </tr>
+        <tr>
+          <td width="84%"><span class="theme-song-index">1:</span>&nbsp;<span class="theme-song-title">"the WORLD"</span>
+            <span class="theme-song-artist"> by Nightmare</span>
+            <input type="hidden" id="spotify_url_335" value="https://open.spotify.com/track/1g0SlTCGN9j3OicWHfSKEn" />
+            <input type="hidden" id="youtube_url_335" value="https://music.youtube.com/watch?v=abc12345678&amp;feature=share" />
+          </td>
+        </tr>
+        <tr>
+          <td width="84%">R1: "Rebroadcast Track" by Some Band (eps 1-5)</td>
+        </tr>
+      </table>
+    </div>
+    <div class="theme-songs js-theme-songs ending">
+      <table border="0" width="100%">
+        <tr>
+          <td width="84%"><span class="theme-song-index">1:</span>&nbsp;<span class="theme-song-title">"Alumina"</span>
+            <span class="theme-song-artist"> by Nightmare</span>
+            <input type="hidden" id="spotify_url_337" value="https://open.spotify.com/track/1rIe54Dy1FYOZl3bQ0FQeN" />
+            <input type="hidden" id="youtube_url_337" value="https://music.youtube.com/watch?v=gYElroazb00" />
+          </td>
+        </tr>
+        <tr>
+          <td width="84%"><span class="theme-song-index">2:</span>&nbsp;"Zetsubō Billy"
+            <span class="theme-song-artist"> by Maximum the Hormone</span>
+          </td>
+        </tr>
+        <tr>
+          <td width="84%"><span class="theme-song-index">3:</span>&nbsp;<span class="theme-song-title">"Coda ~ Death Note"</span>
+            <span class="theme-song-artist"> by Yoshihisa Hirano</span>
+            <input type="hidden" id="spotify_url_339" value="https://open.spotify.com/track/6TlfnlSiU3aEyuLfDDh9y7" />
+          </td>
+        </tr>
+        <tr>
+          <td width="84%"><span class="theme-song-index">4:</span>&nbsp;<span class="theme-song-title">"the WORLD (ザ・ワールド)"</span>
+            <span class="theme-song-artist"> by Nightmare (ナイトメア)</span>
+          </td>
+        </tr>
+        <tr>
+          <td width="84%">S1: "bliss" by milet (eps Special Broadcast: 1-4)</td>
+        </tr>
+      </table>
+    </div>
+    """
+
+    mal_themes = parse_mal_themes_html(sample_html)
+    assert [(x["slug"], x["title"], x["artists"]) for x in mal_themes[:5]] == [
+        ("OP1", "the WORLD", ["Nightmare"]),
+        ("OP2", "What's up, people?!", ["Maximum the Hormone"]),
+        ("ED1", "Alumina", ["Nightmare"]),
+        ("ED2", "Zetsubō Billy", ["Maximum the Hormone"]),
+        ("ED3", "Coda ~ Death Note", ["Yoshihisa Hirano"]),
+    ]
+    assert ("ED5", "bliss", ["milet"]) in [(x["slug"], x["title"], x["artists"]) for x in mal_themes]
+    assert mal_themes[0]["spotify"] == "https://open.spotify.com/track/1g0SlTCGN9j3OicWHfSKEn"
+    assert mal_themes[0]["youtubeMusic"] == "https://music.youtube.com/watch?v=abc12345678&feature=share"
+
+    # Verify canonical_title_key handles romaji particle 'wo'/'o', spacing, Japanese parens, and feat suffixes
+    from backend.services.theme_sources import canonical_title_key
+
+    assert canonical_title_key("Kanashimi wo Yasashisa ni (悲しみをやさしさに)") == canonical_title_key("Kanashimi o Yasashisa ni")
+    assert canonical_title_key("Nagare Boshi ~Shooting Star~") == canonical_title_key("Nagareboshi ~Shooting Star~")
+    assert canonical_title_key("ガジュマル ～Heaven in the Rain～ (Gajumaru ~Heaven in the Rain~)") == canonical_title_key("Gajumaru ~Heaven in the Rain~")
+    assert canonical_title_key("Never Change feat.Lyu:Lyu") == canonical_title_key("Never Change")
+    assert canonical_title_key("Zetsu Zetsu (『絶絶") == canonical_title_key("Zetsu Zetsu")
+    assert canonical_title_key("Uuus!") == canonical_title_key("Uuuuus!")
+
+    # Merge AnisongDB primary with MAL HTML secondary:
+    # - Enriches Spotify/YTM links
+    # - Appends genuinely missing ED3 ('Coda ~ Death Note')
+    # - Does NOT duplicate 'the WORLD' as ED4
+    primary = [
+        {"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "the WORLD", "artists": ["Nightmare"]},
+        {"slug": "OP2", "type": "OP", "typeNumber": 2, "title": "What's up, people?!", "artists": ["Maximum the Hormone"]},
+        {"slug": "ED1", "type": "ED", "typeNumber": 1, "title": "Alumina", "artists": ["Nightmare"]},
+        {"slug": "ED2", "type": "ED", "typeNumber": 2, "title": "Zetsubou Billy", "artists": ["Maximum the Hormone"]},
+    ]
+    merged = merge_theme_lists(primary, mal_themes, append_missing=True)
+    assert [(x["slug"], x["title"], x["artists"]) for x in merged] == [
+        ("OP1", "the WORLD", ["Nightmare"]),
+        ("OP2", "What's up, people?!", ["Maximum the Hormone"]),
+        ("ED1", "Alumina", ["Nightmare"]),
+        ("ED2", "Zetsubou Billy", ["Maximum the Hormone"]),
+        ("ED3", "Coda ~ Death Note", ["Yoshihisa Hirano"]),
+        ("ED5", "bliss", ["milet"]),
+    ]
+    assert merged[0]["spotify"] == "https://open.spotify.com/track/1g0SlTCGN9j3OicWHfSKEn"
+    assert merged[2]["youtubeMusic"] == "https://music.youtube.com/watch?v=gYElroazb00"
+
+
+@pytest.mark.asyncio
+async def test_resync_fixes_swapped_slots_truncated_artists_and_cleans_orphans(test_env, monkeypatch):
+    import backend.services.catalog as catalog_mod
+    from backend.services.catalog import load_track_with_relations, sync_themes_into_anime
+
+    sf = test_env["session_factory"]
+    async with sf() as s:
+        # Seed Death Note with broken Hikka data (swapped OP1/OP2 + 1-word truncated artists)
+        anime = Anime(mal_id=1535, title="Death Note", title_ua="Зошит смерті")
+        s.add(anime)
+        await s.flush()
+
+        # Also seed an unrelated manually created artist with 0 tracks to ensure it is NOT deleted
+        manual_artist = Artist(name="Manual Solo", name_normalized="manual solo")
+        s.add(manual_artist)
+        await s.flush()
+
+        await sync_themes_into_anime(
+            s,
+            anime,
+            {
+                "themes": [
+                    {"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "What's up, people?!", "artists": ["Maximum"]},
+                    {"slug": "OP2", "type": "OP", "typeNumber": 2, "title": "the WORLD", "artists": ["Nightmare"]},
+                    {"slug": "ED2", "type": "ED", "typeNumber": 2, "title": "Zetsubō Billy", "artists": ["Maximum"]},
+                    {"slug": "ED3", "type": "ED", "typeNumber": 3, "title": "Coda ~ Death Note", "artists": ["Yoshihisa"]},
+                ]
+            },
+        )
+        # Attach distinct YTM video IDs to verify they stay bound to the right songs after OP1/OP2 fix
+        tracks_before = (await s.execute(select(Track).where(Track.anime_id == anime.id))).scalars().all()
+        by_title_before = {t.title: t for t in tracks_before}
+        by_title_before["What's up, people?!"].ytm_video_id = "muoWDA6zmsY"
+        by_title_before["What's up, people?!"].ytm_status = "resolved"
+        by_title_before["the WORLD"].ytm_video_id = "b4vc629T4b8"
+        by_title_before["the WORLD"].ytm_status = "resolved"
+        wup_id = by_title_before["What's up, people?!"].id
+        world_id = by_title_before["the WORLD"].id
+        billy_id = by_title_before["Zetsubō Billy"].id
+        await s.commit()
+
+        # Re-sync with accurate full artist names and corrected OP1/OP2 order
+        res = await sync_themes_into_anime(
+            s,
+            anime,
+            {
+                "themes": [
+                    {
+                        "slug": "OP1",
+                        "type": "OP",
+                        "typeNumber": 1,
+                        "title": "the WORLD",
+                        "artists": ["Nightmare"],
+                        "youtubeMusic": "https://music.youtube.com/watch?v=DIFFERENTID",
+                    },
+                    {"slug": "OP2", "type": "OP", "typeNumber": 2, "title": "What's up, people?!", "artists": ["Maximum the Hormone"]},
+                    {"slug": "ED2", "type": "ED", "typeNumber": 2, "title": "Zetsubou Billy", "artists": ["Maximum the Hormone"]},
+                    {"slug": "ED3", "type": "ED", "typeNumber": 3, "title": "Coda ~ Death Note", "artists": ["Yoshihisa Hirano"]},
+                ]
+            },
+        )
+        await s.commit()
+
+        assert res["tracksAdded"] == 0
+        assert res["tracksUpdated"] == 4
+
+        t_wup = await load_track_with_relations(s, wup_id)
+        t_world = await load_track_with_relations(s, world_id)
+        t_billy = await load_track_with_relations(s, billy_id)
+        assert t_wup is not None and t_world is not None and t_billy is not None
+
+        # Track IDs and existing resolved YTM IDs stayed bound to the exact right songs!
+        assert t_wup.title == "What's up, people?!"
+        assert t_wup.type_number == 2
+        assert t_wup.ytm_video_id == "muoWDA6zmsY"
+        assert [lnk.artist.name for lnk in t_wup.artist_links] == ["Maximum the Hormone"]
+
+        assert t_world.title == "the WORLD"
+        assert t_world.type_number == 1
+        assert t_world.ytm_video_id == "b4vc629T4b8"  # existing resolved YTM preserved!
+        assert [lnk.artist.name for lnk in t_world.artist_links] == ["Nightmare"]
+
+        assert t_billy.title == "Zetsubou Billy"
+        assert [lnk.artist.name for lnk in t_billy.artist_links] == ["Maximum the Hormone"]
+
+        # Orphaned truncated artists ('Maximum', 'Yoshihisa') cleaned up; manual artist untouched!
+        artist_names = sorted((await s.execute(select(Artist.name))).scalars().all())
+        assert "Maximum" not in artist_names
+        assert "Yoshihisa" not in artist_names
+        assert "Maximum the Hormone" in artist_names
+        assert "Yoshihisa Hirano" in artist_names
+        assert "Manual Solo" in artist_names
+
+        # Also verify import_anime_from_animethemes_entry refreshes raw 'source=hikka' entries
+        called_mal_ids: list[int] = []
+
+        async def fake_fetch_by_mal(mal_id: int):
+            called_mal_ids.append(mal_id)
+            return {
+                "malId": mal_id,
+                "themes": [
+                    {"slug": "ED1", "type": "ED", "typeNumber": 1, "title": "Voodoo Kingdom", "artists": ["SOUL'd OUT"]}
+                ],
+                "source": "mal",
+            }
+
+        monkeypatch.setattr(catalog_mod, "fetch_anime_by_mal_id", fake_fetch_by_mal)
+        await import_anime_from_animethemes_entry(
+            s,
+            {
+                "malId": 3603,
+                "title": "JoJo Phantom Blood",
+                "source": "hikka",
+                "themes": [{"slug": "ED1", "type": "ED", "typeNumber": 1, "title": "Voodoo Kingdom", "artists": ["SOUL'd"]}],
+            },
+            enrich_hikka=False,
+        )
+        await s.commit()
+        assert called_mal_ids == [3603]
+        artist_names_after = sorted((await s.execute(select(Artist.name))).scalars().all())
+        assert "SOUL'd OUT" in artist_names_after
+        assert "SOUL'd" not in artist_names_after
+
+
+@pytest.mark.asyncio
+async def test_ost_overview_franchise_endpoint_and_sorting(test_env, monkeypatch):
+    import backend.routers.importers as importers_mod
+    from backend.services.hikka import _franchise_sort_key, clear_hikka_detail_cache
+
+    clear_hikka_detail_cache()
+
+    # Verify chronological sorting handles unix timestamps, year+season fallback, and TBA undated entries
+    raw_entries = [
+        {"mal_id": 63816, "title_en": "Frieren S3", "year": None, "start_date": None},
+        {"mal_id": 59978, "title_en": "Frieren S2", "year": 2026, "season": "winter", "start_date": None},
+        {"mal_id": 52991, "title_en": "Frieren S1", "year": 2023, "season": "fall", "start_date": 1695945600},
+        {"mal_id": 121, "title_en": "Classic 1965", "year": 1965, "start_date": -157766400},
+    ]
+    sorted_mids = [x["mal_id"] for x in sorted(raw_entries, key=_franchise_sort_key)]
+    assert sorted_mids == [121, 52991, 59978, 63816]
+
+    client = test_env["client"]
+    sf = test_env["session_factory"]
+
+    # 1. Requires admin auth
+    unauth = await client.get("/api/admin/ost-overview/franchise?slug=shingeki-no-kyojin-0cf69a")
+    assert unauth.status_code in (401, 403)
+
+    login = await client.post("/api/auth/login", json={"password": "secret123"})
+    assert login.status_code == 200
+    headers = {"X-CSRF-Token": login.json()["csrfToken"]}
+
+    # 2. Missing slug and malId -> 400
+    r_bad = await client.get("/api/admin/ost-overview/franchise", headers=headers)
+    assert r_bad.status_code == 400
+
+    # Seed S1 as added and OVA as ignored
+    async with sf() as s:
+        await import_anime_from_animethemes_entry(
+            s,
+            {
+                "malId": 16498,
+                "hikkaSlug": "shingeki-no-kyojin-0cf69a",
+                "title": "Attack on Titan",
+                "titleUa": "Атака титанів",
+                "themes": [{"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Guren no Yumiya", "artists": ["Linked Horizon"]}],
+            },
+            enrich_hikka=False,
+        )
+        await s.commit()
+
+    r_ign = await client.post(
+        "/api/admin/ignored-animes",
+        json={"malId": 19391, "hikkaSlug": "aot-chibi", "title": "AoT Chibi", "themesCount": 0},
+        headers=headers,
+    )
+    assert r_ign.status_code == 201
+
+    requested_slugs: list[str] = []
+
+    async def fake_fetch_hikka_anime(mal_id: int):
+        if mal_id == 16498:
+            return {"malId": 16498, "hikkaSlug": "shingeki-no-kyojin-0cf69a", "title": "Attack on Titan"}
+        return None
+
+    async def fake_fetch_hikka_franchise(slug: str, *, enrich_themes: bool = True, max_pages: int = 3):
+        requested_slugs.append(slug)
+        if slug == "standalone-no-franchise":
+            return {"items": [], "hasFranchise": False, "slug": slug, "total": 0, "source": "hikka"}
+        return {
+            "items": [
+                {
+                    "animethemesId": None,
+                    "malId": 16498,
+                    "hikkaSlug": "shingeki-no-kyojin-0cf69a",
+                    "slug": "shingeki-no-kyojin-0cf69a",
+                    "title": "Attack on Titan",
+                    "titleUa": "Атака титанів",
+                    "displayTitle": "Атака титанів",
+                    "poster": "https://cdn.hikka.io/aot1.jpg",
+                    "year": 2013,
+                    "season": "Spring",
+                    "mediaType": "tv",
+                    "score": 8.5,
+                    "hasFranchise": True,
+                    "themes": [{"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Guren no Yumiya", "artists": ["Linked Horizon"]}],
+                    "themesCount": 1,
+                    "opCount": 1,
+                    "edCount": 0,
+                    "ostCount": 0,
+                    "source": "hikka+anisongdb",
+                },
+                {
+                    "animethemesId": None,
+                    "malId": 19391,
+                    "hikkaSlug": "aot-chibi",
+                    "slug": "aot-chibi",
+                    "title": "AoT Chibi",
+                    "titleUa": "Атака титанів Чібі",
+                    "displayTitle": "Атака титанів Чібі",
+                    "poster": None,
+                    "year": 2013,
+                    "season": "Fall",
+                    "mediaType": "special",
+                    "score": 6.5,
+                    "hasFranchise": True,
+                    "themes": [],
+                    "themesCount": 0,
+                    "opCount": 0,
+                    "edCount": 0,
+                    "ostCount": 0,
+                    "source": "hikka",
+                },
+                {
+                    "animethemesId": None,
+                    "malId": 25777,
+                    "hikkaSlug": "shingeki-no-kyojin-season-2",
+                    "slug": "shingeki-no-kyojin-season-2",
+                    "title": "Attack on Titan Season 2",
+                    "titleUa": "Атака титанів - 2 сезон",
+                    "displayTitle": "Атака титанів - 2 сезон",
+                    "poster": "https://cdn.hikka.io/aot2.jpg",
+                    "year": 2017,
+                    "season": "Spring",
+                    "mediaType": "tv",
+                    "score": 8.52,
+                    "hasFranchise": True,
+                    "themes": [{"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Shinzou wo Sasageyo!", "artists": ["Linked Horizon"]}],
+                    "themesCount": 1,
+                    "opCount": 1,
+                    "edCount": 0,
+                    "ostCount": 0,
+                    "source": "hikka+anisongdb",
+                },
+            ],
+            "hasFranchise": True,
+            "slug": slug,
+            "total": 3,
+            "source": "hikka+anisongdb",
+        }
+
+    monkeypatch.setattr(importers_mod, "fetch_hikka_anime", fake_fetch_hikka_anime)
+    monkeypatch.setattr(importers_mod, "fetch_hikka_franchise", fake_fetch_hikka_franchise)
+
+    # 3. Lookup by malId only resolves slug -> returns annotated franchise items with isSeed
+    r_fr = await client.get("/api/admin/ost-overview/franchise?malId=16498", headers=headers)
+    assert r_fr.status_code == 200
+    d_fr = r_fr.json()
+    assert requested_slugs == ["shingeki-no-kyojin-0cf69a"]
+    assert d_fr["hasFranchise"] is True
+    assert d_fr["total"] == 3
+    assert d_fr["withOstCount"] == 2
+    assert d_fr["counts"] == {"added": 1, "ignored": 1, "ignoredTracks": 0}
+    assert [(x["malId"], x["status"], x["isSeed"]) for x in d_fr["items"]] == [
+        (16498, "added", True),
+        (19391, "ignored", False),
+        (25777, "not_added", False),
+    ]
+
+    # 4. Standalone anime without franchise returns empty list gracefully
+    r_none = await client.get("/api/admin/ost-overview/franchise?slug=standalone-no-franchise", headers=headers)
+    assert r_none.status_code == 200
+    assert r_none.json()["hasFranchise"] is False
+    assert r_none.json()["items"] == []
+
+
+@pytest.mark.asyncio
+async def test_public_catalog_anime_franchise_endpoint(test_env, monkeypatch):
+    import backend.routers.public as public_mod
+
+    client = test_env["client"]
+    sf = test_env["session_factory"]
+
+    # Seed 2 parts of Attack on Titan in local DB (S2 added before S1 to verify chronological order from franchise)
+    async with sf() as s:
+        s2 = Anime(
+            mal_id=25777,
+            hikka_slug="shingeki-no-kyojin-season-2",
+            title="Attack on Titan Season 2",
+            title_ua="Атака титанів - 2 сезон",
+        )
+        s1 = Anime(
+            mal_id=16498,
+            hikka_slug=None,  # verify fallback resolution via mal_id -> fetch_hikka_anime
+            title="Attack on Titan",
+            title_ua="Атака титанів",
+        )
+        other = Anime(
+            mal_id=52991,
+            hikka_slug="sousou-no-frieren-ad4e3e",
+            title="Frieren",
+            title_ua="Проводжальниця Фрірен",
+        )
+        standalone = Anime(
+            mal_id=32281,
+            hikka_slug="kimi-no-na-wa-945779",
+            title="Your Name.",
+            title_ua="Твоє ім'я",
+        )
+        s.add_all([s2, s1, other, standalone])
+        await s.commit()
+        s1_id, s2_id, standalone_id = s1.id, s2.id, standalone.id
+
+    async def fake_fetch_hikka_anime(mal_id: int):
+        if mal_id == 16498:
+            return {"malId": 16498, "hikkaSlug": "shingeki-no-kyojin-0cf69a", "title": "Attack on Titan"}
+        return None
+
+    async def fake_fetch_hikka_franchise(slug: str, *, enrich_themes: bool = True, max_pages: int = 3):
+        assert enrich_themes is False  # public catalog endpoint must skip slow OST enrichment!
+        if slug == "kimi-no-na-wa-945779":
+            return {"items": [], "hasFranchise": False, "slug": slug, "total": 0, "source": "hikka"}
+        return {
+            "items": [
+                {"malId": 16498, "hikkaSlug": "shingeki-no-kyojin-0cf69a", "title": "Attack on Titan"},
+                {"malId": 25777, "hikkaSlug": "shingeki-no-kyojin-season-2", "title": "Attack on Titan Season 2"},
+                {"malId": 35760, "hikkaSlug": "shingeki-no-kyojin-season-3", "title": "Attack on Titan Season 3"},
+            ],
+            "hasFranchise": True,
+            "slug": slug,
+            "total": 3,
+            "source": "hikka",
+        }
+
+    monkeypatch.setattr(public_mod, "fetch_hikka_anime", fake_fetch_hikka_anime)
+    monkeypatch.setattr(public_mod, "fetch_hikka_franchise", fake_fetch_hikka_franchise)
+
+    # 1. Public access (no admin login needed!) + resolves missing hikka_slug via mal_id
+    r_ok = await client.get(f"/api/catalog/animes/{s1_id}/franchise")
+    assert r_ok.status_code == 200
+    data = r_ok.json()
+    assert data["hasFranchise"] is True
+    assert data["matchedAnimeIds"] == [s1_id, s2_id]
+    assert data["matchedCount"] == 2
+    assert data["totalInFranchise"] == 3
+
+    # 2. Standalone title without franchise
+    r_standalone = await client.get(f"/api/catalog/animes/{standalone_id}/franchise")
+    assert r_standalone.status_code == 200
+    assert r_standalone.json()["hasFranchise"] is False
+    assert r_standalone.json()["matchedAnimeIds"] == [standalone_id]
+
+    # 3. Unknown anime -> 404
+    r_404 = await client.get("/api/catalog/animes/non-existent-id/franchise")
+    assert r_404.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_ignored_tracks_pre_import_and_soft_ban_lifecycle(test_env, monkeypatch):
+    import backend.routers.importers as importers_mod
+    import backend.services.catalog as catalog_mod
+    from backend.db.models import AudioFile, IgnoredTrack, Playlist, PlaylistTrack, QueueItem, QueueVote, Track, User, UserFavorite
+    from backend.services.radio import RadioError
+    from backend.services.users import get_favorite_track_ids, get_favorite_tracks
+
+    async def _noop_enrich(*_args, **_kwargs):
+        return False
+
+    monkeypatch.setattr(catalog_mod, "enrich_anime_metadata", _noop_enrich)
+
+    client = test_env["client"]
+    sf = test_env["session_factory"]
+    radio = test_env["radio"]
+
+    # 1. Requires admin auth
+    unauth = await client.get("/api/admin/ignored-tracks")
+    assert unauth.status_code in (401, 403)
+
+    login = await client.post("/api/auth/login", json={"password": "secret123"})
+    assert login.status_code == 200
+    headers = {"X-CSRF-Token": login.json()["csrfToken"]}
+
+    # 2. Pre-import ignore a track (and check idempotency)
+    pre_payload = {
+        "malId": 16498,
+        "hikkaSlug": "shingeki-no-kyojin",
+        "animeTitle": "Attack on Titan",
+        "animeTitleUa": "Атака титанів",
+        "slug": "ED1",
+        "type": "ED",
+        "typeNumber": 1,
+        "title": "Utsukushiki Zankoku na Sekai",
+        "artists": ["Yoko Hikasa"],
+        "reason": "Не підходить під настрій",
+    }
+    r_ig1 = await client.post("/api/admin/ignored-tracks", json=pre_payload, headers=headers)
+    assert r_ig1.status_code == 201
+    d_ig1 = r_ig1.json()
+    assert d_ig1["created"] is True
+    assert d_ig1["kind"] == "pre_import"
+    pre_ignored_id = d_ig1["item"]["id"]
+
+    r_ig2 = await client.post("/api/admin/ignored-tracks", json=pre_payload, headers=headers)
+    assert r_ig2.status_code == 201
+    assert r_ig2.json()["created"] is False
+    assert r_ig2.json()["item"]["id"] == pre_ignored_id
+
+    # 3. Importing that anime skips the pre-ignored track!
+    r_imp = await client.post(
+        "/api/admin/animethemes/import-batch",
+        json={
+            "entries": [
+                {
+                    "malId": 16498,
+                    "hikkaSlug": "shingeki-no-kyojin",
+                    "title": "Attack on Titan",
+                    "titleUa": "Атака титанів",
+                    "themes": [
+                        {"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Guren no Yumiya", "artists": ["Linked Horizon"]},
+                        {"slug": "ED1", "type": "ED", "typeNumber": 1, "title": "Utsukushiki Zankoku na Sekai", "artists": ["Yoko Hikasa"]},
+                    ],
+                }
+            ],
+            "enrichHikka": False,
+        },
+        headers=headers,
+    )
+    assert r_imp.status_code == 200
+    imp0 = r_imp.json()["imported"][0]
+    assert imp0["tracksAdded"] == 1
+    assert imp0["tracksSkippedIgnored"] == 1
+    anime_id = imp0["animeId"]
+
+    # Check catalog has only Guren no Yumiya
+    cat1 = (await client.get("/api/catalog")).json()
+    aot = next(a for a in cat1["animes"] if a["id"] == anime_id)
+    assert [t["title"] for t in aot["tracks"]] == ["Guren no Yumiya"]
+    op_track_id = aot["tracks"][0]["id"]
+
+    # OST Overview status=added shows active OP1 + pre-import ignored ED1
+    ov_added = (await client.get("/api/admin/ost-overview?status=added", headers=headers)).json()
+    assert ov_added["counts"]["ignoredTracks"] == 1
+    aot_ov = next(x for x in ov_added["items"] if x["existingAnimeId"] == anime_id)
+    assert aot_ov["themesCount"] == 1
+    assert aot_ov["ignoredTracksCount"] == 1
+    ed_row = next(th for th in aot_ov["themes"] if th["title"] == "Utsukushiki Zankoku na Sekai")
+    assert ed_row["isBanned"] is True
+    assert ed_row["banSource"] == "pre_import"
+
+    # 4. Unignore pre-import rule and sync -> ED1 gets imported!
+    r_unig_pre = await client.delete(f"/api/admin/ignored-tracks/{pre_ignored_id}", headers=headers)
+    assert r_unig_pre.status_code == 200
+    assert r_unig_pre.json()["kind"] == "pre_import"
+
+    async def fake_fetch_at_by_mal(mal_id: int):
+        return {
+            "malId": mal_id,
+            "themes": [
+                {"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Guren no Yumiya", "artists": ["Linked Horizon"]},
+                {"slug": "ED1", "type": "ED", "typeNumber": 1, "title": "Utsukushiki Zankoku na Sekai", "artists": ["Yoko Hikasa"]},
+            ],
+        }
+
+    monkeypatch.setattr(importers_mod, "fetch_anime_by_mal_id", fake_fetch_at_by_mal)
+    r_sync1 = await client.post(f"/api/animes/{anime_id}/sync-animethemes", headers=headers)
+    assert r_sync1.status_code == 200
+    assert r_sync1.json()["tracksAdded"] == 1
+    assert r_sync1.json()["tracksSkippedIgnored"] == 0
+
+    cat2 = (await client.get("/api/catalog")).json()
+    aot2 = next(a for a in cat2["animes"] if a["id"] == anime_id)
+    assert len(aot2["tracks"]) == 2
+    ed_track_id = next(t["id"] for t in aot2["tracks"] if t["title"] == "Utsukushiki Zankoku na Sekai")
+
+    # Attach YTM ID, local audio file, user favorite, playlist item, and queue item to ED1
+    async with sf() as s:
+        af = AudioFile(
+            filename="ed1_keep.mp3",
+            original_name="ed1_keep.mp3",
+            mime="audio/mpeg",
+            size=1024,
+            duration=190.0,
+            status="library",
+        )
+        s.add(af)
+        user = User(username="Tester", username_normalized="tester", role="user")
+        s.add(user)
+        await s.flush()
+
+        ed_tr = await s.get(Track, ed_track_id)
+        assert ed_tr is not None
+        ed_tr.ytm_video_id = "dQw4w9WgXcQ"
+        ed_tr.ytm_status = "resolved"
+        ed_tr.audio_file_id = af.id
+
+        s.add(UserFavorite(user_id=user.id, track_id=ed_track_id))
+        pl = Playlist(owner_user_id=user.id, title="My Mix", is_public=True, is_official=False)
+        s.add(pl)
+        await s.flush()
+        s.add(PlaylistTrack(playlist_id=pl.id, track_id=op_track_id, position=0))
+        s.add(PlaylistTrack(playlist_id=pl.id, track_id=ed_track_id, position=1))
+
+        qi = QueueItem(track_id=ed_track_id)
+        s.add(qi)
+        await s.flush()
+        s.add(QueueVote(queue_item_id=qi.id, client_id="cli_ban_test", nick="Tester", user_id=user.id))
+        await s.commit()
+        user_id, pl_id, af_id = user.id, pl.id, af.id
+
+    # 5. Soft-ban ED1 via API
+    r_ban = await client.post(
+        "/api/admin/ignored-tracks",
+        json={"trackId": ed_track_id, "reason": "Битий звук"},
+        headers=headers,
+    )
+    assert r_ban.status_code == 201
+    assert r_ban.json()["created"] is True
+    assert r_ban.json()["kind"] == "track"
+
+    # Hidden from public catalog (both anime.tracks and artist.trackIds)
+    cat3 = (await client.get("/api/catalog")).json()
+    aot3 = next(a for a in cat3["animes"] if a["id"] == anime_id)
+    assert [t["id"] for t in aot3["tracks"]] == [op_track_id]
+    all_artist_tids = {tid for art in cat3["artists"] for tid in art["trackIds"]}
+    assert ed_track_id not in all_artist_tids
+
+    # Queue item was cleaned up by on_catalog_changed and requesting banned track raises RadioError
+    async with sf() as s:
+        q_left = (await s.execute(select(QueueItem).where(QueueItem.track_id == ed_track_id))).scalars().all()
+        assert q_left == []
+        # Metadata & bound audio file & favorites & playlist rows preserved in DB!
+        ed_db = await s.get(Track, ed_track_id)
+        assert ed_db is not None and ed_db.is_banned is True
+        assert ed_db.ytm_video_id == "dQw4w9WgXcQ"
+        assert ed_db.audio_file_id == af_id
+
+    with pytest.raises(RadioError, match="заблоковано"):
+        await radio.request_track(
+            client_id="cli_other_1234",
+            client_ip="127.0.0.1",
+            track_id=ed_track_id,
+            nick="Guest",
+        )
+
+    # Hidden in public playlists, favorites, and unbound files (audio file stays bound!)
+    pl_detail = (await client.get(f"/api/playlists/{pl_id}")).json()["item"]
+    assert [t["id"] for t in pl_detail["tracks"]] == [op_track_id]
+    assert pl_detail["tracksCount"] == 1
+
+    async with sf() as s:
+        assert await get_favorite_track_ids(s, user_id) == []
+        assert await get_favorite_tracks(s, user_id) == []
+
+    unbound = (await client.get("/api/files/unbound", headers=headers)).json()
+    assert all(f["id"] != af_id for f in unbound["files"])
+
+    # Media endpoint returns 404 for anonymous listener
+    await client.post("/api/auth/logout", headers=headers)
+    r_media_anon = await client.get(f"/audio/track/{ed_track_id}")
+    assert r_media_anon.status_code == 404
+
+    # Re-login as admin
+    login2 = await client.post("/api/auth/login", json={"password": "secret123"})
+    headers2 = {"X-CSRF-Token": login2.json()["csrfToken"]}
+
+    # Re-syncing AnimeThemes does NOT unban or duplicate ED1!
+    r_sync2 = await client.post(f"/api/animes/{anime_id}/sync-animethemes", headers=headers2)
+    assert r_sync2.status_code == 200
+    assert r_sync2.json()["tracksAdded"] == 0
+    assert r_sync2.json()["tracksSkippedIgnored"] == 1
+
+    # Visible in status=ignored_tracks tab with search
+    ov_ign_tr = (await client.get("/api/admin/ost-overview?status=ignored_tracks&q=zankoku", headers=headers2)).json()
+    assert ov_ign_tr["counts"]["ignoredTracks"] == 1
+    assert len(ov_ign_tr["items"]) == 1
+    assert ov_ign_tr["items"][0]["kind"] == "track"
+    assert ov_ign_tr["items"][0]["trackId"] == ed_track_id
+    assert ov_ign_tr["items"][0]["hasSavedMeta"] is True
+
+    # 6. Unban ED1 -> instantly restored with YTM, local file, favorites, playlist!
+    r_unban = await client.delete(f"/api/admin/ignored-tracks/{ed_track_id}", headers=headers2)
+    assert r_unban.status_code == 200
+    assert r_unban.json()["kind"] == "track"
+
+    cat4 = (await client.get("/api/catalog")).json()
+    aot4 = next(a for a in cat4["animes"] if a["id"] == anime_id)
+    restored_ed = next(t for t in aot4["tracks"] if t["id"] == ed_track_id)
+    assert restored_ed["ytmVideoId"] == "dQw4w9WgXcQ"
+    assert restored_ed["audioFileId"] == af_id
+
+    pl_detail2 = (await client.get(f"/api/playlists/{pl_id}")).json()["item"]
+    assert pl_detail2["tracksCount"] == 2
+    assert {t["id"] for t in pl_detail2["tracks"]} == {op_track_id, ed_track_id}
+
+    async with sf() as s:
+        assert await get_favorite_track_ids(s, user_id) == [ed_track_id]
+        assert [t["id"] for t in await get_favorite_tracks(s, user_id)] == [ed_track_id]
+
+    # Deleting non-existent ignored track returns 404
+    r_404_del = await client.delete(f"/api/admin/ignored-tracks/{ed_track_id}", headers=headers2)
+    assert r_404_del.status_code == 404
+

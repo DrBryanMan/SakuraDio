@@ -1,0 +1,334 @@
+"""Authentication, CSRF protection, rate limiting, and input/file sanitization."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import time
+from collections import defaultdict, deque
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from fastapi import HTTPException, Request, WebSocket, status
+
+from backend.config import settings
+
+SESSION_COOKIE_NAME = "sakuradio_session"
+CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+SAFE_FILENAME_RE = re.compile(r"[^\w.\-\u0400-\u04FF ()\[\]]+", re.UNICODE)
+
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(data: str) -> bytes:
+    padding = "=" * (-len(data) % 4)
+    return base64.urlsafe_b64decode(data + padding)
+
+
+def _sign(payload_b64: str) -> str:
+    return hmac.new(
+        settings.session_secret.encode("utf-8"),
+        payload_b64.encode("ascii"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def verify_admin_credentials(
+    username: str = "",
+    password: str = "",
+    token: str = "",
+) -> bool:
+    """Verify admin login credentials using constant-time comparisons."""
+    cleaned_token = token.strip()
+    if settings.admin_token and cleaned_token:
+        if hmac.compare_digest(cleaned_token, settings.admin_token):
+            return True
+
+    if not settings.admin_password:
+        return False
+
+    cleaned_password = password.strip()
+    if not cleaned_password:
+        return False
+
+    if settings.admin_username:
+        cleaned_user = username.strip()
+        user_ok = hmac.compare_digest(cleaned_user, settings.admin_username)
+        pass_ok = hmac.compare_digest(cleaned_password, settings.admin_password)
+        return user_ok and pass_ok
+
+    return hmac.compare_digest(cleaned_password, settings.admin_password)
+
+
+def hash_password(password: str) -> str:
+    """Hash a user password with stdlib scrypt and random 16-byte salt."""
+    salt = secrets.token_bytes(16)
+    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=2**14, r=8, p=1, dklen=32)
+    return f"scrypt$16384$8$1${_b64url_encode(salt)}${_b64url_encode(dk)}"
+
+
+def verify_password(password: str, stored_hash: str | None) -> bool:
+    """Verify a password against a stored scrypt hash using constant-time comparison."""
+    if not password or not stored_hash:
+        return False
+    try:
+        parts = stored_hash.split("$")
+        if len(parts) != 6 or parts[0] != "scrypt":
+            return False
+        n, r, p = int(parts[1]), int(parts[2]), int(parts[3])
+        salt = _b64url_decode(parts[4])
+        expected = _b64url_decode(parts[5])
+        actual = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=len(expected))
+        return hmac.compare_digest(actual, expected)
+    except Exception:
+        return False
+
+
+def create_session_token(*, role: str = "admin", user_id: str | None = None) -> tuple[str, str]:
+    """Create a signed session token (for env-admin or registered user) and matching CSRF token."""
+    now = int(time.time())
+    csrf_token = secrets.token_urlsafe(24)
+    payload: dict[str, Any] = {
+        "sub": user_id if user_id else "admin",
+        "role": "admin" if role == "admin" else "user",
+        "uid": user_id,
+        "iat": now,
+        "exp": now + settings.session_ttl_seconds,
+        "csrf": csrf_token,
+    }
+    payload_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    signature = _sign(payload_b64)
+    return f"{payload_b64}.{signature}", csrf_token
+
+
+def decode_session_token(token: str | None) -> dict[str, Any] | None:
+    """Decode and validate signature + expiration of a session token (admin or user)."""
+    if not token or "." not in token:
+        return None
+    parts = token.split(".", 1)
+    if len(parts) != 2:
+        return None
+    payload_b64, sig = parts
+    expected = _sign(payload_b64)
+    if not hmac.compare_digest(sig, expected):
+        return None
+    try:
+        payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+    except Exception:
+        return None
+    if not payload.get("sub"):
+        return None
+    if int(payload.get("exp", 0)) < int(time.time()):
+        return None
+    # Backwards compatibility for legacy admin tokens without explicit role field
+    if "role" not in payload:
+        payload["role"] = "admin" if payload.get("sub") == "admin" else "user"
+    return payload
+
+
+def extract_session(conn: Request | WebSocket) -> tuple[dict[str, Any] | None, str]:
+    """Extract any valid session (user or admin) from httpOnly cookie, Authorization Bearer, or WS query token."""
+    cookie_token = conn.cookies.get(SESSION_COOKIE_NAME)
+    if cookie_token:
+        payload = decode_session_token(cookie_token)
+        if payload:
+            return payload, "cookie"
+
+    auth_header = conn.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        bearer_token = auth_header[7:].strip()
+        payload = decode_session_token(bearer_token)
+        if payload:
+            return payload, "bearer"
+
+    query_token = conn.query_params.get("token") if hasattr(conn, "query_params") else None
+    if query_token:
+        payload = decode_session_token(query_token.strip())
+        if payload:
+            return payload, "bearer"
+
+    return None, "none"
+
+
+def extract_admin_session(request: Request) -> tuple[dict[str, Any] | None, str]:
+    """Extract an admin-privileged session (either env-admin or user with role='admin')."""
+    payload, mode = extract_session(request)
+    if payload and payload.get("role") == "admin":
+        return payload, mode
+    return None, "none"
+
+
+def _enforce_csrf_if_cookie(request: Request, payload: dict[str, Any], mode: str) -> None:
+    if mode == "cookie" and request.method.upper() not in {"GET", "HEAD", "OPTIONS"}:
+        csrf_header = request.headers.get("X-CSRF-Token", "").strip()
+        expected_csrf = str(payload.get("csrf", ""))
+        if not csrf_header or not expected_csrf or not hmac.compare_digest(csrf_header, expected_csrf):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Недійсний CSRF-токен. Оновіть сторінку та спробуйте ще раз.",
+            )
+
+
+def require_user(request: Request) -> dict[str, Any]:
+    """FastAPI dependency requiring an authenticated registered participant (with CSRF on mutations)."""
+    payload, mode = extract_session(request)
+    if not payload or not payload.get("uid"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Потрібен вхід у профіль учасника",
+        )
+    _enforce_csrf_if_cookie(request, payload, mode)
+    return payload
+
+
+def require_authenticated(request: Request) -> dict[str, Any]:
+    """FastAPI dependency allowing either a registered participant or an env-admin (with CSRF on mutations)."""
+    payload, mode = extract_session(request)
+    if not payload or (not payload.get("uid") and payload.get("role") != "admin"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Потрібен вхід у профіль учасника",
+        )
+    _enforce_csrf_if_cookie(request, payload, mode)
+    return payload
+
+
+def require_admin(request: Request) -> dict[str, Any]:
+    """FastAPI dependency enforcing admin authentication and CSRF checks on mutations."""
+    payload, mode = extract_admin_session(request)
+    if not payload:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Потрібна авторизація адміністратора",
+        )
+    _enforce_csrf_if_cookie(request, payload, mode)
+    return payload
+
+
+def get_client_ip(conn: Request | WebSocket) -> str:
+    """Resolve client IP respecting reverse-proxy headers when configured."""
+    if settings.trust_proxy_headers:
+        cf_ip = conn.headers.get("CF-Connecting-IP")
+        if cf_ip and cf_ip.strip():
+            return cf_ip.strip()
+        xff = conn.headers.get("X-Forwarded-For")
+        if xff:
+            first = xff.split(",")[0].strip()
+            if first:
+                return first
+    client = getattr(conn, "client", None)
+    return client.host if client and client.host else "unknown"
+
+
+def is_https_request(request: Request) -> bool:
+    if settings.trust_proxy_headers:
+        proto = request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
+        if proto == "https":
+            return True
+    return request.url.scheme == "https"
+
+
+def validate_client_id(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    if CLIENT_ID_RE.match(cleaned):
+        return cleaned
+    return None
+
+
+def get_client_id_from_request(request: Request) -> str | None:
+    return validate_client_id(request.headers.get("X-Client-Id"))
+
+
+def sanitize_filename(original_name: str, fallback_stem: str = "file") -> str:
+    """Strip directory components and dangerous characters while preserving extension."""
+    base = Path(original_name or "").name
+    stem = Path(base).stem.strip()
+    ext = Path(base).suffix.lower()
+    safe_stem = SAFE_FILENAME_RE.sub("_", stem).strip(" ._")
+    if not safe_stem:
+        safe_stem = fallback_stem
+    safe_stem = safe_stem[:140]
+    safe_ext = re.sub(r"[^a-z0-9.]", "", ext)[:12]
+    return f"{safe_stem}{safe_ext}"
+
+
+def ensure_within_dir(base_dir: Path, target_path: Path) -> Path:
+    """Ensure resolved target path is strictly inside base_dir (blocks path traversal)."""
+    resolved_base = base_dir.resolve()
+    resolved_target = target_path.resolve()
+    try:
+        resolved_target.relative_to(resolved_base)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Неприпустимий шлях до файлу") from exc
+    return resolved_target
+
+
+def validate_optional_url(raw: str | None, max_len: int = 500) -> str | None:
+    """Validate optional HTTP(S) URL and normalize empty strings to None."""
+    if raw is None:
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > max_len:
+        raise HTTPException(status_code=400, detail=f"Посилання занадто довге (макс. {max_len} символів)")
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise HTTPException(status_code=400, detail="Некоректний формат URL (потрібен http:// або https://)")
+    return cleaned
+
+
+def clean_optional_str(raw: str | None, max_len: int) -> str | None:
+    if raw is None:
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > max_len:
+        raise HTTPException(status_code=400, detail=f"Текст перевищує ліміт у {max_len} символів")
+    return cleaned
+
+
+class SlidingWindowRateLimiter:
+    """In-memory sliding window rate limiter keyed by clientId or IP."""
+
+    def __init__(self) -> None:
+        self._buckets: dict[str, deque[float]] = defaultdict(deque)
+
+    def check(self, key: str, limit: int, window_seconds: float) -> bool:
+        now = time.monotonic()
+        bucket = self._buckets[key]
+        cutoff = now - window_seconds
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+        if len(bucket) >= limit:
+            return False
+        bucket.append(now)
+        # Opportunistic cleanup to keep memory bounded
+        if len(self._buckets) > 4000:
+            stale_keys = [k for k, q in self._buckets.items() if not q or q[-1] < cutoff]
+            for k in stale_keys[:1000]:
+                self._buckets.pop(k, None)
+        return True
+
+    def enforce(self, key: str, limit: int, window_seconds: float, message: str | None = None) -> None:
+        if not self.check(key, limit, window_seconds):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=message or "Занадто багато запитів. Спробуйте трохи пізніше.",
+            )
+
+    def reset(self) -> None:
+        self._buckets.clear()
+
+
+rate_limiter = SlidingWindowRateLimiter()
