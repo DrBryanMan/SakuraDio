@@ -1,0 +1,6 @@
+{
+  "cooldownSeconds": 14400,
+  "animeCooldownSeconds": 900,
+  "activePlaylistId": null,
+  "activePlaylistMode": "shuffle"
+}

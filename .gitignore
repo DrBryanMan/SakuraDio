@@ -13,7 +13,8 @@ __pycache__/
 !.env.example
 
 # Runtime data (БД, медіа, секрети сесій)
-storage/
+sakuradio.db
+.session_secret
 *.db
 *.db-wal
 *.db-shm
