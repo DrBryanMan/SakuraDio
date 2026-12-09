@@ -1,4 +1,4 @@
-﻿"""Authentication endpoints: local user registration/login, Hikka OAuth, and fallback admin login."""
+"""Authentication endpoints: local user registration/login, Hikka OAuth, and fallback admin login."""
 
 from __future__ import annotations
 
@@ -91,7 +91,7 @@ async def register(
         f"register:{ip}",
         limit=6,
         window_seconds=300,
-        message="Р—Р°РЅР°РґС‚Рѕ Р±Р°РіР°С‚Рѕ СЂРµС”СЃС‚СЂР°С†С–Р№. Р—Р°С‡РµРєР°Р№С‚Рµ РєС–Р»СЊРєР° С…РІРёР»РёРЅ.",
+        message="Занадто багато реєстрацій. Зачекайте кілька хвилин.",
     )
     user = await register_local_user(session, username=body.username, password=body.password)
     await session.commit()
@@ -111,7 +111,7 @@ async def login(
         f"login:{ip}",
         limit=12,
         window_seconds=300,
-        message="Р—Р°РЅР°РґС‚Рѕ Р±Р°РіР°С‚Рѕ СЃРїСЂРѕР± РІС…РѕРґСѓ. Р—Р°С‡РµРєР°Р№С‚Рµ 5 С…РІРёР»РёРЅ.",
+        message="Занадто багато спроб входу. Зачекайте 5 хвилин.",
     )
 
     # 1. Try local registered user account when username + password provided
@@ -143,7 +143,7 @@ async def login(
     logger.warning("Failed login attempt from %s", ip)
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="РќРµРІС–СЂРЅРёР№ РЅС–РєРЅРµР№Рј, РїР°СЂРѕР»СЊ Р°Р±Рѕ С‚РѕРєРµРЅ",
+        detail="Невірний нікнейм, пароль або токен",
     )
 
 
@@ -226,6 +226,5 @@ async def hikka_oauth_callback(
         _set_session_cookie(request, redir, token)
         return redir
     except HTTPException as exc:
-        msg = quote(str(exc.detail or "РџРѕРјРёР»РєР° РІС…РѕРґСѓ С‡РµСЂРµР· Hikka"))
+        msg = quote(str(exc.detail or "Помилка входу через Hikka"))
         return RedirectResponse(url=f"{target_base}/?auth_error={msg}", status_code=302)
-

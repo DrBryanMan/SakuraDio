@@ -1,4 +1,4 @@
-﻿"""Application settings loaded from environment variables and .env."""
+"""Application settings loaded from environment variables and .env."""
 
 from __future__ import annotations
 
@@ -81,7 +81,7 @@ class Settings:
     hikka_client_reference: str = field(default_factory=lambda: os.getenv("HIKKA_CLIENT_REFERENCE", "").strip())
     hikka_client_secret: str = field(default_factory=lambda: os.getenv("HIKKA_CLIENT_SECRET", "").strip())
     public_app_url: str = field(default_factory=lambda: os.getenv("PUBLIC_APP_URL", "").strip().rstrip("/"))
-    # Публічна адреса, на яку повертає Hikka OAuth (напр. https://sakuradio.okashi.ceo). Має пріоритет над PUBLIC_APP_URL.
+    # Публічна адреса для Hikka OAuth (напр. https://sakuradio.okashi.ceo). Пріоритетніша за PUBLIC_APP_URL.
     callback_url: str = field(default_factory=lambda: os.getenv("CALLBACK_URL", "").strip().rstrip("/"))
     session_secret: str = field(
         default_factory=lambda: _load_or_create_secret((PROJECT_ROOT / "storage").resolve())
@@ -126,4 +126,3 @@ class Settings:
 
 
 settings = Settings()
-
