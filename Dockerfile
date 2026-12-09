@@ -17,6 +17,7 @@ COPY . .
 
 EXPOSE 8000
 
-CMD ["python", "server.py"]
+# --no-venv: залежності вже встановлені в образі, .venv на старті не створюємо
+CMD ["python", "server.py", "--no-venv"]
 
 
