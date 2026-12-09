@@ -22,9 +22,6 @@
       DATABASE_URL: 'postgresql+asyncpg://${POSTGRES_USER:?задайте POSTGRES_USER}:${POSTGRES_PASSWORD:?задайте POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:?задайте POSTGRES_DB}'
     volumes:
       - sakuradio_storage:/app/storage
-    depends_on:
-      postgres:
-        condition: service_healthy
 
   backup:
     image: sakuradio:latest
