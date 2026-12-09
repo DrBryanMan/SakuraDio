@@ -5,23 +5,21 @@
     container_name: sakuradio
     restart: unless-stopped
     image: sakuradio:latest
-    ports:
-      - "${PORT:-8000}:8000"
     environment:
-      HOST: "0.0.0.0"
-      PORT: "8000"
-      ADMIN_USERNAME: "${ADMIN_USERNAME:-}"
-      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?задайте ADMIN_PASSWORD}"
-      ADMIN_TOKEN: "${ADMIN_TOKEN:-}"
-      ADMIN_HIKKA_USERNAME: "${ADMIN_HIKKA_USERNAME:-}"
-      HIKKA_CLIENT_REFERENCE: "${HIKKA_CLIENT_REFERENCE:-}"
-      HIKKA_CLIENT_SECRET: "${HIKKA_CLIENT_SECRET:-}"
-      PUBLIC_APP_URL: "${PUBLIC_APP_URL:-}"
-      SESSION_SECRET: "${SESSION_SECRET:-}"
-      CORS_ORIGINS: "${CORS_ORIGINS:-*}"
-      TRUST_PROXY_HEADERS: "true"
-      MEDIA_DIR: "/app/storage/media"
-      DATABASE_URL: "postgresql+asyncpg://${POSTGRES_USER:?задайте POSTGRES_USER}:${POSTGRES_PASSWORD:?задайте POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:?задайте POSTGRES_DB}"
+      HOST: '0.0.0.0'
+      PORT: '8000'
+      ADMIN_USERNAME: '${ADMIN_USERNAME:-}'
+      ADMIN_PASSWORD: '${ADMIN_PASSWORD:?задайте ADMIN_PASSWORD}'
+      ADMIN_TOKEN: '${ADMIN_TOKEN:-}'
+      ADMIN_HIKKA_USERNAME: '${ADMIN_HIKKA_USERNAME:-}'
+      HIKKA_CLIENT_REFERENCE: '${HIKKA_CLIENT_REFERENCE:-}'
+      HIKKA_CLIENT_SECRET: '${HIKKA_CLIENT_SECRET:-}'
+      PUBLIC_APP_URL: '${PUBLIC_APP_URL:-}'
+      SESSION_SECRET: '${SESSION_SECRET:-}'
+      CORS_ORIGINS: '${CORS_ORIGINS:-*}'
+      TRUST_PROXY_HEADERS: 'true'
+      MEDIA_DIR: '/app/storage/media'
+      DATABASE_URL: 'postgresql+asyncpg://${POSTGRES_USER:?задайте POSTGRES_USER}:${POSTGRES_PASSWORD:?задайте POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:?задайте POSTGRES_DB}'
     volumes:
       - sakuradio_storage:/app/storage
     depends_on:
@@ -54,12 +52,10 @@
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
-    ports:
-      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}']
       interval: 5s
       timeout: 5s
       retries: 12
