@@ -28,6 +28,24 @@
       postgres:
         condition: service_healthy
 
+  backup:
+    image: sakuradio:latest
+    container_name: sakuradio_backup
+    restart: unless-stopped
+    command: ["python", "scripts/backup.py", "--loop"]
+    environment:
+      DATABASE_URL: "postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}"
+      BACKUP_TELEGRAM_BOT_TOKEN: "${BACKUP_TELEGRAM_BOT_TOKEN:-}"
+      BACKUP_TELEGRAM_CHAT_ID: "${BACKUP_TELEGRAM_CHAT_ID:-}"
+      BACKUP_INTERVAL_HOURS: "${BACKUP_INTERVAL_HOURS:-24}"
+      BACKUP_KEEP: "${BACKUP_KEEP:-14}"
+      BACKUP_DIR: "/backups"
+    volumes:
+      - ./backups:/backups
+    depends_on:
+      sakuradio:
+        condition: service_started
+
   postgres:
     image: postgres:16-alpine
     container_name: sakuradio_postgres
@@ -50,3 +68,4 @@
 volumes:
   sakuradio_storage:
   postgres_data:
+

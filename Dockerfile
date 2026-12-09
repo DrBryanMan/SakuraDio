@@ -7,7 +7,7 @@ WORKDIR /app
 
 # ffmpeg потрібен yt-dlp для обробки аудіо
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg \
+    && apt-get install -y --no-install-recommends ffmpeg postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
@@ -18,3 +18,4 @@ COPY . .
 EXPOSE 8000
 
 CMD ["python", "server.py"]
+

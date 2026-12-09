@@ -39,3 +39,5 @@ PROMPT.md
 .vscode/
 .DS_Store
 Thumbs.db
+
+backups/
