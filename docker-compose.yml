@@ -20,7 +20,7 @@
       CORS_ORIGINS: '${CORS_ORIGINS:-*}'
       TRUST_PROXY_HEADERS: 'true'
       MEDIA_DIR: '/app/storage/media'
-      DATABASE_URL: 'sqlite+aiosqlite:////app/storage/sakuradio.db'
+      DATABASE_URL: ${DATABASE_URL}
     volumes:
       - sakuradio_storage:/app/storage
 
@@ -30,7 +30,7 @@
     restart: unless-stopped
     command: ['python', 'scripts/backup.py', '--loop']
     environment:
-      DATABASE_URL: 'sqlite+aiosqlite:////app/storage/sakuradio.db'
+      DATABASE_URL: ${DATABASE_URL}
       BACKUP_TELEGRAM_BOT_TOKEN: '${BACKUP_TELEGRAM_BOT_TOKEN:-}'
       BACKUP_TELEGRAM_CHAT_ID: '${BACKUP_TELEGRAM_CHAT_ID:-}'
       BACKUP_INTERVAL_HOURS: '${BACKUP_INTERVAL_HOURS:-24}'
@@ -43,5 +43,3 @@
 
 volumes:
   sakuradio_storage:
-
-
