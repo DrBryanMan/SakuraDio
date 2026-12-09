@@ -1,4 +1,4 @@
-"""Authentication endpoints: local user registration/login, Hikka OAuth, and fallback admin login."""
+﻿"""Authentication endpoints: local user registration/login, Hikka OAuth, and fallback admin login."""
 
 from __future__ import annotations
 
@@ -91,7 +91,7 @@ async def register(
         f"register:{ip}",
         limit=6,
         window_seconds=300,
-        message="Занадто багато реєстрацій. Зачекайте кілька хвилин.",
+        message="Р—Р°РЅР°РґС‚Рѕ Р±Р°РіР°С‚Рѕ СЂРµС”СЃС‚СЂР°С†С–Р№. Р—Р°С‡РµРєР°Р№С‚Рµ РєС–Р»СЊРєР° С…РІРёР»РёРЅ.",
     )
     user = await register_local_user(session, username=body.username, password=body.password)
     await session.commit()
@@ -111,7 +111,7 @@ async def login(
         f"login:{ip}",
         limit=12,
         window_seconds=300,
-        message="Занадто багато спроб входу. Зачекайте 5 хвилин.",
+        message="Р—Р°РЅР°РґС‚Рѕ Р±Р°РіР°С‚Рѕ СЃРїСЂРѕР± РІС…РѕРґСѓ. Р—Р°С‡РµРєР°Р№С‚Рµ 5 С…РІРёР»РёРЅ.",
     )
 
     # 1. Try local registered user account when username + password provided
@@ -143,7 +143,7 @@ async def login(
     logger.warning("Failed login attempt from %s", ip)
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Невірний нікнейм, пароль або токен",
+        detail="РќРµРІС–СЂРЅРёР№ РЅС–РєРЅРµР№Рј, РїР°СЂРѕР»СЊ Р°Р±Рѕ С‚РѕРєРµРЅ",
     )
 
 
@@ -165,6 +165,7 @@ async def hikka_oauth_config() -> dict:
     return {
         "enabled": hikka_oauth_enabled(),
         "authorizeUrl": build_hikka_authorize_url(),
+        "callbackUrl": f"{settings.callback_url}/api/auth/hikka/callback" if settings.callback_url else None,
     }
 
 
@@ -205,7 +206,7 @@ async def hikka_oauth_callback(
     session: AsyncSession = Depends(get_session),
 ) -> RedirectResponse:
     """Direct backend redirect endpoint option for Hikka OAuth App settings."""
-    target_base = settings.public_app_url or ""
+    target_base = settings.callback_url or settings.public_app_url or ""
     if not reference.strip():
         return RedirectResponse(url=f"{target_base}/?auth_error=missing_reference", status_code=302)
     try:
@@ -225,5 +226,6 @@ async def hikka_oauth_callback(
         _set_session_cookie(request, redir, token)
         return redir
     except HTTPException as exc:
-        msg = quote(str(exc.detail or "Помилка входу через Hikka"))
+        msg = quote(str(exc.detail or "РџРѕРјРёР»РєР° РІС…РѕРґСѓ С‡РµСЂРµР· Hikka"))
         return RedirectResponse(url=f"{target_base}/?auth_error={msg}", status_code=302)
+

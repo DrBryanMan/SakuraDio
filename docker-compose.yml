@@ -15,6 +15,7 @@
       HIKKA_CLIENT_REFERENCE: '${HIKKA_CLIENT_REFERENCE:-}'
       HIKKA_CLIENT_SECRET: '${HIKKA_CLIENT_SECRET:-}'
       PUBLIC_APP_URL: '${PUBLIC_APP_URL:-}'
+      CALLBACK_URL: '${CALLBACK_URL:-}'
       SESSION_SECRET: '${SESSION_SECRET:-}'
       CORS_ORIGINS: '${CORS_ORIGINS:-*}'
       TRUST_PROXY_HEADERS: 'true'
@@ -42,4 +43,5 @@
 
 volumes:
   sakuradio_storage:
+
 
