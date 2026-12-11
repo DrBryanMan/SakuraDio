@@ -235,6 +235,18 @@ export function resolveOrderMessageLiveState(orderMsg, radioState) {
   };
 }
 
+/** Whether adjacent text messages have the same identifiable author. */
+export function canGroupChatMessages(previous, current) {
+  if (!previous || !current || previous.kind !== "text" || current.kind !== "text") return false;
+  if (previous.username || current.username) {
+    return Boolean(previous.username && current.username &&
+      previous.username.toLowerCase() === current.username.toLowerCase());
+  }
+  const nick = String(previous.nick || "").trim().toLowerCase();
+  return Boolean(nick && nick !== "анонім" && nick === String(current.nick || "").trim().toLowerCase() &&
+    previous.avatarHue === current.avatarHue && previous.isMine === current.isMine);
+}
+
 /**
  * Classify transitions between previously rendered chat message IDs and incoming IDs
  * so live appends and deletions animate cleanly without full-feed rebuilds.

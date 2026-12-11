@@ -16,6 +16,7 @@ from backend.config import settings
 from backend.db.database import async_session_factory, init_db
 from backend.routers import admin, auth, importers, media, playlists, public, users, ws
 from backend.services.radio import radio_engine
+from backend.services.chat import delete_expired_chat_messages
 from backend.services.stats import backfill_legacy_order_events
 from backend.services.premium_notifications import send_premium_expiry_reminders
 
@@ -41,13 +42,19 @@ async def lifespan(_app: FastAPI):
         )
     await radio_engine.start()
     reminder_task = asyncio.create_task(_premium_reminder_loop())
+    chat_cleanup_task = asyncio.create_task(_chat_cleanup_loop())
     logger.info("SakuraDio started on http://%s:%s", settings.host, settings.port)
     try:
         yield
     finally:
         reminder_task.cancel()
+        chat_cleanup_task.cancel()
         try:
             await reminder_task
+        except asyncio.CancelledError:
+            pass
+        try:
+            await chat_cleanup_task
         except asyncio.CancelledError:
             pass
         await radio_engine.stop()
@@ -60,6 +67,21 @@ async def _premium_reminder_loop() -> None:
             await send_premium_expiry_reminders()
         except Exception as exc:
             logger.warning("Premium reminder job failed: %s", exc)
+        await asyncio.sleep(3600)
+
+
+async def _chat_cleanup_loop() -> None:
+    while True:
+        try:
+            async with async_session_factory() as session:
+                deleted_ids = await delete_expired_chat_messages(session, retention_days=settings.chat_retention_days)
+                await session.commit()
+            for message_id in deleted_ids:
+                await radio_engine.broadcast_chat_delete(message_id)
+            if deleted_ids:
+                logger.info("Deleted %d expired chat messages", len(deleted_ids))
+        except Exception:
+            logger.exception("Chat history cleanup failed")
         await asyncio.sleep(3600)
 
 

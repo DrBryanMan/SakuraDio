@@ -49,6 +49,7 @@ import {
 import {
   applyGuestNickUpdateToMessages,
   applyMentionReplacement,
+  canGroupChatMessages,
   diffChatMessageIds,
   filterRoomUsersForMention,
   findMentionContext,
@@ -58,6 +59,18 @@ import {
   resolveOrderMessageLiveState,
   splitTextWithMentions,
 } from "../../docs/js/core/chat-logic.js";
+
+test("chat grouping joins consecutive messages by the same identifiable author", () => {
+  const msg = { kind: "text", username: "Sakura", nick: "Sakura", isMine: false };
+  assert.equal(canGroupChatMessages(msg, { ...msg, username: "sakura" }), true);
+  assert.equal(canGroupChatMessages(msg, { ...msg, username: "other" }), false);
+  assert.equal(canGroupChatMessages(msg, { ...msg, kind: "order" }), false);
+  assert.equal(canGroupChatMessages(null, msg), false);
+  const guest = { kind: "text", username: null, nick: "Guest", avatarHue: 42, isMine: false };
+  assert.equal(canGroupChatMessages(guest, { ...guest }), true);
+  assert.equal(canGroupChatMessages(guest, { ...guest, avatarHue: 43 }), false);
+  assert.equal(canGroupChatMessages({ ...guest, nick: "Анонім" }, { ...guest, nick: "Анонім" }), false);
+});
 import { diffQueueDeck, MAX_DECK_CARDS } from "../../docs/js/core/queue-deck-logic.js";
 import { filterAndSortUsers, filterTopStatsItems } from "../../docs/js/core/stats-logic.js";
 import {

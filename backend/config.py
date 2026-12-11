@@ -87,6 +87,7 @@ class Settings:
         default_factory=lambda: _load_or_create_secret((PROJECT_ROOT / "storage").resolve())
     )
     session_ttl_seconds: int = field(default_factory=lambda: _env_int("SESSION_TTL_SECONDS", 7 * 86400))
+    chat_retention_days: int = field(default_factory=lambda: max(1, _env_int("CHAT_RETENTION_DAYS", 7)))
     cors_origins_raw: str = field(default_factory=lambda: os.getenv("CORS_ORIGINS", "*").strip() or "*")
     trust_proxy_headers: bool = field(default_factory=lambda: _env_bool("TRUST_PROXY_HEADERS", True))
     cooldown_seconds: int = field(default_factory=lambda: _env_int("COOLDOWN_SECONDS", 600))

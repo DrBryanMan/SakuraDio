@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import pytest
+from datetime import datetime, timedelta, timezone
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from backend.db.models import Anime, User
+from backend.db.models import Anime, ChatMessage, User
+from backend.db.database import create_engine_for_url, init_db
 from backend.services.catalog import upsert_anime_track
-from backend.services.chat import extract_room_mentions, sanitize_chat_text
+from backend.services.chat import delete_expired_chat_messages, extract_room_mentions, sanitize_chat_text
 from backend.services.radio import RadioError
 
 
@@ -19,6 +23,26 @@ class FakeWS:
 
     async def close(self) -> None:
         pass
+
+
+@pytest.mark.asyncio
+async def test_expired_chat_cleanup_preserves_messages_within_retention():
+    now = datetime(2026, 12, 11, 12, tzinfo=timezone.utc)
+    engine = create_engine_for_url("sqlite+aiosqlite:///:memory:")
+    await init_db(engine)
+    async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+        old = ChatMessage(kind="text", nick="A", text="old", created_at=now - timedelta(days=7, seconds=1))
+        boundary = ChatMessage(kind="text", nick="A", text="boundary", created_at=now - timedelta(days=7))
+        recent = ChatMessage(kind="playlist", nick="A", text="recent", created_at=now - timedelta(days=1))
+        session.add_all([old, boundary, recent])
+        await session.flush()
+        old_id, boundary_id, recent_id = old.id, boundary.id, recent.id
+        deleted = await delete_expired_chat_messages(session, retention_days=7, now=now)
+        await session.commit()
+        assert deleted == [old_id]
+        remaining = set((await session.execute(select(ChatMessage.id))).scalars())
+        assert remaining == {boundary_id, recent_id}
+    await engine.dispose()
 
 
 def test_extract_room_mentions_handles_spaces_cyrillic_and_boundaries():

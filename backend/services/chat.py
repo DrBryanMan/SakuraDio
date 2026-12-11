@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import desc, or_, select
+from sqlalchemy import delete, desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -309,6 +309,15 @@ async def delete_chat_message_by_id(session: AsyncSession, message_id: str) -> b
     await session.delete(msg)
     await session.flush()
     return True
+
+
+async def delete_expired_chat_messages(session: AsyncSession, *, retention_days: int, now: datetime | None = None) -> list[str]:
+    """Remove expired chat history and return IDs for connected clients."""
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=max(1, retention_days))
+    result = await session.execute(
+        delete(ChatMessage).where(ChatMessage.created_at < cutoff).returning(ChatMessage.id)
+    )
+    return list(result.scalars())
 
 
 async def delete_finished_order_chat_messages(

@@ -3043,12 +3043,12 @@ a.badge.anime-badge-link:hover {
 
 /* Individual messages */
 .chat-msg {
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 10px;
   padding: 8px 10px;
   border-radius: var(--r-card);
-  border: 1px solid transparent;
   transition: background var(--dur-fast) linear, border-color var(--dur-fast) linear;
 }
 .chat-msg:hover {
@@ -3079,6 +3079,20 @@ a.badge.anime-badge-link:hover {
   gap: 6px;
   min-width: 0;
 }
+.chat-msg-author { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.chat-msg.has-group-next { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.chat-msg.is-group-continuation {
+  margin-top: -10px;
+  padding-top: 3px;
+  padding-left: 52px;
+  border-top-color: transparent;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+.chat-msg.is-group-continuation .chat-msg-avatar,
+.chat-msg.is-group-continuation .chat-msg-author { display: none; }
+.chat-msg.is-group-continuation .chat-msg-head { position: absolute; top: 3px; right: 58px; }
+.chat-msg.is-group-continuation:has(> .chat-msg-time) .chat-msg-text { padding-right: 104px; }
 .chat-author-name {
   font: var(--t-body-strong);
   font-size: 0.84375rem;
@@ -3100,11 +3114,15 @@ a.chat-author-name:hover {
   font-size: 0.6875rem;
 }
 .chat-msg-time {
+  position: absolute;
+  right: 10px;
+  bottom: 6px;
   font-size: 0.72rem;
   color: var(--text-3);
-  margin-left: 2px;
-  flex: none;
 }
+.chat-msg:has(> .chat-msg-time) .chat-msg-text { padding-right: 48px; }
+.chat-msg.chat-msg-order:has(> .chat-msg-time),
+.chat-msg.chat-msg-playlist:has(> .chat-msg-time) { padding-bottom: 26px; }
 .chat-msg-actions {
   margin-left: auto;
   display: inline-flex;
@@ -3785,6 +3803,7 @@ a.chat-room-user-name:hover {
   .proposal-form { padding: 0 12px 14px; }
   .chat-feed { padding: 10px; gap: 8px; }
   .chat-msg { padding: 7px 8px; gap: 8px; }
+  .chat-msg.is-group-continuation { margin-top: -8px; padding-top: 3px; padding-left: 48px; }
   .chat-msg-head { flex-wrap: wrap; row-gap: 2px; }
   .chat-composer { padding: 8px 10px; }
   .fav-list-host { padding: 0 10px 12px; }

@@ -481,7 +481,7 @@
 .page {
   max-width: 1320px;
   margin: 0 auto;
-  padding: 26px 36px 124px; /* room for floating player bar + queue dock */
+  padding: 20px 36px 20px; /* room for floating player bar + queue dock */
   display: grid;
   gap: 22px;
 }

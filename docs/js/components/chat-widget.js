@@ -6,6 +6,7 @@ import { mediaUrl } from "../core/config.js";
 import { apiRequest } from "../core/api.js";
 import {
   applyMentionReplacement,
+  canGroupChatMessages,
   diffChatMessageIds,
   filterRoomUsersForMention,
   findMentionContext,
@@ -441,7 +442,6 @@ export function mountChatWidget(
             renderAuthorName(msg.nick, msg.username),
             h("span", { class: "chat-order-verb" }, ` ${t.chat.orderBanner}`),
           ),
-          h("span", { class: "chat-msg-time num" }, formatClock(msg.createdAt)),
           h("div", { class: "chat-msg-actions" }, replyMentionBtn, deleteBtn),
         ),
         h(
@@ -471,6 +471,7 @@ export function mountChatWidget(
           ),
         ),
         footerEl,
+        h("span", { class: "chat-msg-time num" }, formatClock(msg.createdAt)),
       );
     }
 
@@ -496,7 +497,6 @@ export function mountChatWidget(
             renderAuthorName(msg.nick, msg.username),
             h("span", { class: "chat-order-verb" }, ` ${t.chat.playlistBanner}`),
           ),
-          h("span", { class: "chat-msg-time num" }, formatClock(msg.createdAt)),
           h("div", { class: "chat-msg-actions" }, replyMentionBtn, deleteBtn),
         ),
         h(
@@ -542,6 +542,7 @@ export function mountChatWidget(
             "Відкрити плейлист",
           ),
         ),
+        h("span", { class: "chat-msg-time num" }, formatClock(msg.createdAt)),
       );
     }
 
@@ -588,13 +589,14 @@ export function mountChatWidget(
         h(
           "div",
           { class: "chat-msg-head" },
-          renderAuthorName(msg.nick, msg.username),
-          msg.role === "admin" ? h("span", { class: "badge accent chat-role-badge" }, "Адмін") : null,
-          h("span", { class: "chat-msg-time num" }, formatClock(msg.createdAt)),
+          h("span", { class: "chat-msg-author" },
+            renderAuthorName(msg.nick, msg.username),
+            msg.role === "admin" ? h("span", { class: "badge accent chat-role-badge" }, "Адмін") : null),
           h("div", { class: "chat-msg-actions" }, replyMentionBtn, deleteBtn),
         ),
         h("p", { class: "chat-msg-text" }, ...textNodes),
       ),
+      h("span", { class: "chat-msg-time num" }, formatClock(msg.createdAt)),
     );
   };
 
@@ -676,6 +678,16 @@ export function mountChatWidget(
     jumpBottomBtn.hidden = true;
   };
 
+  const syncMessageGroups = () => {
+    const messages = store.chat.messages || [];
+    messages.forEach((msg, index) => {
+      const row = renderedEls.get(msg.id);
+      if (!row) return;
+      row.classList.toggle("is-group-continuation", canGroupChatMessages(messages[index - 1], msg));
+      row.classList.toggle("has-group-next", canGroupChatMessages(msg, messages[index + 1]));
+    });
+  };
+
   const patchRenderedMessages = (ids) => {
     if (!Array.isArray(ids) || !ids.length) return;
     const msgById = new Map((store.chat.messages || []).map((m) => [m.id, m]));
@@ -687,6 +699,7 @@ export function mountChatWidget(
       prevEl.replaceWith(nextEl);
       renderedEls.set(id, nextEl);
     }
+    syncMessageGroups();
   };
 
   const renderMessages = (incomingMsg = null) => {
@@ -729,6 +742,7 @@ export function mountChatWidget(
       }
       Promise.allSettled(exitTasks).then(() => {
         if (unmounted) return;
+        syncMessageGroups();
         if (renderedIds.length === 0 && !feedEl.querySelector(".chat-msg")) {
           renderEmptyFeed();
         }
@@ -749,6 +763,8 @@ export function mountChatWidget(
       });
       feedEl.replaceChildren(...rows);
     }
+
+    syncMessageGroups();
 
     const shouldStick = wasNearBottom || appendedAnyMine || Boolean(incomingMsg?.isMine);
     if (shouldStick) {
