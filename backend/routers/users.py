@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.database import get_session
 from backend.db.models import User
+from backend.schemas.api import PromoRedeemRequest
 from backend.services.radio import radio_engine
 from backend.services.security import extract_session, require_user
 from backend.services.users import (
@@ -21,8 +23,53 @@ from backend.services.users import (
     unlink_hikka_from_user,
     update_user_profile,
 )
+from backend.services.rewards import exchange_petals_for_premium, redeem_promo
 
 router = APIRouter(prefix="/api", tags=["users"])
+
+
+@router.get("/me/referrals")
+async def list_my_referrals(
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=50),
+    payload: dict = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    user_id = str(payload["uid"])
+    total = (await session.execute(select(func.count()).select_from(User).where(User.referred_by_user_id == user_id))).scalar_one()
+    users = (await session.execute(
+        select(User).where(User.referred_by_user_id == user_id)
+        .order_by(User.created_at.desc(), User.id.desc()).offset(offset).limit(limit)
+    )).scalars().all()
+    return {
+        "total": total,
+        "items": [{"username": user.username, "rewarded": user.referral_rewarded_at is not None} for user in users],
+        "hasMore": offset + len(users) < total,
+    }
+
+
+@router.post("/me/premium/exchange")
+async def exchange_my_petals(
+    payload: dict = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    user = await exchange_petals_for_premium(session, str(payload["uid"]))
+    await session.commit()
+    return {"ok": True, "user": serialize_user_brief(user, include_private=True)}
+
+
+@router.post("/me/promo")
+async def redeem_my_promo(
+    body: PromoRedeemRequest,
+    payload: dict = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    user = await session.get(User, str(payload["uid"]))
+    if not user:
+        raise HTTPException(status_code=404, detail="Профіль не знайдено")
+    promo = await redeem_promo(session, user, body.code)
+    await session.commit()
+    return {"ok": True, "promo": {"title": promo.title, "code": promo.code}, "user": serialize_user_brief(user, include_private=True)}
 
 
 @router.get("/users")

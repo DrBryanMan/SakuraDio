@@ -77,10 +77,14 @@ async def session_info(
         user = await session.get(User, str(payload["uid"]))
         if user is not None:
             promoted = sync_admin_role_from_env(user)
-            if promoted:
+            from backend.services.rewards import active_premium_tier, ensure_referral_code
+            needs_referral_code = not user.referral_code
+            if needs_referral_code:
+                await ensure_referral_code(session, user)
+            if promoted or needs_referral_code:
                 await session.commit()
             is_admin = user.role == "admin"
-            is_premium = user.role in {"premium", "admin"}
+            is_premium = bool(is_admin or active_premium_tier(user))
             # If user's DB role changed (e.g., promoted via ADMIN_HIKKA_USERNAME or premium), refresh signed token immediately!
             if payload.get("role") != user.role:
                 new_token, csrf_token = create_session_token(role=user.role, user_id=user.id)

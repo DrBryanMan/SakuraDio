@@ -986,7 +986,8 @@ test("hasPremiumAccess grants access only to premium users and admins", () => {
   assert.equal(hasPremiumAccess({ isAdmin: false, isPremium: false, user: null }), false);
   assert.equal(hasPremiumAccess({ isAdmin: false, isPremium: false, user: { role: "user" } }), false);
   assert.equal(hasPremiumAccess({ isAdmin: false, isPremium: true, user: { role: "premium" } }), true);
-  assert.equal(hasPremiumAccess({ isAdmin: false, isPremium: false, user: { role: "premium" } }), true);
+  assert.equal(hasPremiumAccess({ isAdmin: false, isPremium: false, user: { role: "premium" } }), false);
+  assert.equal(hasPremiumAccess({ isAdmin: false, isPremium: false, user: { role: "user", isPremium: true } }), true);
   assert.equal(hasPremiumAccess({ isAdmin: true, isPremium: false, user: null }), true);
 });
 

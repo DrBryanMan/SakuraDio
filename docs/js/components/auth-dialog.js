@@ -64,6 +64,8 @@ export function openAuthDialog({ initialTab = "login", reason = "", onSuccess = 
   });
 
   const confirmField = h("div", { class: "field" }, h("label", { class: "req" }, "Підтвердження пароля"), passConfirmInput);
+  const referralInput = h("input", { type: "text", class: "textbox", maxlength: 24, value: localStorage.getItem("sakuradio:referral-code") || "", placeholder: "Необов'язково" });
+  const referralField = h("div", { class: "field" }, h("label", null, "Реферальний код"), referralInput);
 
   const loginTabBtn = h("button", { type: "button", role: "tab" }, "Увійти");
   const regTabBtn = h("button", { type: "button", role: "tab" }, "Реєстрація");
@@ -74,6 +76,7 @@ export function openAuthDialog({ initialTab = "login", reason = "", onSuccess = 
     loginTabBtn.setAttribute("aria-selected", String(!isReg));
     regTabBtn.setAttribute("aria-selected", String(isReg));
     confirmField.hidden = !isReg;
+    referralField.hidden = !isReg;
     passConfirmInput.required = isReg;
     passInput.setAttribute("autocomplete", isReg ? "new-password" : "current-password");
     submitBtn.textContent = isReg ? "Створити профіль" : "Увійти";
@@ -120,7 +123,8 @@ export function openAuthDialog({ initialTab = "login", reason = "", onSuccess = 
     try {
       let data;
       if (tab === "register") {
-        data = await registerUser({ username, password });
+        data = await registerUser({ username, password, referralCode: referralInput.value.trim() || null });
+        localStorage.removeItem("sakuradio:referral-code");
         showToast(`Ласкаво просимо, ${data.user?.username || username}!`, "ok");
       } else {
         data = await loginAccount({ username, password, token: password });
@@ -148,6 +152,7 @@ export function openAuthDialog({ initialTab = "login", reason = "", onSuccess = 
     h("div", { class: "field" }, h("label", { class: "req" }, "Нікнейм"), userInput),
     h("div", { class: "field" }, h("label", { class: "req" }, "Пароль"), passInput),
     confirmField,
+    referralField,
   );
 
   const hikkaBtn = h(

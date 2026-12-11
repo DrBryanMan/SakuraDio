@@ -172,12 +172,13 @@ async def exchange_hikka_oauth_code(request_reference: str) -> dict[str, Any]:
 
 
 def serialize_user_brief(user: User, presence: str = "offline", *, include_private: bool = False) -> dict[str, Any]:
+    from backend.services.rewards import premium_payload
     data: dict[str, Any] = {
         "id": user.id,
         "username": user.username,
         "role": user.role,
         "isAdmin": user.role == "admin",
-        "isPremium": user.role in {"premium", "admin"},
+        "isPremium": bool(premium_payload(user)["premiumTier"] or user.role == "admin"),
         "avatar": user.avatar,
         "cover": user.cover,
         "hikkaUsername": user.hikka_username,
@@ -191,6 +192,7 @@ def serialize_user_brief(user: User, presence: str = "offline", *, include_priva
     }
     if include_private:
         data["login"] = user.login
+    data.update(premium_payload(user))
     return data
 
 
@@ -259,6 +261,8 @@ async def register_local_user(session: AsyncSession, *, username: str, password:
     )
     session.add(user)
     await session.flush()
+    from backend.services.rewards import ensure_referral_code
+    await ensure_referral_code(session, user)
     return user
 
 
@@ -325,6 +329,9 @@ async def upsert_hikka_user(session: AsyncSession, hikka_profile: dict[str, Any]
     )
     session.add(user)
     await session.flush()
+    from backend.services.rewards import ensure_referral_code, grant_hikka_bonus
+    await ensure_referral_code(session, user)
+    await grant_hikka_bonus(session, user)
     return user
 
 

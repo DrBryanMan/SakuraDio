@@ -16,10 +16,38 @@ class LoginRequest(BaseModel):
 class RegisterRequest(BaseModel):
     username: str = Field(min_length=2, max_length=30)
     password: str = Field(min_length=6, max_length=128)
+    referralCode: str | None = Field(default=None, max_length=24)
 
 
 class HikkaExchangeRequest(BaseModel):
     requestReference: str = Field(min_length=8, max_length=128)
+    referralCode: str | None = Field(default=None, max_length=24)
+
+
+class PromoRedeemRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=48)
+
+
+class AdminPremiumRequest(BaseModel):
+    tier: str = Field(min_length=1, max_length=20)
+    days: int = Field(default=30, ge=1, le=3660)
+
+
+class AdminBlossomRequest(BaseModel):
+    amount: int = Field(ge=-100000, le=100000)
+    reason: str | None = Field(default=None, max_length=240)
+
+
+class PromoCampaignRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=48)
+    title: str = Field(min_length=1, max_length=100)
+    blossomAmount: int = Field(default=0, ge=0, le=100000)
+    premiumTier: str | None = Field(default=None, max_length=20)
+    premiumDays: int = Field(default=0, ge=0, le=3660)
+    maxRedemptions: int | None = Field(default=None, ge=1)
+    startsAt: int | None = None
+    endsAt: int | None = None
+    isActive: bool = True
 
 
 class ProfileUpdateRequest(BaseModel):

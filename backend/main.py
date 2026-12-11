@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from backend.db.database import async_session_factory, init_db
 from backend.routers import admin, auth, importers, media, playlists, public, users, ws
 from backend.services.radio import radio_engine
 from backend.services.stats import backfill_legacy_order_events
+from backend.services.premium_notifications import send_premium_expiry_reminders
 
 logging.basicConfig(
     level=getattr(logging, settings.log_level, logging.INFO),
@@ -38,12 +40,27 @@ async def lifespan(_app: FastAPI):
             "ADMIN_PASSWORD is still set to default 'changeme'! Set a strong password in .env before tunneling."
         )
     await radio_engine.start()
+    reminder_task = asyncio.create_task(_premium_reminder_loop())
     logger.info("SakuraDio started on http://%s:%s", settings.host, settings.port)
     try:
         yield
     finally:
+        reminder_task.cancel()
+        try:
+            await reminder_task
+        except asyncio.CancelledError:
+            pass
         await radio_engine.stop()
         logger.info("SakuraDio stopped cleanly")
+
+
+async def _premium_reminder_loop() -> None:
+    while True:
+        try:
+            await send_premium_expiry_reminders()
+        except Exception as exc:
+            logger.warning("Premium reminder job failed: %s", exc)
+        await asyncio.sleep(3600)
 
 
 def create_app() -> FastAPI:

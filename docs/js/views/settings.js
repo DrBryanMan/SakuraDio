@@ -922,14 +922,13 @@ export function mountSettingsView(container) {
                   null,
                   canCustomizeVisualizer
                     ? `Активно: ${vizSummary} (${Math.round(vizCfg.intensity * 100)}%) — конструктор із ${VISUALIZER_PLACEMENTS.length} розташувань та ${VISUALIZER_STYLES.length} стилів`
-                    : `Конструктор із ${VISUALIZER_PLACEMENTS.length} розташувань та ${VISUALIZER_STYLES.length} стилів звучання — поки доступно лише для Premium та адміністраторів`,
+                    : `Спробуйте ${VISUALIZER_PLACEMENTS.length} розташувань та ${VISUALIZER_STYLES.length} стилів. Збереження доступне з Premium.`,
                 ),
               ),
               h(
                 "div",
                 { class: "setting-control" },
-                canCustomizeVisualizer
-                  ? h(
+                h(
                       "button",
                       {
                         type: "button",
@@ -938,17 +937,6 @@ export function mountSettingsView(container) {
                       },
                       "Налаштувати",
                       icon("chevronRight", "sm"),
-                    )
-                  : h(
-                      "button",
-                      {
-                        type: "button",
-                        class: "btn",
-                        title: t.visualizer.premiumRequired,
-                        onclick: () => showToast(t.visualizer.premiumRequired, "info"),
-                      },
-                      icon("lock", "sm"),
-                      "Лише Premium",
                     ),
               ),
             ),

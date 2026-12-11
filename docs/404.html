@@ -8,7 +8,7 @@
     (function () {
       var loc = window.location;
       var segments = loc.pathname.split("/").filter(Boolean);
-      var knownRoutes = ["catalog", "artists", "artist", "playlists", "chat", "requests", "users", "admin", "settings", "profile", "u", "auth"];
+      var knownRoutes = ["catalog", "artists", "artist", "playlists", "chat", "requests", "users", "admin", "premium", "settings", "profile", "u", "auth"];
       var baseSegments = [];
       for (var i = 0; i < segments.length; i++) {
         if (knownRoutes.indexOf(segments[i]) !== -1) break;

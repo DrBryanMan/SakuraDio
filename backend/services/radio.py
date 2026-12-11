@@ -81,7 +81,7 @@ class RadioError(Exception):
 
 
 def sort_queue_items(items: list[QueueItem]) -> list[QueueItem]:
-    """Sort queue by vote count DESC, then first vote timestamp ASC (PROMPT.md 3.1)."""
+    """Sort queue by frozen vote weight DESC, then first vote timestamp ASC."""
 
     def _first_vote_ts(item: QueueItem) -> float:
         if item.votes:
@@ -93,7 +93,7 @@ def sort_queue_items(items: list[QueueItem]) -> list[QueueItem]:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.timestamp()
 
-    return sorted(items, key=lambda item: (-len(item.votes), _first_vote_ts(item)))
+    return sorted(items, key=lambda item: (-sum(int(v.weight or 1) for v in item.votes), _first_vote_ts(item)))
 
 
 def select_random_track_id(
@@ -1009,6 +1009,8 @@ class RadioEngine:
                             requested_by_user_id=requested_by_user_id,
                         )
                         if requested_by is not None:
+                            from backend.services.rewards import reward_referral_on_play
+                            await reward_referral_on_play(session, requested_by_user_id)
                             self.current["playLogId"] = play_entry.id
                             await record_request_event(
                                 session,
@@ -1269,6 +1271,7 @@ class RadioEngine:
         user_id: str | None = None,
         target: str | None = None,
         message: str | None = None,
+        blossom: bool = False,
     ) -> dict[str, Any]:
         """Add a track request or vote to the queue following PROMPT.md section 3.1."""
         clean_nick = (nick or "").strip()[:30] or "Анонім"
@@ -1302,6 +1305,13 @@ class RadioEngine:
                         client_ip=client_ip,
                         requested_nick=nick,
                     )
+
+                if blossom and acting_user is None:
+                    raise RadioError("Голоси з пелюстками доступні лише зареєстрованим користувачам")
+                if blossom and int(acting_user.blossom_balance or 0) < 1:
+                    raise RadioError("Недостатньо пелюсток")
+                from backend.services.rewards import add_ledger, vote_weight
+                frozen_weight = vote_weight(acting_user) + (99 if blossom else 0)
 
                 track = await load_track_with_relations(session, track_id)
                 if not track:
@@ -1378,6 +1388,8 @@ class RadioEngine:
                             user_id=acting_user.id if acting_user else None,
                             client_ip=client_ip,
                             nick=clean_nick,
+                            weight=frozen_weight,
+                            is_blossom=blossom,
                         )
                     )
                     await session.flush()
@@ -1399,7 +1411,7 @@ class RadioEngine:
                         target=clean_target,
                         message=clean_message,
                         queue_position=initial_pos,
-                        votes_count=1,
+                        votes_count=frozen_weight,
                     )
                 else:
                     # Additional vote keeps first requester's dedication intact
@@ -1410,10 +1422,15 @@ class RadioEngine:
                             user_id=acting_user.id if acting_user else None,
                             client_ip=client_ip,
                             nick=clean_nick,
+                            weight=frozen_weight,
+                            is_blossom=blossom,
                         )
                     )
                     serialized = serialize_track(track)
                     event_text = f"@{clean_nick} підтримав «{serialized['title']}»"
+
+                if blossom and acting_user is not None:
+                    await add_ledger(session, acting_user, "blossom_spend", blossom_delta=-1, note=serialized["title"])
 
                 is_own_order = existing_item is None
                 if existing_item is not None and existing_item.votes:
@@ -1480,8 +1497,15 @@ class RadioEngine:
                 ).scalar_one_or_none()
                 vote_user_id = vote.user_id
                 vote_nick = vote.nick
+                was_blossom = bool(vote.is_blossom)
                 await session.delete(vote)
                 await session.flush()
+
+                if was_blossom and vote_user_id:
+                    user = await session.get(User, vote_user_id)
+                    if user:
+                        from backend.services.rewards import add_ledger
+                        await add_ledger(session, user, "blossom_refund", blossom_delta=1, note="Відкликано заявку")
 
                 await remove_pending_vote_request_log(
                     session,
@@ -1594,10 +1618,14 @@ class RadioEngine:
                                 (client_id and v.client_id == client_id)
                                 or (user_id and v.user_id == user_id)
                             ),
+                            "weight": int(v.weight or 1),
+                            "isBlossom": bool(v.is_blossom),
                         }
                         for v in ordered_votes
                     ],
-                    "votesCount": len(ordered_votes),
+                    "votesCount": sum(int(v.weight or 1) for v in ordered_votes),
+                    "votersCount": len(ordered_votes),
+                    "blossomBoosters": [v.user.username if v.user else v.nick for v in ordered_votes if v.is_blossom],
                     "requestedBy": (
                         first_user.username
                         if first_user
@@ -2256,9 +2284,14 @@ class RadioEngine:
                     user_id=user_id,
                     target=raw.get("target"),
                     message=raw.get("message"),
+                    blossom=bool(raw.get("blossom")),
                 )
+                if user_id:
+                    await ws.send_json({"type": "rewards_changed"})
             elif msg_type == "unvote":
                 await self.unvote(client_id=client_id, user_id=user_id)
+                if user_id:
+                    await ws.send_json({"type": "rewards_changed"})
             elif msg_type == "presence":
                 new_listening = bool(raw.get("listening"))
                 if meta.get("listening") != new_listening:

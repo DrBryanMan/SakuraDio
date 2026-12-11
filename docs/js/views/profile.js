@@ -489,7 +489,24 @@ export function mountProfileView(container, routeUsername = null) {
       ? h("div", { class: "profile-overview-grid" }, topTracksCard, recentCard)
       : recentCard;
 
-    return h("div", { class: "profile-tab-stack" }, activeBanner, overviewContent);
+    const ownUser = store.session.user && profileData.user?.id === store.session.user.id;
+    const signedUser = store.session.user;
+    const tierNames = { sakura: "Sakura", peony: "Peony", lotus: "Lotus" };
+    const expiresAt = Number(signedUser?.premiumExpiresAt || 0);
+    const activeTier = expiresAt > getServerNowMs() ? tierNames[signedUser?.premiumTier] : null;
+    const adminAccess = Boolean(store.session.isAdmin || signedUser?.isAdmin || signedUser?.role === "admin");
+    const rewardsCards = ownUser
+      ? h("div", { class: "profile-rewards-grid" }, h("section", { class: "card profile-blossom-card" },
+          h("div", { class: "profile-blossom-icon", "aria-hidden": "true" }, "🌸"),
+          h("div", { class: "profile-blossom-copy" }, h("h2", null, "Пелюстки"), h("p", null, "Запрошуйте друзів і отримуйте пелюстки разом."), h("button", { type: "button", class: "btn sm", onclick: () => navigate("/premium") }, "Запросити друзів")),
+          h("div", { class: "profile-blossom-balance" }, h("strong", null, String(signedUser.blossomBalance ?? 0)), h("span", null, "доступно"))),
+        h("section", { class: "card profile-blossom-card profile-premium-card" },
+          h("div", { class: "profile-blossom-icon profile-premium-icon", "aria-hidden": "true" }, icon("star")),
+          h("div", { class: "profile-blossom-copy" }, h("h2", null, activeTier ? `Premium · ${activeTier}` : "Premium"),
+            h("p", null, activeTier ? `Активний до ${new Date(expiresAt).toLocaleDateString("uk-UA")}` : adminAccess ? "Доступ адміністратора активний" : "Активуйте Premium за пелюстки та відкрийте нові можливості."),
+            h("button", { type: "button", class: "btn sm", onclick: () => navigate("/premium") }, activeTier || adminAccess ? "Про Premium" : "Переглянути Premium"))))
+      : null;
+    return h("div", { class: "profile-tab-stack" }, rewardsCards, activeBanner, overviewContent);
   };
 
   const renderFavoritesListOnly = () => {

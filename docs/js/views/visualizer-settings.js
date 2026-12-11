@@ -1,13 +1,12 @@
 /**
- * Visualizer Studio Settings subpage (/settings/visualizer) — Premium & Admin only.
- * Interactive 6 placements × 8 styles constructor + live 8-preset comparison gallery.
- * Changes apply immediately to the live SakuraDio player bar.
+ * Visualizer Studio Settings subpage (/settings/visualizer).
+ * Preview is available to everyone; saving requires Premium or admin access.
  */
 
 import { fmtDuration, h, icon, syncSliderFill } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
 import { mediaUrl } from "../core/config.js";
-import { store, subscribe } from "../core/store.js";
+import { hasPremiumAccess, store, subscribe } from "../core/store.js";
 import { navigate } from "../core/router.js";
 import { toggleListening } from "../core/audio.js";
 import {
@@ -32,7 +31,6 @@ import {
   getVisualizerFavorites,
   onVisualizerChange,
   PREVIEW_MOODS,
-  resetVisualizerConfig,
   toggleVisualizerFavorite,
   updateFrameFromSimulator,
   VISUALIZER_CURATED_PRESETS,
@@ -65,6 +63,7 @@ function createCoverArtMarkup(hue, seed = 0) {
 
 export function mountVisualizerSettingsView(container) {
   let config = getVisualizerConfig();
+  const applyDraft = (patch) => ({ ...config, ...patch });
   let favorites = getVisualizerFavorites();
   let previewMood = isLiveAudioPlaying() ? "live" : "op";
   let lastActiveSimMood = "op";
@@ -98,7 +97,7 @@ export function mountVisualizerSettingsView(container) {
       type: "button",
       class: "btn",
       onclick: () => {
-        config = resetVisualizerConfig();
+        config = { ...DEFAULT_VISUALIZER_CONFIG };
         syncUI();
         showToast("Візуалізатор скинуто до стандарту", "info");
       },
@@ -106,6 +105,31 @@ export function mountVisualizerSettingsView(container) {
     icon("sync", "sm"),
     "Скинути до стандарту",
   );
+
+  const saveLock = icon("lock", "sm");
+  const saveLabel = h("span", null, "Зберегти");
+  const saveNote = h("small", { class: "vs-save-note" }, "Дізнатися більше про Premium");
+  const saveBtn = h("button", {
+    class: "btn accent",
+    type: "button",
+    onclick: () => {
+      if (!hasPremiumAccess()) {
+        navigate("/premium");
+        return;
+      }
+      applyVisualizerConfig(config);
+      showToast("Налаштування збережено", "ok");
+    },
+  }, saveLock, saveLabel);
+  const syncSaveAccess = () => {
+    const canSave = hasPremiumAccess();
+    saveBtn.classList.toggle("vs-save-premium", !canSave);
+    saveBtn.title = canSave ? "Зберегти налаштування" : "Перейти на сторінку Premium";
+    saveLabel.textContent = canSave ? "Зберегти" : "Зберегти з Premium";
+    saveLock.style.display = canSave ? "none" : "";
+    saveNote.hidden = canSave;
+  };
+  syncSaveAccess();
 
   const pageHead = h(
     "header",
@@ -131,7 +155,10 @@ export function mountVisualizerSettingsView(container) {
       h("h1", null, t.visualizer.title),
       h("p", null, t.visualizer.subtitle),
     ),
-    h("div", { class: "row-actions" }, resetBtn),
+    h("div", { class: "vs-save-actions" },
+      h("div", { class: "row-actions" }, resetBtn, saveBtn),
+      saveNote,
+    ),
   );
 
   // ── Global Studio Controls Card ──
@@ -154,7 +181,7 @@ export function mountVisualizerSettingsView(container) {
       syncSliderFill(e.target);
       intensityValEl.textContent = `${pct}%`;
       isIntensityDragging = true;
-      config = applyVisualizerConfig({ intensity: pct / 100 });
+      config = applyDraft({ intensity: pct / 100 });
       isIntensityDragging = false;
       resetBtn.disabled =
         config.placement === DEFAULT_VISUALIZER_CONFIG.placement &&
@@ -294,7 +321,7 @@ export function mountVisualizerSettingsView(container) {
           class: "vs-choice-card",
           dataset: { placementId: p.id },
           onclick: () => {
-            config = applyVisualizerConfig({ placement: p.id });
+            config = applyDraft({ placement: p.id });
             syncUI();
           },
         },
@@ -318,7 +345,7 @@ export function mountVisualizerSettingsView(container) {
           class: "vs-choice-card",
           dataset: { styleId: s.id },
           onclick: () => {
-            config = applyVisualizerConfig({ style: s.id });
+            config = applyDraft({ style: s.id });
             syncUI();
           },
         },
@@ -443,7 +470,7 @@ export function mountVisualizerSettingsView(container) {
     );
 
     const applyPreset = () => {
-      config = applyVisualizerConfig({ placement: preset.placement, style: preset.style });
+      config = applyDraft({ placement: preset.placement, style: preset.style });
       syncUI();
       showToast(`Увімкнено: ${preset.title}`, "ok", 2200);
     };
@@ -762,7 +789,7 @@ export function mountVisualizerSettingsView(container) {
               type: "button",
               class: `btn sm vs-fav-chip${key === currentKey ? " accent" : ""}`,
               onclick: () => {
-                config = applyVisualizerConfig({ placement: pId, style: sId });
+                config = applyDraft({ placement: pId, style: sId });
                 syncUI();
               },
             },
@@ -895,6 +922,7 @@ export function mountVisualizerSettingsView(container) {
     }),
     subscribe("audio", syncUI),
     subscribe("radio", syncUI),
+    subscribe("session", syncSaveAccess),
   ];
 
   const systemSchemeQuery = window.matchMedia?.("(prefers-color-scheme: dark)");

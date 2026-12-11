@@ -30,9 +30,10 @@ import {
   openTrackFormModal,
 } from "./admin-modals.js";
 import { createOstOverviewController } from "./admin-ost-overview.js";
+import { mountAdminRewards } from "./admin-rewards.js";
 
 export function mountAdminView(container) {
-  let activeTab = "animes"; // animes | overview | artists | unbound
+  let activeTab = "animes"; // animes | overview | artists | unbound | rewards
   let importerTab = "season"; // season | search | mal-list
   let unboundData = { files: [], tracksWithoutArtist: [], tracksNotFoundOnYtm: [] };
   let hikkaPreview = null;
@@ -2086,6 +2087,7 @@ export function mountAdminView(container) {
     const defs = [
       { id: "animes", label: t.admin.tabAnimes, count: (store.catalog.animes || []).length },
       { id: "overview", label: t.admin.tabOstOverview, count: overviewIgnoredTotal > 0 ? overviewIgnoredTotal : null },
+      { id: "rewards", label: "Premium і пелюстки", count: null },
       { id: "artists", label: t.admin.tabArtists, count: (store.catalog.artists || []).length },
       { id: "unbound", label: t.admin.tabUnbound, count: (unboundData.files || []).length },
       { id: "cooldowns", label: "Кулдауни", count: cdCount > 0 ? cdCount : null },
@@ -2126,6 +2128,13 @@ export function mountAdminView(container) {
           overviewNeedsRefresh = false;
           ostOverview.refreshIfLoaded();
         }
+      }
+      return;
+    }
+    if (activeTab === "rewards") {
+      if (tabContent.dataset.activeView !== "rewards") {
+        tabContent.dataset.activeView = "rewards";
+        mountAdminRewards(tabContent);
       }
       return;
     }

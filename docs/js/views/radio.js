@@ -27,7 +27,7 @@ import {
 } from "../components/tv-video-modal.js";
 import { openSearchModal } from "../components/search-modal.js";
 import { openChatModal } from "../components/chat-modal.js";
-import { openOrderDialog } from "../components/order-dialog.js";
+import { chooseQueueVote, openOrderDialog } from "../components/order-dialog.js";
 import { openYtmVersionModal } from "../components/ytm-version-modal.js";
 import { renderAnimeLink, renderArtistLinks, renderMetaLinks } from "../components/anime-cards.js";
 import { showToast } from "../components/toast.js";
@@ -152,6 +152,7 @@ export function mountRadioView(container) {
   const queueHost = h("div");
   const statsHost = h("div");
   const recentHost = h("div");
+  const latestAnimesHost = h("div");
 
   container.replaceChildren(
     headerHost,
@@ -161,6 +162,7 @@ export function mountRadioView(container) {
       h("div", { class: "radio-main" }, heroHost, queueHost),
       h("div", { class: "radio-side" }, statsHost, recentHost),
     ),
+    latestAnimesHost,
   );
 
   // Active hero player refs (mounted once while a track is live, updated in place)
@@ -550,7 +552,7 @@ export function mountRadioView(container) {
       openOrderDialog(item);
       return;
     }
-    wsRequestTrack({ trackId: item.id, nick });
+    chooseQueueVote(item, { support: true });
   };
 
   const toggleBroadcast = async (currentlyPaused) => {
@@ -1406,6 +1408,39 @@ export function mountRadioView(container) {
     );
   };
 
+  const renderLatestAnimes = () => {
+    const animes = [...(store.catalog.animes || [])]
+      .filter((anime) => anime.createdAt && Number.isFinite(Date.parse(anime.createdAt)))
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || String(a.id).localeCompare(String(b.id)))
+      .slice(0, 6);
+
+    latestAnimesHost.replaceChildren(
+      h("section", { class: "latest-animes" },
+        h("div", { class: "latest-animes-head" }, h("h2", null, icon("library"), t.radio.latestAnimes)),
+        animes.length
+          ? h("div", { class: "latest-animes-grid" }, ...animes.map((anime) => {
+              const title = anime.displayTitle || anime.title;
+              return renderAnimeLink(title, {
+                className: "card latest-anime-card",
+                label: [
+                  createPosterEl(anime.poster, "", "latest-anime-poster"),
+                  h("span", { class: "latest-anime-info" },
+                    h("strong", { class: "latest-anime-title" }, title),
+                    anime.titleUa && anime.title !== anime.titleUa
+                      ? h("span", { class: "latest-anime-original" }, anime.title) : null,
+                    h("span", { class: "latest-anime-meta" },
+                      [anime.year, `Треків: ${(anime.tracks || []).length}`].filter(Boolean).join(" · ")),
+                    h("span", { class: "latest-anime-action" }, "Відкрити в каталозі →"),
+                  ),
+                ],
+              });
+            }))
+          : h("div", { class: "empty" }, h("p", null,
+              store.catalog.loaded ? t.radio.latestAnimesEmpty : t.radio.latestAnimesLoading)),
+      ),
+    );
+  };
+
   const renderRecentPlays = () => {
     const curId = store.radio.current?.id;
     const plays = (store.radio.stats?.recentPlays || [])
@@ -1440,18 +1475,6 @@ export function mountRadioView(container) {
                       : h("span", null, t.radio.randomTag),
                     h("span", { class: "time" }, fmtRelativeTime(p.playedAt)),
                   ),
-                  p.trackId
-                    ? createPlaylistAddButton(
-                        {
-                          id: p.trackId,
-                          title: p.title,
-                          artistDisplay: p.artist,
-                          animeTitle: p.animeTitle,
-                          animePoster: p.animePoster,
-                        },
-                        { size: "sm" },
-                      )
-                    : null,
                 ),
               ),
             )
@@ -1465,6 +1488,7 @@ export function mountRadioView(container) {
     syncHeroView();
     renderQueuePanel();
     renderStatsStrip();
+    renderLatestAnimes();
     renderRecentPlays();
   };
 
@@ -1485,7 +1509,7 @@ export function mountRadioView(container) {
   const unsubs = [
     subscribe("radio", onRadioChange),
     subscribe("audio", syncHeroControls),
-    subscribe("catalog", renderStatsStrip),
+    subscribe("catalog", () => { renderStatsStrip(); renderLatestAnimes(); }),
     subscribe("session", onSessionChange),
     subscribe("favorites", syncHeroView),
     subscribe("playlists", () => {

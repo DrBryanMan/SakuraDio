@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import settings
@@ -35,6 +36,7 @@ from backend.services.users import (
     serialize_user_brief,
     upsert_hikka_user,
 )
+from backend.services.rewards import bind_referrer, ensure_referral_code, grant_hikka_bonus
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -60,6 +62,9 @@ async def _issue_user_session(
     session: AsyncSession,
     user: User,
 ) -> dict:
+    if not user.referral_code:
+        await ensure_referral_code(session, user)
+        await session.commit()
     token, csrf_token = create_session_token(role=user.role, user_id=user.id)
     _set_session_cookie(request, response, token)
     fav_ids = await get_favorite_track_ids(session, user.id)
@@ -69,7 +74,7 @@ async def _issue_user_session(
     return {
         "ok": True,
         "isAdmin": user.role == "admin",
-        "isPremium": user.role in {"premium", "admin"},
+        "isPremium": bool(serialize_user_brief(user, include_private=True).get("premiumTier") or user.role == "admin"),
         "user": serialize_user_brief(user, presence=presence, include_private=True),
         "favoriteTrackIds": fav_ids,
         "myPlaylists": my_playlists,
@@ -94,6 +99,7 @@ async def register(
         message="Занадто багато реєстрацій. Зачекайте кілька хвилин.",
     )
     user = await register_local_user(session, username=body.username, password=body.password)
+    await bind_referrer(session, user, body.referralCode)
     await session.commit()
     logger.info("Registered new participant '%s' from %s", user.username, ip)
     return await _issue_user_session(request, response, session, user)
@@ -187,13 +193,19 @@ async def hikka_oauth_exchange(
         current_user = await session.get(User, str(cur_payload["uid"]))
         if current_user is not None:
             user = await link_hikka_to_user(session, current_user, hikka_profile)
+            await grant_hikka_bonus(session, user)
             await session.commit()
             logger.info("Linked Hikka '@%s' to user '%s'", user.hikka_username, user.username)
             data = await _issue_user_session(request, response, session, user)
             data["linked"] = True
             return data
 
+    existing_hikka_user = (await session.execute(
+        select(User.id).where(User.hikka_reference == hikka_profile["reference"])
+    )).scalar_one_or_none()
     user = await upsert_hikka_user(session, hikka_profile)
+    if existing_hikka_user is None:
+        await bind_referrer(session, user, body.referralCode)
     await session.commit()
     logger.info("Hikka OAuth login for '%s' (@%s) from %s", user.username, user.hikka_username, ip)
     return await _issue_user_session(request, response, session, user)
@@ -217,6 +229,7 @@ async def hikka_oauth_callback(
             existing = await session.get(User, str(cur_payload["uid"]))
             if existing is not None:
                 user = await link_hikka_to_user(session, existing, hikka_profile)
+                await grant_hikka_bonus(session, user)
         if user is None:
             user = await upsert_hikka_user(session, hikka_profile)
         await session.commit()

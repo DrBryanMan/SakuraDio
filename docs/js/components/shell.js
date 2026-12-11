@@ -3,10 +3,10 @@
 import { createPosterEl, fmtDuration, h, icon, syncSliderFill } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
 import { mediaUrl } from "../core/config.js";
-import { getAllTracksFlat, getDisplayNick, store, subscribe } from "../core/store.js";
+import { getAllTracksFlat, getDisplayNick, hasPremiumAccess, store, subscribe } from "../core/store.js";
 import { diffQueueDeck, MAX_DECK_CARDS } from "../core/queue-deck-logic.js";
 import { apiRequest, setBroadcastPausedApi } from "../core/api.js";
-import { navigate, playlistRoute, routeHref } from "../core/router.js";
+import { catalogRoute, navigate, playlistRoute, routeHref } from "../core/router.js";
 import { getEffectiveScheme, getPlayerLayout, onThemeChange, toggleQuickColorScheme } from "../core/theme.js";
 import { setVolume, toggleListening, toggleMute } from "../core/audio.js";
 import { wsRequestTrack, wsUnvote } from "../core/ws.js";
@@ -145,15 +145,13 @@ function renderTitleBar() {
       "div",
       { class: "titlebar-left" },
       h(
-        "button",
-        {
-          type: "button",
-          class: "brand",
-          onclick: () => navigate("/"),
-          "aria-label": t.appName,
-        },
-        createBrandLogoEl(),
-        h("span", { class: "brand-name" }, t.appName),
+        "div",
+        { class: "brand" },
+        h("button", { type: "button", class: "brand-home", onclick: () => navigate("/"), "aria-label": t.appName }, createBrandLogoEl()),
+        h("span", { class: "brand-name" },
+          h("button", { type: "button", class: "brand-name-part", onclick: () => navigate("/") }, t.appName.slice(0, -3)),
+          h("a", { class: "brand-name-part", href: "https://www.youtube.com/watch?v=uFqjIOWs8Cg", target: "_blank", rel: "noopener noreferrer" }, t.appName.slice(-3)),
+        ),
       ),
       livePill,
     ),
@@ -272,7 +270,7 @@ function createProfileCardEl({ onAction = null } = {}) {
       class: `card nav-profile${signedUser ? "" : " is-guest"}`,
       dataset: { hasOrder: activeOrder ? "true" : "false" },
       "aria-current": signedUser && store.route === "/profile" ? "page" : undefined,
-      title: `${signedUser ? `Профіль ${signedUser.username}` : `${displayNick} — увійти`}${orderTooltip}`,
+      title: `${signedUser ? `Профіль ${signedUser.username} • Пелюстки: ${signedUser.blossomBalance ?? 0}` : `${displayNick} — увійти`}${orderTooltip}`,
       onclick: () => {
         onAction?.();
         if (signedUser) navigate("/profile");
@@ -304,6 +302,7 @@ function createProfileCardEl({ onAction = null } = {}) {
         { class: "nav-profile-meta" },
         h("span", { class: "nav-profile-name truncate" }, displayNick),
         h("span", { class: "nav-profile-sub truncate" }, profileSub),
+        signedUser ? h("span", { class: "nav-profile-petals truncate" }, `🌸 Пелюстки: ${signedUser.blossomBalance ?? 0}`) : null,
       ),
       h("span", { class: "nav-profile-chev", "aria-hidden": "true" }, icon("chevronRight", "sm")),
     ),
@@ -323,6 +322,24 @@ function createProfileCardEl({ onAction = null } = {}) {
         )
       : null,
   );
+}
+
+function createPremiumLink({ onAction = null } = {}) {
+  const tier = hasPremiumAccess() ? store.session.user?.premiumTier : null;
+  const tierName = { sakura: "Sakura", peony: "Peony", lotus: "Lotus" }[tier];
+  const label = tierName ? `Premium · ${tierName}` : "Premium";
+  return h("a", {
+    href: routeHref("/premium"),
+    class: "nav-premium",
+    title: label,
+    "aria-label": tierName ? `Premium, рівень ${tierName}` : "Сторінка Premium",
+    "aria-current": store.route === "/premium" ? "page" : undefined,
+    onclick: (event) => {
+      event.preventDefault();
+      onAction?.();
+      navigate("/premium");
+    },
+  }, icon("star", "sm"), h("span", { class: "nav-premium-label truncate" }, label), icon("chevronRight", "sm"));
 }
 
 function createLiveStatusEl({ connState, syncText, listeners }) {
@@ -396,6 +413,7 @@ function renderMobileMoreSheet({ effDark, connState, syncText, listeners }) {
 
   sheet.replaceChildren(
     createProfileCardEl({ onAction: closeMobileMoreSheet }),
+    createPremiumLink({ onAction: closeMobileMoreSheet }),
     h(
       "div",
       { class: "mobile-more-status", dataset: { state: connState } },
@@ -510,7 +528,7 @@ function renderNavPane() {
       "aria-controls": "mobile-nav-more",
       "aria-expanded": String(isMobileMoreOpen()),
       "aria-current":
-        ["/profile", "/settings", "/admin", "/users", "/playlists"].includes(store.route) ||
+        ["/profile", "/premium", "/settings", "/admin", "/users", "/playlists"].includes(store.route) ||
         store.route.startsWith("/playlists/") ||
         store.route.startsWith("/settings/")
           ? "page"
@@ -554,6 +572,7 @@ function renderNavPane() {
     ...adminSection,
     h("div", { class: "nav-spacer" }),
     profileCard,
+    createPremiumLink(),
     createLiveStatusEl({ connState, syncText, listeners }),
     h("div", { class: "nav-sep" }),
     h("div", { class: "nav-footer" }, navLink("/settings", t.nav.settings, "settings"), themeBtn),
@@ -1049,10 +1068,12 @@ function mountFloatingPlayerBar() {
   );
 
   fpProgressFill = h("div", { class: "fp-progress-fill" });
-  fpTrackWrap = h("div", {
+  fpTrackWrap = h("button", {
+    type: "button",
     class: "fp-track",
     onclick: () => {
-      if (store.route !== "/") navigate("/");
+      const animeTitle = store.radio.current?.animeTitle?.trim();
+      if (animeTitle) navigate(catalogRoute(animeTitle));
     },
   });
 
@@ -1113,8 +1134,8 @@ function mountFloatingPlayerBar() {
       fpTimeEl,
       h("div", { class: "fp-vol" }, fpVolBtn, fpVolSlider),
       fpFavSlot,
-      fpAdminSlot,
       fpPlayBtn,
+      fpAdminSlot,
     ),
   );
   fpStage = h("div", { class: "fp-stage" }, vizCrownSlot, fpSurface);
@@ -1141,6 +1162,8 @@ function updateFloatingPlayerTrack() {
   if (!fpTrackWrap) return;
   const cur = store.radio.current;
   const isPaused = !cur && Boolean(store.radio.broadcastPaused);
+  fpTrackWrap.disabled = !cur?.animeTitle?.trim();
+  fpTrackWrap.title = fpTrackWrap.disabled ? "" : `Знайти «${cur.animeTitle}» у каталозі`;
   const nextTrackId = cur?.id ? String(cur.id) : "";
   const key = cur
     ? `${cur.id}:${cur.title}:${cur.artistDisplay}:${cur.animePoster || ""}`
@@ -1223,7 +1246,7 @@ function updateFloatingPlayerControls() {
             "aria-label": t.radio.resumeBroadcast,
             onclick: () => toggleBroadcastFromBar(false),
           },
-          icon("play", "sm"),
+          icon("radio", "sm"),
         ),
       );
     } else if (store.session.isAdmin && cur) {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import logging
 from typing import Any
 
@@ -12,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from backend.db.database import get_session
-from backend.db.models import Anime, Artist, AudioFile, Track, TrackArtist
+from backend.db.models import Anime, Artist, AudioFile, PromoCampaign, RewardLedger, Track, TrackArtist, User
 from backend.schemas.api import (
     ActivePlaylistRequest,
     AnimeHikkaCreateRequest,
@@ -24,6 +25,9 @@ from backend.schemas.api import (
     TrackCooldownRequest,
     TrackUpsertRequest,
     TrackYtmVersionRequest,
+    AdminBlossomRequest,
+    AdminPremiumRequest,
+    PromoCampaignRequest,
 )
 from backend.services.animethemes import fetch_anime_by_mal_id
 from backend.services.audio_meta import normalize_playable_duration
@@ -60,9 +64,73 @@ from backend.services.proposals import approve_proposal, delete_proposal, reject
 from backend.services.radio import radio_engine
 from backend.services.security import clean_optional_str, require_admin, validate_optional_url
 from backend.services.ytm import extract_video_id, ytm_service, ytm_watch_url
+from backend.services.rewards import add_ledger, grant_premium, premium_payload
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["admin"], dependencies=[Depends(require_admin)])
+
+
+def _promo_payload(promo: PromoCampaign) -> dict:
+    return {"id": promo.id, "code": promo.code, "title": promo.title, "blossomAmount": promo.blossom_amount, "premiumTier": promo.premium_tier, "premiumDays": promo.premium_days, "maxRedemptions": promo.max_redemptions, "startsAt": int(promo.starts_at.timestamp() * 1000) if promo.starts_at else None, "endsAt": int(promo.ends_at.timestamp() * 1000) if promo.ends_at else None, "isActive": promo.is_active}
+
+
+@router.get("/admin/rewards/users")
+async def admin_reward_users(q: str = "", session: AsyncSession = Depends(get_session)) -> dict:
+    stmt = select(User).order_by(User.created_at.desc()).limit(100)
+    if q.strip():
+        stmt = stmt.where(User.username.ilike(f"%{q.strip()}%"))
+    users = (await session.execute(stmt)).scalars().all()
+    return {"items": [{"id": u.id, "username": u.username, "avatar": u.avatar, **premium_payload(u)} for u in users]}
+
+
+@router.put("/admin/rewards/users/{user_id}/premium")
+async def admin_grant_premium(user_id: str, body: AdminPremiumRequest, session: AsyncSession = Depends(get_session)) -> dict:
+    user = await session.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="Користувача не знайдено")
+    await grant_premium(session, user, body.tier.lower(), body.days)
+    await session.commit()
+    return {"ok": True, "user": {"id": user.id, "username": user.username, **premium_payload(user)}}
+
+
+@router.delete("/admin/rewards/users/{user_id}/premium")
+async def admin_revoke_premium(user_id: str, session: AsyncSession = Depends(get_session)) -> dict:
+    user = await session.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="Користувача не знайдено")
+    user.premium_tier, user.premium_expires_at = None, None
+    await add_ledger(session, user, "admin_premium_revoke", note="Premium відкликано")
+    await session.commit()
+    return {"ok": True}
+
+
+@router.post("/admin/rewards/users/{user_id}/blossom")
+async def admin_adjust_blossom(user_id: str, body: AdminBlossomRequest, session: AsyncSession = Depends(get_session)) -> dict:
+    user = await session.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="Користувача не знайдено")
+    if body.amount < 0 and user.blossom_balance < -body.amount:
+        raise HTTPException(status_code=400, detail="Недостатньо пелюсток на балансі")
+    await add_ledger(session, user, "admin_blossom", blossom_delta=body.amount, note=body.reason)
+    await session.commit()
+    return {"ok": True, "blossomBalance": user.blossom_balance}
+
+
+@router.get("/admin/rewards/promos")
+async def admin_list_promos(session: AsyncSession = Depends(get_session)) -> dict:
+    promos = (await session.execute(select(PromoCampaign).order_by(PromoCampaign.created_at.desc()))).scalars().all()
+    return {"items": [_promo_payload(p) for p in promos]}
+
+
+@router.post("/admin/rewards/promos")
+async def admin_create_promo(body: PromoCampaignRequest, session: AsyncSession = Depends(get_session)) -> dict:
+    tier = body.premiumTier.lower() if body.premiumTier else None
+    if not body.blossomAmount and not (tier and body.premiumDays):
+        raise HTTPException(status_code=400, detail="Вкажіть кількість пелюсток або Premium-винагороду")
+    promo = PromoCampaign(code=body.code.strip().upper(), title=body.title.strip(), blossom_amount=body.blossomAmount, premium_tier=tier, premium_days=body.premiumDays, max_redemptions=body.maxRedemptions, starts_at=datetime.fromtimestamp(body.startsAt / 1000, tz=timezone.utc) if body.startsAt else None, ends_at=datetime.fromtimestamp(body.endsAt / 1000, tz=timezone.utc) if body.endsAt else None, is_active=body.isActive)
+    session.add(promo)
+    await session.commit()
+    return {"ok": True, "item": _promo_payload(promo)}
 
 
 # ── Proposals moderation ──────────────────────────────────────────────────────

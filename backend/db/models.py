@@ -183,6 +183,8 @@ class QueueVote(Base):
     )
     client_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
     nick: Mapped[str] = mapped_column(String(30), nullable=False)
+    weight: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    is_blossom: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     voted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     queue_item: Mapped[QueueItem] = relationship("QueueItem", back_populates="votes")
@@ -317,6 +319,13 @@ class User(Base):
     nick_source: Mapped[str] = mapped_column(String(16), nullable=False, default="custom")  # custom | hikka
     password_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
     role: Mapped[str] = mapped_column(String(20), nullable=False, default="user")  # user | premium | admin
+    premium_tier: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    premium_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    blossom_balance: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    hikka_bonus_granted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    referral_code: Mapped[str | None] = mapped_column(String(24), nullable=True, unique=True, index=True)
+    referred_by_user_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    referral_rewarded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     avatar: Mapped[str | None] = mapped_column(Text, nullable=True)
     cover: Mapped[str | None] = mapped_column(Text, nullable=True)
     hikka_reference: Mapped[str | None] = mapped_column(String(64), unique=True, index=True, nullable=True)
@@ -336,6 +345,43 @@ class User(Base):
     playlist_likes: Mapped[list[PlaylistLike]] = relationship(
         "PlaylistLike", back_populates="user", cascade="all, delete-orphan", passive_deletes=True
     )
+
+
+class RewardLedger(Base):
+    __tablename__ = "reward_ledger"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    kind: Mapped[str] = mapped_column(String(40), nullable=False)
+    blossom_delta: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    premium_tier: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    premium_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    note: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class PromoCampaign(Base):
+    __tablename__ = "promo_campaigns"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    code: Mapped[str] = mapped_column(String(48), unique=True, index=True, nullable=False)
+    title: Mapped[str] = mapped_column(String(100), nullable=False)
+    blossom_amount: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    premium_tier: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    premium_days: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_redemptions: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    starts_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class PromoRedemption(Base):
+    __tablename__ = "promo_redemptions"
+
+    promo_id: Mapped[str] = mapped_column(String(36), ForeignKey("promo_campaigns.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    redeemed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class UserFavorite(Base):

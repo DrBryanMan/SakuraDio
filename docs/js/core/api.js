@@ -76,7 +76,7 @@ function applySessionPayload(data) {
   const myPls = Array.isArray(data?.myPlaylists) ? data.myPlaylists : [];
   const isAdmin = Boolean(data?.isAdmin);
   const isPremium = Boolean(
-    isAdmin || data?.isPremium || data?.user?.isPremium || data?.user?.role === "premium",
+    isAdmin || data?.isPremium || data?.user?.isPremium,
   );
   store.session = {
     ...store.session,
@@ -138,12 +138,28 @@ export async function fetchCatalog() {
   return store.catalog;
 }
 
-export async function registerUser({ username, password }) {
+export async function registerUser({ username, password, referralCode = null }) {
   const data = await apiRequest("/api/auth/register", {
     method: "POST",
-    body: { username, password },
+    body: { username, password, referralCode },
   });
   applySessionPayload(data);
+  return data;
+}
+
+export async function redeemPromoApi(code) {
+  const data = await apiRequest("/api/me/promo", { method: "POST", body: { code } });
+  if (data?.user) applySessionPayload({ ...store.session, user: data.user, isPremium: Boolean(data.user.premiumTier || data.user.isAdmin) });
+  return data;
+}
+
+export async function exchangePremiumApi() {
+  const data = await apiRequest("/api/me/premium/exchange", { method: "POST" });
+  if (data?.user) {
+    store.session.user = data.user;
+    store.session.isPremium = Boolean(data.user.isPremium || store.session.isAdmin);
+    emit("session");
+  }
   return data;
 }
 
@@ -186,10 +202,10 @@ export async function fetchHikkaOAuthConfig() {
   return apiRequest("/api/auth/hikka/config");
 }
 
-export async function exchangeHikkaOAuth(requestReference) {
+export async function exchangeHikkaOAuth(requestReference, referralCode = null) {
   const data = await apiRequest("/api/auth/hikka/exchange", {
     method: "POST",
-    body: { requestReference },
+    body: { requestReference, referralCode },
   });
   applySessionPayload(data);
   return data;

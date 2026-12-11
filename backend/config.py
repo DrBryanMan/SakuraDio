@@ -100,6 +100,8 @@ class Settings:
         default_factory=lambda: _env_int("MAX_IMAGE_SIZE_MB", 10) * 1024 * 1024
     )
     log_level: str = field(default_factory=lambda: os.getenv("LOG_LEVEL", "INFO").strip().upper())
+    backup_telegram_bot_token: str = field(default_factory=lambda: os.getenv("BACKUP_TELEGRAM_BOT_TOKEN", "").strip())
+    backup_telegram_chat_id: str = field(default_factory=lambda: os.getenv("BACKUP_TELEGRAM_CHAT_ID", "").strip())
 
     @property
     def library_dir(self) -> Path:

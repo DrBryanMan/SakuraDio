@@ -18,7 +18,7 @@ import { wsDeleteChatMessage, wsRequestTrack, wsSendChatMessage, wsUnvote } from
 import { navigate, playlistRoute, profileRoute, routeHref } from "../core/router.js";
 import { formatTotalDuration } from "../core/playlist-logic.js";
 import { openAuthDialog } from "./auth-dialog.js";
-import { openNickDialog } from "./order-dialog.js";
+import { chooseQueueVote, openNickDialog } from "./order-dialog.js";
 import { renderMetaLinks } from "./anime-cards.js";
 import { createPlaylistCoverEl } from "./playlist-picker.js";
 import { showToast } from "./toast.js";
@@ -298,8 +298,7 @@ export function mountChatWidget(
   const handleBoostVote = (queueItem, orderMeta) => {
     const trackId = queueItem?.id || orderMeta?.trackId;
     if (!trackId) return;
-    const nick = getDisplayNick().trim() || t.common.anonymous;
-    wsRequestTrack({ trackId, nick });
+    chooseQueueVote({ id: trackId, title: queueItem?.title || orderMeta?.title || "" }, { support: true });
   };
 
   const renderOrderFooterContent = (msg, footerEl) => {

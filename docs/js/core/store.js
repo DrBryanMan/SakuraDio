@@ -140,7 +140,6 @@ export function hasPremiumAccess(session = store.session) {
       session.isPremium ||
       session.user?.isAdmin ||
       session.user?.isPremium ||
-      session.user?.role === "premium" ||
       session.user?.role === "admin",
   );
 }

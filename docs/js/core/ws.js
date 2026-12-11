@@ -1,7 +1,7 @@
 /** WebSocket real-time client with exponential backoff, presence sync, and server clock skew sync. */
 
 import { getAdminBearer, wsUrl } from "./config.js";
-import { fetchCatalog } from "./api.js";
+import { fetchCatalog, fetchSession } from "./api.js";
 import {
   applyGuestNickUpdateToMessages,
   isMessageMentioningUser,
@@ -114,6 +114,10 @@ export function connectWs() {
     }
     if (!msg || typeof msg !== "object") return;
 
+    if (msg.type === "rewards_changed") {
+      fetchSession();
+      return;
+    }
     if (msg.type === "hello") {
       if (typeof msg.serverTime === "number") {
         store.clockOffsetMs = msg.serverTime - Date.now();
@@ -295,13 +299,14 @@ export function sendWsMessage(payload) {
   return true;
 }
 
-export function wsRequestTrack({ trackId, nick, target = "", message = "" }) {
+export function wsRequestTrack({ trackId, nick, target = "", message = "", blossom = false }) {
   return sendWsMessage({
     type: "request",
     trackId,
     nick: nick || "Анонім",
     target: target || null,
     message: message || null,
+    blossom: Boolean(blossom),
   });
 }
 

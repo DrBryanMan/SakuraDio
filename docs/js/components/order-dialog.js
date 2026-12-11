@@ -2,7 +2,7 @@
 
 import { h } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
-import { updateGuestNick } from "../core/api.js";
+import { fetchSession, updateGuestNick } from "../core/api.js";
 import { formatGuestCooldownRemaining } from "../core/chat-logic.js";
 import { getDisplayNick, getServerNowMs, store } from "../core/store.js";
 import { getTrackAvailability } from "../core/catalog-logic.js";
@@ -26,6 +26,25 @@ export function checkCanOrderOrToast(track) {
   return false;
 }
 
+export async function chooseQueueVote(track, { support = false } = {}) {
+  if (store.session.user) await fetchSession();
+  const nick = getDisplayNick().trim() || t.common.anonymous;
+  const balance = Number(store.session.user?.blossomBalance || 0);
+  const send = (blossom) => wsRequestTrack({ trackId: track.id, nick, blossom });
+  if (!store.session.user || balance < 1) {
+    send(false);
+    return;
+  }
+  let dlg;
+  const choose = (blossom) => { if (send(blossom)) dlg.close("submit"); };
+  dlg = openFluentDialog({
+    title: support ? "Підтримати замовлення" : "Замовити трек",
+    subtitle: track.title || "Оберіть тип голосу",
+    body: [h("p", null, "Оберіть, яким голосом підтримати цей трек."), h("p", { class: "field-hint" }, `🌸 Доступно пелюсток: ${balance}. Одна пелюстка додає +99 до ваги вашого голосу.`)],
+    footer: [h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, "Скасувати"), h("button", { type: "button", class: "btn", onclick: () => choose(false) }, "Звичайний голос"), h("button", { type: "button", class: "btn accent", onclick: () => choose(true) }, "🌸 Голос із пелюсткою")],
+  });
+}
+
 export function quickOrderTrack(track) {
   if (!checkCanOrderOrToast(track)) return;
   const currentNick = getDisplayNick().trim();
@@ -33,14 +52,12 @@ export function quickOrderTrack(track) {
     openOrderDialog(track);
     return;
   }
-  const sent = wsRequestTrack({ trackId: track.id, nick: currentNick });
-  if (sent) {
-    showToast(t.radio.orderAdded(track.title), "ok");
-  }
+  chooseQueueVote(track);
 }
 
-export function openOrderDialog(track) {
+export async function openOrderDialog(track) {
   if (!checkCanOrderOrToast(track)) return;
+  if (store.session.user) await fetchSession();
 
   const signedInUser = store.session.user;
   const nickInput = h("input", {
@@ -65,6 +82,10 @@ export function openOrderDialog(track) {
     maxlength: 80,
     rows: 2,
   });
+  const blossomInput = h("input", { type: "checkbox", disabled: !signedInUser || Number(signedInUser?.blossomBalance || 0) < 1 });
+  const blossomField = signedInUser
+    ? h("label", { class: "choice-item" }, blossomInput, h("span", null, `🌸 Підсилити пелюсткою (+99). Баланс: ${signedInUser.blossomBalance || 0}`))
+    : null;
 
   let dlg;
   let submitting = false;
@@ -94,6 +115,7 @@ export function openOrderDialog(track) {
       nick: cleanNick,
       target: targetInput.value.trim().slice(0, 30),
       message: msgInput.value.trim().slice(0, 80),
+      blossom: Boolean(blossomInput.checked),
     });
     if (sent) {
       showToast(t.radio.orderAdded(track.title), "ok");
@@ -112,6 +134,7 @@ export function openOrderDialog(track) {
       : h("div", { class: "field" }, h("label", null, "Ваш нік (до 30 символів)"), nickInput),
     h("div", { class: "field" }, h("label", null, "Для кого (посвята, до 30 символів)"), targetInput),
     h("div", { class: "field" }, h("label", null, "Побажання (до 80 символів)"), msgInput),
+    blossomField,
   );
 
   // Enter submits inside textarea too if Shift isn't held

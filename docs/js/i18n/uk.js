@@ -65,6 +65,9 @@ export const UK = {
     queueEmpty: "Черга порожня — грає random",
     recentEmpty: "Ще не було замовлень",
     recentlyPlayed: "Нещодавно грали",
+    latestAnimes: "Останні додані тайтли",
+    latestAnimesEmpty: "Поки немає доданих тайтлів",
+    latestAnimesLoading: "Завантаження каталогу…",
     audioLoadError: "Не вдалося завантажити трек",
     orderAdded: (title) => `«${title}» додано в чергу!`,
     queueDockTitle: "Черга замовлень",
@@ -144,7 +147,7 @@ export const UK = {
   },
   visualizer: {
     title: "Візуалізація плеєра",
-    subtitle: "Оберіть стиль, розташування та яскравість аудіо-візуалізатора — зміни застосовуються в плеєрі миттєво",
+    subtitle: "Оберіть стиль, розташування та яскравість аудіо-візуалізатора і збережіть налаштування для плеєра",
     backToSettings: "Налаштування",
     premiumBadge: "PREMIUM",
     premiumRequired: "Налаштування візуалізації поки доступні лише для Premium-учасників та адміністраторів",

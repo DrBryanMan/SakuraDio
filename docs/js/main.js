@@ -10,6 +10,7 @@ import { connectWs } from "./core/ws.js";
 import { hasPremiumAccess, store, subscribe } from "./core/store.js";
 import { h, icon } from "./core/dom.js";
 import { initShell } from "./components/shell.js";
+import { openAuthDialog } from "./components/auth-dialog.js";
 import { showToast } from "./components/toast.js";
 import { mountRadioView } from "./views/radio.js";
 import { mountCatalogView } from "./views/catalog.js";
@@ -23,6 +24,7 @@ import { mountArtistView } from "./views/artist.js";
 import { mountUsersView } from "./views/users.js";
 import { mountPlaylistsView } from "./views/playlists.js";
 import { mountPlaylistDetailView } from "./views/playlist-detail.js";
+import { mountPremiumView } from "./views/premium.js";
 
 let activeUnmount = null;
 
@@ -44,7 +46,8 @@ async function handleHikkaCallbackView(root) {
     return;
   }
   try {
-    const res = await exchangeHikkaOAuth(ref);
+    const res = await exchangeHikkaOAuth(ref, localStorage.getItem("sakuradio:referral-code"));
+    localStorage.removeItem("sakuradio:referral-code");
     showToast(
       res?.linked
         ? `Акаунт Hikka (@${res.user?.hikkaUsername || ""}) успішно прив'язано!`
@@ -121,11 +124,10 @@ function mountActiveRoute() {
       activeUnmount = mountSettingsView(root);
       break;
     case "/settings/visualizer":
-      if (!hasPremiumAccess()) {
-        navigate("/settings", { replace: true });
-        return;
-      }
       activeUnmount = mountVisualizerSettingsView(root);
+      break;
+    case "/premium":
+      activeUnmount = mountPremiumView(root);
       break;
     case "/":
     default:
@@ -138,8 +140,11 @@ async function bootstrap() {
   injectIconSprite();
   initThemeSync();
   await initConfig();
+  const referralCode = (new URLSearchParams(window.location.search).get("ref") || "").trim().slice(0, 24);
   await fetchSession();
   initRouter();
+  const showReferralRegistration = Boolean(referralCode && !store.session.user && !store.session.isAdmin && store.route !== "/auth/hikka");
+  if (showReferralRegistration) localStorage.setItem("sakuradio:referral-code", referralCode);
   initAudioPlayer();
   initShell();
 
@@ -152,12 +157,13 @@ async function bootstrap() {
   subscribe("session", () => {
     if (store.route === "/admin" && !store.session.isAdmin) {
       navigate("/", { replace: true });
-    } else if (store.route === "/settings/visualizer" && !hasPremiumAccess()) {
-      navigate("/settings", { replace: true });
     }
   });
 
   mountActiveRoute();
+  if (showReferralRegistration) {
+    openAuthDialog({ initialTab: "register", reason: "Вас запросили до SakuraDio! Зареєструйтеся, щоб приєднатися." });
+  }
 
   // Load initial catalog & open real-time WebSocket stream
   fetchCatalog().catch(() => {});

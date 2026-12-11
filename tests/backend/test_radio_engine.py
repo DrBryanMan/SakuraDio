@@ -96,7 +96,7 @@ async def test_queue_voting_sorting_cooldown_and_ytm_autoresolve(test_env):
     assert state["queue"][0]["target"] == "Carol"  # First requester's dedication preserved!
     # Verify foreign clientIds/IPs are never leaked
     for vote in state["queue"][0]["votes"]:
-        assert set(vote.keys()) == {"nick", "username", "isMine"}
+        assert set(vote.keys()) == {"nick", "username", "isMine", "weight", "isBlossom"}
 
     # play_next picks t2 (highest votes), puts it in cooldown, logs played request
     await radio.play_next()
@@ -119,6 +119,35 @@ async def test_queue_voting_sorting_cooldown_and_ytm_autoresolve(test_env):
     assert len((await radio.build_state_payload())["queue"]) == 1
     await radio.unvote(client_id="cli_user_eeee5555")
     assert len((await radio.build_state_payload())["queue"]) == 0
+
+
+@pytest.mark.asyncio
+async def test_blossom_support_and_refund(test_env):
+    from backend.db.models import User
+
+    sf = test_env["session_factory"]
+    radio = test_env["radio"]
+    async with sf() as session:
+        anime = Anime(title="Blossom test")
+        session.add(anime)
+        await session.flush()
+        track, _ = await upsert_anime_track(session, anime_id=anime.id, title="A song", primary_artist="Artist")
+        supporter = User(username="Supporter", username_normalized="supporter", blossom_balance=2)
+        session.add(supporter)
+        await session.commit()
+        user_id, track_id = supporter.id, track.id
+
+    await radio.request_track(client_id="order-client", client_ip="10.0.0.1", track_id=track_id, nick="Author")
+    await radio.request_track(client_id="support-client", client_ip="10.0.0.2", track_id=track_id, nick="Supporter", user_id=user_id, blossom=True)
+    state = await radio.build_state_payload(client_id="support-client", user_id=user_id)
+    assert state["queue"][0]["votesCount"] == 101
+    assert state["queue"][0]["blossomBoosters"] == ["Supporter"]
+    async with sf() as session:
+        assert (await session.get(User, user_id)).blossom_balance == 1
+    await radio.unvote(client_id="support-client", user_id=user_id)
+    async with sf() as session:
+        assert (await session.get(User, user_id)).blossom_balance == 2
+    assert (await radio.build_state_payload())["queue"][0]["votesCount"] == 1
 
 
 @pytest.mark.asyncio
