@@ -112,7 +112,7 @@ def hikka_oauth_enabled() -> bool:
 def build_hikka_authorize_url() -> str | None:
     if not hikka_oauth_enabled():
         return None
-    query = urlencode({"reference": settings.hikka_client_reference, "scope": "user-details"})
+    query = urlencode({"reference": settings.hikka_client_reference, "scope": "read:user-details"})
     return f"{HIKKA_OAUTH_PAGE}?{query}"
 
 

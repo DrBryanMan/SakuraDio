@@ -12,6 +12,7 @@ import {
 import { navigate, profileRoute } from "../core/router.js";
 import { openFluentDialog } from "./dialog.js";
 import { showToast } from "./toast.js";
+import { hikkaIcon } from "./hikka-icon.js";
 
 export async function startHikkaOAuthRedirect() {
   try {
@@ -162,7 +163,7 @@ export function openAuthDialog({ initialTab = "login", reason = "", onSuccess = 
       class: "btn hikka-oauth-btn",
       onclick: () => startHikkaOAuthRedirect(),
     },
-    icon("globe", "sm"),
+    hikkaIcon("sm"),
     "Увійти через Hikka",
     !store.session.hikkaOAuthEnabled ? h("span", { class: "badge" }, "Потрібен .env") : null,
   );

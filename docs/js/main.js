@@ -11,6 +11,7 @@ import { hasPremiumAccess, store, subscribe } from "./core/store.js";
 import { h, icon } from "./core/dom.js";
 import { initShell } from "./components/shell.js";
 import { openAuthDialog } from "./components/auth-dialog.js";
+import { hikkaIcon } from "./components/hikka-icon.js";
 import { showToast } from "./components/toast.js";
 import { mountRadioView } from "./views/radio.js";
 import { mountCatalogView } from "./views/catalog.js";
@@ -35,7 +36,7 @@ async function handleHikkaCallbackView(root) {
     h(
       "section",
       { class: "card empty", style: { padding: "48px 20px" } },
-      icon("globe"),
+      hikkaIcon(),
       h("h2", null, "Авторизація через Hikka…"),
       h("p", null, "Підтверджуємо токен і завантажуємо ваш профіль"),
     ),

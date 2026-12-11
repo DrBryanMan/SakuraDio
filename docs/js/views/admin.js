@@ -21,6 +21,7 @@ import { openYtmVersionModal } from "../components/ytm-version-modal.js";
 import { createAdminCooldownsCard } from "../components/cooldown-manager.js";
 import { getTrackYtmUrl, renderAnimeLink, renderMetaLinks, tickCooldownBadges, typeChipClass, typeDividerClass } from "../components/anime-cards.js";
 import { showToast } from "../components/toast.js";
+import { hikkaIcon } from "../components/hikka-icon.js";
 import {
   openBindDialog,
   openEditAnimeModal,
@@ -939,7 +940,7 @@ export function mountAdminView(container) {
       h(
         "section",
         { class: "card admin-form-card" },
-        h("h3", null, icon("globe", "sm"), "Імпорт одного аніме (Hikka MAL ID)"),
+        h("h3", null, hikkaIcon("sm"), "Імпорт одного аніме (Hikka MAL ID)"),
         hikkaForm,
         hikkaPreviewSlot,
       ),

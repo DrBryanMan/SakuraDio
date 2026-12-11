@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from urllib.parse import parse_qs, urlsplit
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 
@@ -9,6 +11,16 @@ from backend.config import settings
 from backend.db.models import Anime
 from backend.services.catalog import upsert_anime_track
 from backend.services.radio import RadioError
+from backend.services.users import build_hikka_authorize_url
+
+
+def test_hikka_oauth_config_requests_only_read_user_details(monkeypatch):
+    monkeypatch.setattr(settings, "hikka_client_reference", "test-client")
+    monkeypatch.setattr(settings, "hikka_client_secret", "test-secret")
+
+    url = urlsplit(build_hikka_authorize_url())
+    assert (url.scheme, url.netloc, url.path) == ("https", "hikka.io", "/oauth")
+    assert parse_qs(url.query) == {"reference": ["test-client"], "scope": ["read:user-details"]}
 
 
 @pytest.mark.asyncio

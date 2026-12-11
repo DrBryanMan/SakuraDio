@@ -36,6 +36,7 @@ import { reconnectWsFresh } from "../core/ws.js";
 import { navigate } from "../core/router.js";
 import { openConfirmDialog } from "../components/dialog.js";
 import { openAuthDialog, startHikkaOAuthRedirect } from "../components/auth-dialog.js";
+import { hikkaIcon } from "../components/hikka-icon.js";
 import { showToast } from "../components/toast.js";
 
 export function mountSettingsView(container) {
@@ -478,7 +479,7 @@ export function mountSettingsView(container) {
       const hikkaLinkRow = h(
         "div",
         { class: "setting" },
-        icon("globe"),
+        hikkaIcon(),
         h(
           "div",
           { class: "setting-text" },
@@ -529,7 +530,7 @@ export function mountSettingsView(container) {
             : h(
                 "button",
                 { type: "button", class: "btn accent", onclick: () => startHikkaOAuthRedirect() },
-                icon("globe", "sm"),
+                hikkaIcon("sm"),
                 "Прив'язати акаунт Hikka",
               ),
         ),
@@ -618,7 +619,7 @@ export function mountSettingsView(container) {
             h(
               "button",
               { type: "button", class: "btn", onclick: () => startHikkaOAuthRedirect() },
-              icon("globe", "sm"),
+              hikkaIcon("sm"),
               "Hikka",
             ),
           ),

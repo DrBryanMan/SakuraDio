@@ -6,6 +6,7 @@ import { mediaUrl } from "../core/config.js";
 import { t } from "../i18n/uk.js";
 import { getServerNowMs, store, subscribe } from "../core/store.js";
 import { showToast } from "../components/toast.js";
+import { hikkaIcon } from "../components/hikka-icon.js";
 import { artistRoute, catalogRoute, navigate, parseCatalogTab, routeHref } from "../core/router.js";
 import {
   ANIME_SORT_OPTIONS,
@@ -685,7 +686,7 @@ export function mountCatalogView(container) {
                       class: "btn subtle sm anime-ext-btn",
                       title: "Відкрити сторінку тайтлу на Hikka",
                     },
-                    icon("hikka", "sm"),
+                    hikkaIcon("sm"),
                     "Hikka",
                   )
                 : null,

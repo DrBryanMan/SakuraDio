@@ -9,6 +9,7 @@ import { getTrackAvailability } from "../core/catalog-logic.js";
 import { filterAndSortUsers, filterTopStatsItems } from "../core/stats-logic.js";
 import { navigate, profileRoute } from "../core/router.js";
 import { createFavoriteButton, createUserMentionEl } from "../components/auth-dialog.js";
+import { hikkaIcon } from "../components/hikka-icon.js";
 import { quickOrderTrack } from "../components/order-dialog.js";
 import { renderAnimeLink, renderMetaLinks, tickCooldownBadges } from "../components/anime-cards.js";
 
@@ -252,7 +253,7 @@ export function mountUsersView(container) {
                 ),
                 u.isAdmin ? h("span", { class: "badge accent" }, icon("shield", "sm"), "Адмін") : null,
                 u.hasHikka
-                  ? h("span", { class: "badge hikka-badge", title: `Hikka: @${u.hikkaUsername || ""}` }, icon("hikka", "sm"), "Hikka")
+                  ? h("span", { class: "badge hikka-badge", title: `Hikka: @${u.hikkaUsername || ""}` }, hikkaIcon("sm"), "Hikka")
                   : null,
               ),
               h("div", { class: "leaderboard-sub-row" }, presencePillEl(u)),

@@ -16,6 +16,7 @@ import {
   startHikkaOAuthRedirect,
 } from "../components/auth-dialog.js";
 import { renderAnimeLink, renderAnimeTrackCards, renderMetaLinks, tickCooldownBadges } from "../components/anime-cards.js";
+import { hikkaIcon } from "../components/hikka-icon.js";
 import { openPlaylistFormDialog } from "../components/playlist-picker.js";
 import { showToast } from "../components/toast.js";
 import { createPlaylistCardEl } from "./playlists.js";
@@ -766,7 +767,7 @@ export function mountProfileView(container, routeUsername = null) {
             h(
               "button",
               { type: "button", class: "btn", onclick: () => startHikkaOAuthRedirect() },
-              icon("globe", "sm"),
+              hikkaIcon("sm"),
               "Увійти через Hikka",
             ),
           ),
@@ -830,7 +831,7 @@ export function mountProfileView(container, routeUsername = null) {
             ? h(
                 "button",
                 { type: "button", class: "btn", onclick: () => startHikkaOAuthRedirect() },
-                icon("globe", "sm"),
+                hikkaIcon("sm"),
                 "Прив'язати Hikka",
               )
             : null,
@@ -923,7 +924,7 @@ export function mountProfileView(container, routeUsername = null) {
                       rel: "noopener noreferrer",
                       title: `Профіль на Hikka (@${user.hikkaUsername || ""})`,
                     },
-                    icon("hikka", "sm"),
+                    hikkaIcon("sm"),
                     h("span", null, `Hikka · ${user.hikkaUsername}`),
                   )
                 : null,
