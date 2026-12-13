@@ -60,6 +60,7 @@ import {
   isMessageMentioningUser,
   pruneFinishedOrderMessages,
   resolveOrderMessageLiveState,
+  shouldShowEmptyMentionState,
   splitTextWithMentions,
 } from "../../docs/js/core/chat-logic.js";
 
@@ -394,6 +395,12 @@ test("chat mention context detection, room filtering, replacement, and segmentat
   assert.deepEqual(findMentionContext("Привіт @Sakura F", 16), { start: 7, end: 16, query: "Sakura F" });
   assert.equal(findMentionContext("email@domain.com", 10), null);
   assert.equal(findMentionContext("@hello\nworld", 12), null);
+  assert.equal(findMentionContext("@Sakura  text", 13), null);
+  assert.equal(shouldShowEmptyMentionState(""), true);
+  assert.equal(shouldShowEmptyMentionState("nonexistent"), true);
+  assert.equal(shouldShowEmptyMentionState("Jomolungma "), false);
+  assert.equal(shouldShowEmptyMentionState("Jomolungma Вже працюю над"), false);
+  assert.equal(shouldShowEmptyMentionState("Jomolungma,"), false);
 
   const roomUsers = [
     { key: "u:1", nick: "Sakura", username: "Sakura", listening: false, isSelf: true },
@@ -431,6 +438,19 @@ test("chat mention context detection, room filtering, replacement, and segmentat
   assert.deepEqual(
     offlineMatch.map((u) => ({ nick: u.nick, username: u.username, online: u.online })),
     [{ nick: "Jomolungma", username: "Jomolungma", online: false }],
+  );
+  // Trailing space narrows to multi-word nicknames only; regular text after a mention yields no matches
+  assert.deepEqual(
+    filterRoomUsersForMention(roomUsers, "Jomolungma ", { registeredUsers }),
+    [],
+  );
+  assert.deepEqual(
+    filterRoomUsersForMention(roomUsers, "Jomolungma Вже працюю над", { registeredUsers }),
+    [],
+  );
+  assert.deepEqual(
+    filterRoomUsersForMention(roomUsers, "Sakura ", { registeredUsers }).map((u) => u.nick),
+    ["Sakura Fan", "Sakura Offline"],
   );
 
   const replaced = applyMentionReplacement("Привіт @sak!", { start: 7, end: 11, query: "sak" }, "Sakura Fan");

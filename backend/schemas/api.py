@@ -70,6 +70,12 @@ class ProposalRejectRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=200)
 
 
+class AnimeProposalCreateRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=300)
+    nick: str | None = Field(default="Анонім", max_length=30)
+    note: str | None = Field(default=None, max_length=200)
+
+
 class AnimeHikkaCreateRequest(BaseModel):
     malId: int | None = None
     hikkaSlug: str | None = Field(default=None, max_length=255)

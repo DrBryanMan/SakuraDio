@@ -5965,3 +5965,171 @@ canvas.vs-canvas {
 .ost-album-empty.is-err {
   color: var(--danger);
 }
+
+/* Anime Title Proposals (/requests -> Аніме-тайтли) */
+.req-mode-tabs {
+  flex-shrink: 0;
+}
+
+.anime-req-form-body {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.anime-req-preview-empty {
+  padding: 18px 14px;
+  text-align: center;
+  font: var(--t-caption);
+  color: var(--text-2);
+  background: var(--card-secondary);
+  border-radius: var(--r-control);
+  border: 1px dashed var(--card-stroke);
+}
+
+.anime-req-preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border-radius: var(--r-control);
+  background: var(--card-secondary);
+  border: 1px solid var(--card-stroke);
+}
+
+.anime-req-preview-top {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.anime-req-preview-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.anime-req-preview-meta strong {
+  font: var(--t-body-strong);
+  color: var(--text-1);
+}
+.anime-req-preview-meta .req-links {
+  min-width: 0;
+  max-width: 100%;
+}
+.anime-req-slug-badge {
+  max-width: 100%;
+  min-width: 0;
+}
+.anime-req-slug-badge > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.anime-req-tracks-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--r-control);
+  background: var(--card);
+  border: 1px solid var(--divider);
+}
+
+.anime-req-tracks-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.anime-req-tracks-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.anime-req-tracks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.anime-req-track-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: var(--card-secondary);
+  transition: background 0.12s ease;
+}
+.anime-req-track-row:hover {
+  background: var(--subtle-hover);
+}
+.anime-req-track-row .type-chip {
+  flex-shrink: 0;
+  min-width: 44px;
+  justify-content: center;
+}
+
+.anime-req-track-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.anime-req-track-info strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.anime-req-track-info small {
+  font: var(--t-caption);
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.anime-req-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.anime-req-submit-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--divider);
+}
+
+.anime-req-poster {
+  width: 52px;
+  height: 74px;
+  flex-shrink: 0;
+}
+
+.anime-req-note {
+  margin-top: 4px;
+  font-style: italic;
+}

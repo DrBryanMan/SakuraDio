@@ -63,7 +63,14 @@ from backend.services.catalog import (
     unban_track_visible,
     upsert_anime_track,
 )
-from backend.services.proposals import approve_proposal, delete_proposal, reject_proposal
+from backend.services.proposals import (
+    approve_anime_proposal,
+    approve_proposal,
+    delete_anime_proposal,
+    delete_proposal,
+    reject_anime_proposal,
+    reject_proposal,
+)
 from backend.services.radio import radio_engine
 from backend.services.security import clean_optional_str, require_admin, validate_optional_url
 from backend.services.ytm import extract_video_id, ytm_service, ytm_watch_url
@@ -166,6 +173,39 @@ async def admin_delete_proposal(
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     await delete_proposal(session, proposal_id)
+    await session.commit()
+    return {"ok": True}
+
+
+# ── Anime Title Proposals moderation ─────────────────────────────────────────
+@router.post("/anime-proposals/{proposal_id}/approve")
+async def admin_approve_anime_proposal(
+    proposal_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    item, import_res = await approve_anime_proposal(session, proposal_id)
+    await session.commit()
+    await radio_engine.on_catalog_changed(f"anime proposal approved {proposal_id}")
+    return {"ok": True, "item": item, "imported": import_res}
+
+
+@router.post("/anime-proposals/{proposal_id}/reject")
+async def admin_reject_anime_proposal(
+    proposal_id: str,
+    body: ProposalRejectRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    item = await reject_anime_proposal(session, proposal_id, body.reason)
+    await session.commit()
+    return {"ok": True, "item": item}
+
+
+@router.delete("/anime-proposals/{proposal_id}")
+async def admin_delete_anime_proposal(
+    proposal_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    await delete_anime_proposal(session, proposal_id)
     await session.commit()
     return {"ok": True}
 

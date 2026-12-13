@@ -23,7 +23,7 @@ export function findMentionContext(text, cursorPos) {
   if (query.includes("\n") || query.includes("\r") || query.length > 30) {
     return null;
   }
-  if (query.startsWith(" ")) {
+  if (/^\s/.test(query) || /\s{2,}/.test(query)) {
     return null;
   }
 
@@ -35,6 +35,15 @@ export function findMentionContext(text, cursorPos) {
 }
 
 /**
+ * Whether the mention popover should show an empty-state message when no users match.
+ * Returns false once the query contains whitespace or post-mention punctuation, so normal
+ * message text typed after a mention does not keep a "not found" popover open.
+ */
+export function shouldShowEmptyMentionState(query) {
+  return !POST_MENTION_RE.test(String(query ?? ""));
+}
+
+/**
  * Filter online room users and registered accounts for @mention suggestions.
  * Online room users are ranked ahead of offline registered accounts.
  */
@@ -43,7 +52,7 @@ export function filterRoomUsersForMention(
   query = "",
   { limit = 8, registeredUsers = [], selfUsername = "" } = {},
 ) {
-  const q = String(query || "").trim().toLowerCase();
+  const q = String(query || "").trimStart().toLowerCase();
   const selfNorm = String(selfUsername || "").trim().toLowerCase();
   const seen = new Set();
   const matches = [];

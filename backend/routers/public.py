@@ -12,7 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.config import settings
 from backend.db.database import get_session
 from backend.db.models import Anime, User
-from backend.schemas.api import GuestNickUpdateRequest, ProposalVoteRequest
+from backend.schemas.api import (
+    AnimeProposalCreateRequest,
+    GuestNickUpdateRequest,
+    ProposalVoteRequest,
+)
 from backend.services.catalog import load_full_catalog, normalize_name
 from backend.services.chat import load_registered_mention_users
 from backend.services.guests import (
@@ -22,7 +26,15 @@ from backend.services.guests import (
 )
 from backend.services.hikka import fetch_hikka_anime, fetch_hikka_franchise
 from backend.services.playlists import get_liked_playlist_ids, get_my_playlists_summary
-from backend.services.proposals import create_proposal, list_proposals, vote_proposal
+from backend.services.proposals import (
+    create_anime_proposal,
+    create_proposal,
+    list_anime_proposals,
+    list_proposals,
+    lookup_anime_for_proposal,
+    vote_anime_proposal,
+    vote_proposal,
+)
 from backend.services.radio import radio_engine
 from backend.services.security import (
     SESSION_COOKIE_NAME,
@@ -377,9 +389,10 @@ async def submit_proposal(
     nick: str = Form(default="Анонім"),
     title: str = Form(...),
     artist: str = Form(...),
-    anime: str | None = Form(default=None),
+    anime: str = Form(...),
     linkYoutubeMusic: str | None = Form(default=None),
     linkSpotify: str | None = Form(default=None),
+    note: str | None = Form(default=None),
     file: UploadFile | None = File(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
@@ -407,6 +420,7 @@ async def submit_proposal(
         anime=anime,
         link_youtube_music=linkYoutubeMusic,
         link_spotify=linkSpotify,
+        note=note,
         file=file,
     )
     await session.commit()
@@ -431,6 +445,96 @@ async def vote_on_proposal(
     ip = get_client_ip(request)
     rate_limiter.enforce(f"proposal_vote:{ip}", limit=30, window_seconds=60)
     item = await vote_proposal(
+        session,
+        proposal_id=proposal_id,
+        client_id=client_id,
+        vote=body.vote,
+    )
+    await session.commit()
+    return {"ok": True, "item": item}
+
+
+# ── Anime Title Proposals (public lookup, submit, vote) ──────────────────────
+
+
+@router.get("/anime-proposals")
+async def get_anime_proposals(
+    request: Request,
+    status: str = Query(default="all"),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    client_id = get_client_id_from_request(request)
+    items = await list_anime_proposals(session, status_filter=status, client_id=client_id)
+    return {"items": items}
+
+
+@router.get("/anime-proposals/lookup")
+async def lookup_anime_proposal(
+    request: Request,
+    q: str = Query(min_length=1, max_length=300),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    ip = get_client_ip(request)
+    rate_limiter.enforce(
+        f"anime_proposal_lookup:{ip}",
+        limit=25,
+        window_seconds=60,
+        message="Занадто багато пошукових запитів. Спробуйте за хвилину.",
+    )
+    preview = await lookup_anime_for_proposal(session, q)
+    return {"ok": True, "item": preview}
+
+
+@router.post("/anime-proposals", status_code=201)
+async def submit_anime_proposal(
+    body: AnimeProposalCreateRequest,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    ip = get_client_ip(request)
+    client_id = get_client_id_from_request(request)
+    sess_payload, _ = extract_session(request)
+    user_id = str(sess_payload["uid"]) if sess_payload and sess_payload.get("uid") else None
+    effective_nick = body.nick or "Анонім"
+    if user_id:
+        user_row = await session.get(User, user_id)
+        if user_row:
+            effective_nick = user_row.username
+    rate_limiter.enforce(
+        f"anime_proposal_create:{ip}",
+        limit=8,
+        window_seconds=300,
+        message="Занадто багато запитів за короткий час. Спробуйте за кілька хвилин.",
+    )
+    item = await create_anime_proposal(
+        session,
+        client_id=client_id,
+        user_id=user_id,
+        nick=effective_nick,
+        query=body.query,
+        note=body.note,
+    )
+    await session.commit()
+    return {"ok": True, "item": item}
+
+
+@router.post("/anime-proposals/{proposal_id}/vote")
+async def vote_on_anime_proposal(
+    proposal_id: str,
+    body: ProposalVoteRequest,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    admin_payload, _ = extract_admin_session(request)
+    if admin_payload is not None:
+        raise HTTPException(
+            status_code=403,
+            detail="Адміністратор не може голосувати за запити — вийдіть з адмін-режиму або увійдіть як слухач",
+        )
+    client_id = get_client_id_from_request(request)
+    ip = get_client_ip(request)
+    rate_limiter.enforce(f"anime_proposal_vote:{ip}", limit=30, window_seconds=60)
+    item = await vote_anime_proposal(
         session,
         proposal_id=proposal_id,
         client_id=client_id,

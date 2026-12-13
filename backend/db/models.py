@@ -207,6 +207,7 @@ class SongProposal(Base):
     anime: Mapped[str | None] = mapped_column(String(100), nullable=True)
     link_youtube_music: Mapped[str | None] = mapped_column(String(150), nullable=True)
     link_spotify: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    note: Mapped[str | None] = mapped_column(String(200), nullable=True)
     audio_file_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("audio_files.id", ondelete="SET NULL"), nullable=True
     )
@@ -235,6 +236,51 @@ class ProposalVote(Base):
     voted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     proposal: Mapped[SongProposal] = relationship("SongProposal", back_populates="votes")
+
+
+class AnimeProposal(Base):
+    __tablename__ = "anime_proposals"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    client_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    nick: Mapped[str] = mapped_column(String(30), nullable=False)
+    mal_id: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
+    hikka_slug: Mapped[str | None] = mapped_column(String(255), index=True, nullable=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    title_ua: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    title_ja: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    poster: Mapped[str | None] = mapped_column(Text, nullable=True)
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    season: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    themes_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    note: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    reject_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    frozen_votes_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    bound_anime_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("animes.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    moderated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    votes: Mapped[list[AnimeProposalVote]] = relationship(
+        "AnimeProposalVote", back_populates="proposal", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class AnimeProposalVote(Base):
+    __tablename__ = "anime_proposal_votes"
+
+    proposal_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("anime_proposals.id", ondelete="CASCADE"), primary_key=True
+    )
+    client_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    voted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    proposal: Mapped[AnimeProposal] = relationship("AnimeProposal", back_populates="votes")
 
 
 class PlayLog(Base):

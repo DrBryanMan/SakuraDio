@@ -12,6 +12,7 @@ import {
   findMentionContext,
   isMessageMentioningUser,
   resolveOrderMessageLiveState,
+  shouldShowEmptyMentionState,
   splitTextWithMentions,
 } from "../core/chat-logic.js";
 import { emit, getDisplayNick, markChatActive, store, subscribe } from "../core/store.js";
@@ -99,6 +100,8 @@ export function mountChatWidget(
   let mentionCtx = null;
   let mentionMatches = [];
   let mentionIndex = 0;
+  let committedMention = null;
+  let dismissedMentionStart = null;
   let renderedIds = [];
   const renderedEls = new Map(); // msgId -> HTMLElement
   const orderCards = new Map(); // msgId -> { msg, footerEl }
@@ -221,6 +224,7 @@ export function mountChatWidget(
     mentionCtx = null;
     mentionMatches = [];
     mentionIndex = 0;
+    if (mentionPopover.hidden) return;
     mentionPopover.hidden = true;
     mentionPopover.replaceChildren();
     textarea.setAttribute("aria-expanded", "false");
@@ -230,12 +234,19 @@ export function mountChatWidget(
 
   const commitMention = (nick) => {
     if (!mentionCtx) return;
+    const { start } = mentionCtx;
+    const cleanNick = String(nick || "").trim();
     const { text, cursor } = applyMentionReplacement(textarea.value, mentionCtx, nick);
     textarea.value = text;
     textarea.focus();
     textarea.setSelectionRange(cursor, cursor);
     autoResizeInput();
     closeMention();
+    dismissedMentionStart = null;
+    if (cleanNick) {
+      const raw = `@${cleanNick}`;
+      committedMention = { start, end: start + raw.length, raw };
+    }
   };
 
   const insertMention = (nick) => {
@@ -255,6 +266,10 @@ export function mountChatWidget(
     textarea.setSelectionRange(nextPos, nextPos);
     autoResizeInput();
     closeMention();
+    dismissedMentionStart = null;
+    const mentionStart = prefix.length + padBefore.length;
+    const raw = `@${clean}`;
+    committedMention = { start: mentionStart, end: mentionStart + raw.length, raw };
   };
 
   const renderMentionPopover = () => {
@@ -270,6 +285,10 @@ export function mountChatWidget(
     if (mentionIndex >= mentionMatches.length) mentionIndex = 0;
 
     if (!mentionMatches.length) {
+      if (!shouldShowEmptyMentionState(mentionCtx.query)) {
+        closeMention();
+        return;
+      }
       const emptyMsg = mentionCtx.query.trim() ? t.chat.mentionEmpty : t.chat.mentionEmptyNoUsers;
       mentionPopover.replaceChildren(h("div", { class: "chat-mention-empty" }, emptyMsg));
       mentionPopover.hidden = false;
@@ -338,10 +357,31 @@ export function mountChatWidget(
   ensureRegisteredUsers();
 
   const syncMentionFromCaret = () => {
-    const ctx = findMentionContext(textarea.value, textarea.selectionStart);
+    const val = textarea.value;
+    const ctx = findMentionContext(val, textarea.selectionStart);
     if (!ctx) {
+      committedMention = null;
+      dismissedMentionStart = null;
       closeMention();
       return;
+    }
+    if (committedMention) {
+      const stillIntact =
+        ctx.start === committedMention.start &&
+        ctx.end > committedMention.end &&
+        val.slice(committedMention.start, committedMention.end) === committedMention.raw;
+      if (stillIntact) {
+        closeMention();
+        return;
+      }
+      committedMention = null;
+    }
+    if (dismissedMentionStart !== null) {
+      if (ctx.start === dismissedMentionStart) {
+        closeMention();
+        return;
+      }
+      dismissedMentionStart = null;
     }
     const prevQuery = mentionCtx?.query;
     mentionCtx = ctx;
@@ -882,6 +922,8 @@ export function mountChatWidget(
     if (ok) {
       textarea.value = "";
       autoResizeInput();
+      committedMention = null;
+      dismissedMentionStart = null;
       closeMention();
       isNearBottom = true;
     }
@@ -921,6 +963,7 @@ export function mountChatWidget(
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        dismissedMentionStart = mentionCtx.start;
         closeMention();
         return;
       }
