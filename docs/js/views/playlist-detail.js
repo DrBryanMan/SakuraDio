@@ -358,7 +358,7 @@ export function mountPlaylistDetailView(container, playlistId) {
               onclick: async () => {
                 try {
                   await setActiveBroadcastPlaylistApi(null);
-                  showToast("Ротацію за плейлистом зупинено — ефір повернувся до всього каталогу", "info");
+                  showToast("Ротацію за плейлистом зупинено — етер повернувся до всього каталогу", "info");
                   render();
                 } catch (err) {
                   showToast(err.message || "Не вдалося зупинити ротацію", "err");
@@ -366,7 +366,7 @@ export function mountPlaylistDetailView(container, playlistId) {
               },
             },
             icon("stop", "sm"),
-            "Зупинити ефір за плейлистом",
+            "Зупинити етер за плейлистом",
           )
         : h(
             "button",
@@ -374,11 +374,11 @@ export function mountPlaylistDetailView(container, playlistId) {
               type: "button",
               class: "btn",
               disabled: !tracks.length,
-              title: tracks.length ? "Запустити автопідбір ефіру з цього плейлиста" : "Спочатку додайте треки",
+              title: tracks.length ? "Запустити автопідбір етеру з цього плейлиста" : "Спочатку додайте треки",
               onclick: () => openBroadcastPlaylistDialog(playlist, { onUpdated: () => render() }),
             },
             icon("radio", "sm"),
-            "Запустити в ефір",
+            "Запустити в етер",
           )
       : null;
 
@@ -476,7 +476,7 @@ export function mountPlaylistDetailView(container, playlistId) {
                   "span",
                   { class: "live-pill" },
                   icon("radio", "sm"),
-                  `В ЕФІРІ · ${activePl.mode === "sequential" ? "ПО ПОРЯДКУ" : "ВИПАДКОВО"}`,
+                  `В ЕТЕРІ · ${activePl.mode === "sequential" ? "ПО ПОРЯДКУ" : "ВИПАДКОВО"}`,
                 )
               : null,
             playlist.isOfficial ? h("span", { class: "badge accent" }, icon("star", "sm"), "Офіційний") : null,

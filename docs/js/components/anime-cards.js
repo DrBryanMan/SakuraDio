@@ -7,10 +7,12 @@ import {
   formatCooldownRemaining,
   getAnimeCooldownRemainingSec,
   getAnimeOrderState,
+  getTrackAnimeOriginalTitle,
   getTrackAvailability,
   getTrackCooldownRemainingSec,
   normalizeQuery,
 } from "../core/catalog-logic.js";
+import { getAnimeTitleLang } from "../core/theme.js";
 import { artistRoute, catalogRoute, navigate, routeHref } from "../core/router.js";
 import { createFavoriteButton } from "./auth-dialog.js";
 import { createPlaylistAddButton } from "./playlist-picker.js";
@@ -98,6 +100,8 @@ export function availabilityReason(status) {
       return t.availability.errBusy;
     case "unavailable":
       return t.availability.errUnavailable;
+    case "banned":
+      return t.availability.errBanned;
     default:
       return "Натисніть, щоб замовити трек";
   }
@@ -178,6 +182,7 @@ export function hasAnimeInCatalog(animeTitle) {
     (a) =>
       normalizeQuery(a.titleUa) === norm ||
       normalizeQuery(a.title) === norm ||
+      normalizeQuery(a.titleJa) === norm ||
       normalizeQuery(a.displayTitle) === norm,
   );
 }
@@ -233,6 +238,58 @@ export function renderMetaLinks(item, { onNavigate = null, excludeArtistId = nul
     out.push(animeNode);
   }
   return out.length ? out : fallbackText;
+}
+
+/**
+ * Render a visibly banned, non-interactive track card (Variant C: muted top row + bottom reason bar).
+ */
+export function renderBannedTrackCard(
+  track,
+  { extraClass = "", subText = null } = {},
+) {
+  const reason = String(track?.bannedReason || "").trim();
+  const subtitle =
+    subText !== null
+      ? subText
+      : String(track?.artistDisplay || track?.artist || "").trim();
+
+  return h(
+    "div",
+    {
+      class: `track-card-banned${extraClass ? ` ${extraClass}` : ""}`,
+      "aria-disabled": "true",
+      title: reason ? `${t.availability.banned}: ${reason}` : t.availability.errBanned,
+    },
+    h(
+      "div",
+      { class: "track-card-banned-top" },
+      track?.typeLabel
+        ? h("span", { class: typeChipClass(track.type, { muted: true }) }, track.typeLabel)
+        : h("span", { class: "type-chip is-muted" }, "—"),
+      h(
+        "div",
+        { class: "track-card-banned-main" },
+        h("strong", { class: "truncate", title: track?.title || "" }, track?.title || ""),
+        subtitle
+          ? h("small", { class: "truncate", title: subtitle }, subtitle)
+          : null,
+      ),
+      h(
+        "span",
+        { class: "track-card-banned-badge" },
+        icon("ban", "sm"),
+        t.availability.banned,
+      ),
+    ),
+    reason
+      ? h(
+          "div",
+          { class: "track-card-banned-reason" },
+          icon("ban", "sm"),
+          h("span", { class: "truncate", title: reason }, `Причина: ${reason}`),
+        )
+      : null,
+  );
 }
 
 export function renderAnimeOrderBadge(animeId, animeState) {
@@ -327,25 +384,32 @@ export function renderAnimeTrackCards(
             ariaHidden: "true",
             label: createPosterEl(group.animePoster, group.animeTitle, "thumb poster fav-anime-poster"),
           }),
-          h(
-            "div",
-            { class: "fav-anime-info" },
-            h("h3", { title: group.animeTitle }, renderAnimeLink(group.animeTitle)),
-            group.animeOriginalTitle && group.animeOriginalTitle !== group.animeTitle
-              ? h("p", { title: group.animeOriginalTitle }, group.animeOriginalTitle)
-              : null,
-            h(
+          (() => {
+            const origTitle = getTrackAnimeOriginalTitle(group, getAnimeTitleLang());
+            return h(
               "div",
-              { class: "fav-anime-badges" },
-              h("span", { class: "badge num" }, `${group.tracks.length} трек.`),
-              animeOrderBadge,
-            ),
-          ),
+              { class: "fav-anime-info" },
+              h("h3", { title: group.animeTitle }, renderAnimeLink(group.animeTitle)),
+              origTitle && origTitle !== group.animeTitle
+                ? h("p", { title: origTitle }, origTitle)
+                : null,
+              h(
+                "div",
+                { class: "fav-anime-badges" },
+                h("span", { class: "badge num" }, `${group.tracks.length} трек.`),
+                animeOrderBadge,
+              ),
+            );
+          })(),
         ),
         h(
           "div",
           { class: "fav-track-list" },
           ...group.tracks.map((tr) => {
+            if (tr.isBanned) {
+              const subText = showArtist ? String(tr.artistDisplay || "").trim() : "";
+              return renderBannedTrackCard(tr, { extraClass: "fav-track-row", subText });
+            }
             const avail = getTrackAvailability(tr, store.radio, nowMs);
             const isPlaying = avail.status === "playing";
             const isPlayed = avail.status === "cooldown";

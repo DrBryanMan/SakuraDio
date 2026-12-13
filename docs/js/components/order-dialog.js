@@ -211,7 +211,7 @@ export function openNickDialog() {
     h(
       "div",
       { class: "field" },
-      h("label", null, "Ваш нікнейм у ефірі (до 30 символів)"),
+      h("label", null, "Ваш нікнейм у етері (до 30 символів)"),
       nickInput,
       h(
         "span",
@@ -225,7 +225,7 @@ export function openNickDialog() {
 
   dlg = openFluentDialog({
     title: "Нікнейм гостя",
-    subtitle: "Відображається у чаті, біля ваших замовлень у черзі та ефірі",
+    subtitle: "Відображається у чаті, біля ваших замовлень у черзі та етері",
     body: [form],
     footer: [
       h(

@@ -21,6 +21,7 @@ from backend.schemas.api import (
     CooldownSettingsRequest,
     FileRenameRequest,
     ProposalRejectRequest,
+    TrackBanRequest,
     TrackBindFileRequest,
     TrackCooldownRequest,
     TrackUpsertRequest,
@@ -35,6 +36,7 @@ from backend.services.catalog import (
     VALID_ANIME_SEASONS,
     apply_anime_external_metadata,
     apply_artist_external_metadata,
+    ban_track_visible,
     delete_audio_file_record,
     dump_genres_json,
     enrich_anime_metadata,
@@ -58,6 +60,7 @@ from backend.services.catalog import (
     serialize_track,
     set_track_artists,
     sync_themes_into_anime,
+    unban_track_visible,
     upsert_anime_track,
 )
 from backend.services.proposals import approve_proposal, delete_proposal, reject_proposal
@@ -188,6 +191,7 @@ async def create_anime_from_hikka(
         mal_id=body.malId,
         hikka_slug=clean_optional_str(body.hikkaSlug, 255),
         title=body.title.strip()[:255],
+        title_ja=clean_optional_str(body.titleJa, 255),
         title_ua=clean_optional_str(body.titleUa, 255),
         poster=poster_url,
     )
@@ -236,6 +240,7 @@ async def create_anime_manual(
     title = str(form.get("title") or "").strip()
     if not title:
         raise HTTPException(status_code=400, detail="Оригінальна назва аніме обов'язкова")
+    title_ja = clean_optional_str(str(form.get("titleJa") or ""), 255)
     title_ua = clean_optional_str(str(form.get("titleUa") or ""), 255)
     poster_val: str | None = None
 
@@ -247,7 +252,7 @@ async def create_anime_manual(
         if raw_poster_url:
             poster_val = validate_optional_url(raw_poster_url, 1000)
 
-    anime = Anime(title=title[:255], title_ua=title_ua, poster=poster_val)
+    anime = Anime(title=title[:255], title_ja=title_ja, title_ua=title_ua, poster=poster_val)
     session.add(anime)
     await session.commit()
     await radio_engine.on_catalog_changed(f"anime manual created {anime.id}")
@@ -334,6 +339,8 @@ async def update_anime(
         if not title:
             raise HTTPException(status_code=400, detail="Назва аніме обов'язкова")
         anime.title = title[:255]
+        if "titleJa" in form:
+            anime.title_ja = clean_optional_str(str(form.get("titleJa") or ""), 255)
         anime.title_ua = clean_optional_str(str(form.get("titleUa") or ""), 255)
         poster_up = form.get("posterFile") or form.get("file")
         if isinstance(poster_up, UploadFile) and poster_up.filename:
@@ -359,6 +366,8 @@ async def update_anime(
         if not title:
             raise HTTPException(status_code=400, detail="Назва аніме обов'язкова")
         anime.title = title[:255]
+        if "titleJa" in data:
+            anime.title_ja = clean_optional_str(data.get("titleJa"), 255)
         anime.title_ua = clean_optional_str(data.get("titleUa"), 255)
         if "poster" in data:
             anime.poster = _parse_image_ref(data.get("poster"))
@@ -407,6 +416,7 @@ async def sync_missing_anime_metadata(
     if not force:
         stmt = stmt.where(
             or_(
+                Anime.title_ja.is_(None),
                 Anime.genres_json.is_(None),
                 Anime.year.is_(None),
                 Anime.studio.is_(None),
@@ -579,6 +589,30 @@ async def delete_track(
     await session.commit()
     await radio_engine.on_catalog_changed(f"track deleted {track_id}")
     return {"ok": True}
+
+
+@router.post("/tracks/{track_id}/ban")
+async def ban_catalog_track(
+    track_id: str,
+    body: TrackBanRequest | None = None,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    reason = body.reason if body else None
+    item = await ban_track_visible(session, track_id, reason=reason)
+    await session.commit()
+    await radio_engine.on_catalog_changed(f"track banned {track_id}")
+    return {"ok": True, "item": item}
+
+
+@router.delete("/tracks/{track_id}/ban")
+async def unban_catalog_track(
+    track_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    item = await unban_track_visible(session, track_id)
+    await session.commit()
+    await radio_engine.on_catalog_changed(f"track unbanned {track_id}")
+    return {"ok": True, "item": item}
 
 
 @router.post("/tracks/{track_id}/bind-file")
@@ -1055,7 +1089,7 @@ async def admin_delete_file(
 @router.post("/admin/radio/skip")
 async def admin_skip_track() -> dict:
     if radio_engine.broadcast_paused:
-        raise HTTPException(status_code=409, detail="Ефір зупинено. Спочатку запустіть ефір.")
+        raise HTTPException(status_code=409, detail="Етер зупинено. Спочатку запустіть етер.")
     await radio_engine.play_next()
     return {"ok": True}
 

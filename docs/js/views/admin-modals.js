@@ -4,7 +4,9 @@ import { fmtBytes, fmtDuration, h, icon } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
 import { getAllTracksFlat, store } from "../core/store.js";
 import { apiRequest, fetchCatalog } from "../core/api.js";
+import { getAnimeOriginalTitle } from "../core/catalog-logic.js";
 import { mediaUrl } from "../core/config.js";
+import { getAnimeTitleLang } from "../core/theme.js";
 import { createAutocomplete } from "../components/autocomplete.js";
 import { openFluentDialog } from "../components/dialog.js";
 import { showToast } from "../components/toast.js";
@@ -25,14 +27,18 @@ function buildTrackFormControls({ animeId = "", track = null, prefillFile = null
           (a) =>
             !needle ||
             (a.titleUa && a.titleUa.toLowerCase().includes(needle)) ||
-            a.title.toLowerCase().includes(needle),
+            a.title.toLowerCase().includes(needle) ||
+            (a.titleJa && a.titleJa.toLowerCase().includes(needle)),
         )
-        .map((a) => ({
-          label: a.titleUa || a.title,
-          sublabel: a.titleUa && a.title !== a.titleUa ? a.title : undefined,
-          value: a.titleUa || a.title,
-          animeId: a.id,
-        }));
+        .map((a) => {
+          const orig = getAnimeOriginalTitle(a, getAnimeTitleLang());
+          return {
+            label: a.titleUa || a.title,
+            sublabel: a.titleUa && orig && orig !== a.titleUa ? orig : undefined,
+            value: a.titleUa || a.title,
+            animeId: a.id,
+          };
+        });
     },
     onSelect: (opt) => {
       selectedAnimeId = opt.animeId;
@@ -41,15 +47,13 @@ function buildTrackFormControls({ animeId = "", track = null, prefillFile = null
 
   const resolveAnimeId = () => {
     const val = animeAc.input.value.trim().toLowerCase();
-    const exact = animes.find(
-      (a) =>
-        a.id === selectedAnimeId &&
-        ((a.titleUa || "").toLowerCase() === val || a.title.toLowerCase() === val),
-    );
+    const matchName = (a) =>
+      (a.titleUa || "").toLowerCase() === val ||
+      a.title.toLowerCase() === val ||
+      (a.titleJa || "").toLowerCase() === val;
+    const exact = animes.find((a) => a.id === selectedAnimeId && matchName(a));
     if (exact) return exact.id;
-    const byName = animes.find(
-      (a) => (a.titleUa || "").toLowerCase() === val || a.title.toLowerCase() === val,
-    );
+    const byName = animes.find(matchName);
     return byName ? byName.id : selectedAnimeId;
   };
 
@@ -506,6 +510,7 @@ function createImageFieldWithPreview({ label, initialUrl = "", urlPlaceholder = 
 
 export function openEditAnimeModal(anime, onSaved = null) {
   const titleInput = h("input", { type: "text", class: "textbox", required: true, value: anime.title || "" });
+  const titleJaInput = h("input", { type: "text", class: "textbox", value: anime.titleJa || "", placeholder: "Напр. Sousou no Frieren" });
   const titleUaInput = h("input", { type: "text", class: "textbox", value: anime.titleUa || "" });
   const posterCtl = createImageFieldWithPreview({
     label: "Постер",
@@ -573,6 +578,7 @@ export function openEditAnimeModal(anime, onSaved = null) {
           });
           const item = res?.item;
           if (item) {
+            if (item.titleJa && !titleJaInput.value.trim()) titleJaInput.value = item.titleJa;
             if (item.titleUa && !titleUaInput.value.trim()) titleUaInput.value = item.titleUa;
             if (item.poster) posterCtl.setUrl(item.poster);
             yearInput.value = item.year ?? "";
@@ -612,6 +618,7 @@ export function openEditAnimeModal(anime, onSaved = null) {
       if (pf) {
         const fd = new FormData();
         fd.append("title", titleInput.value.trim());
+        fd.append("titleJa", titleJaInput.value.trim());
         fd.append("titleUa", titleUaInput.value.trim());
         fd.append("posterFile", pf);
         fd.append("year", yearInput.value.trim());
@@ -628,6 +635,7 @@ export function openEditAnimeModal(anime, onSaved = null) {
           method: "PUT",
           body: {
             title: titleInput.value.trim(),
+            titleJa: titleJaInput.value.trim() || null,
             titleUa: titleUaInput.value.trim() || null,
             poster: posterCtl.urlInput.value.trim() || null,
             year: yearInput.value.trim() ? Number(yearInput.value) : null,
@@ -658,8 +666,9 @@ export function openEditAnimeModal(anime, onSaved = null) {
         "div",
         { class: "form-grid" },
         h("div", { class: "span-2", style: { display: "flex", justifyContent: "flex-end" } }, syncMetaBtn),
-        h("div", { class: "field" }, h("label", { class: "req" }, "Назва (EN / Romaji)"), titleInput),
-        h("div", { class: "field" }, h("label", null, "Назва українською"), titleUaInput),
+        h("div", { class: "field" }, h("label", { class: "req" }, "Назва англійською (EN)"), titleInput),
+        h("div", { class: "field" }, h("label", null, "Назва японською (Romaji)"), titleJaInput),
+        h("div", { class: "field span-2" }, h("label", null, "Назва українською"), titleUaInput),
         h("div", { class: "field" }, h("label", null, "Постер (URL)"), posterCtl.urlInput),
         h("div", { class: "field" }, h("label", null, "Завантажити постер"), posterCtl.fileInput),
         h("div", { class: "span-2" }, posterCtl.previewImg),
@@ -908,6 +917,136 @@ export function openLinkTracksModal(artist, onSaved = null) {
     wide: true,
     body: [searchIn, list],
     footer: [h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, t.common.close)],
+  });
+}
+
+export const TRACK_BAN_REASON_PRESETS = [
+  "Трек містить російську мову",
+  "Порушення правил платформи",
+  "Неприйнятний контент",
+  "Некоректний або пошкоджений аудіофайл",
+];
+
+export function openBanTrackModal(track, { onSaved = null } = {}) {
+  const alreadyBanned = Boolean(track?.isBanned);
+  const reasonInput = h("input", {
+    type: "text",
+    class: "textbox",
+    maxlength: 200,
+    placeholder: "Вкажіть причину блокування (необов'язково)…",
+    value: track?.bannedReason || "",
+    autofocus: true,
+  });
+
+  const presetButtons = TRACK_BAN_REASON_PRESETS.map((preset) =>
+    h(
+      "button",
+      {
+        type: "button",
+        class: `btn subtle sm ban-reason-preset${reasonInput.value === preset ? " is-active" : ""}`,
+        onclick: () => {
+          reasonInput.value = preset;
+          reasonInput.focus();
+          syncPresetHighlight();
+        },
+      },
+      preset,
+    ),
+  );
+
+  const syncPresetHighlight = () => {
+    const val = reasonInput.value.trim();
+    presetButtons.forEach((btn, idx) => {
+      btn.classList.toggle("is-active", val === TRACK_BAN_REASON_PRESETS[idx]);
+    });
+  };
+  reasonInput.addEventListener("input", syncPresetHighlight);
+
+  let dlg;
+  let busy = false;
+
+  const submitBan = async (e) => {
+    e?.preventDefault();
+    if (busy) return;
+    busy = true;
+    try {
+      await apiRequest(`/api/tracks/${encodeURIComponent(track.id)}/ban`, {
+        method: "POST",
+        body: { reason: reasonInput.value.trim() || null },
+      });
+      showToast(alreadyBanned ? "Причину блокування оновлено" : `Трек «${track.title}» заблоковано`, "ok");
+      await fetchCatalog();
+      if (typeof onSaved === "function") onSaved();
+      dlg.close();
+    } catch (err) {
+      showToast(err.message || "Не вдалося заблокувати трек", "err");
+    } finally {
+      busy = false;
+    }
+  };
+
+  const submitUnban = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      await apiRequest(`/api/tracks/${encodeURIComponent(track.id)}/ban`, {
+        method: "DELETE",
+      });
+      showToast(`Трек «${track.title}» розблоковано`, "ok");
+      await fetchCatalog();
+      if (typeof onSaved === "function") onSaved();
+      dlg.close();
+    } catch (err) {
+      showToast(err.message || "Не вдалося розблокувати трек", "err");
+    } finally {
+      busy = false;
+    }
+  };
+
+  const footerBtns = [
+    h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, t.common.cancel),
+  ];
+  if (alreadyBanned) {
+    footerBtns.push(
+      h("button", { type: "button", class: "btn", onclick: submitUnban }, "Розблокувати"),
+    );
+  }
+  footerBtns.push(
+    h(
+      "button",
+      { type: "button", class: "btn danger", onclick: submitBan },
+      icon("ban", "sm"),
+      alreadyBanned ? "Оновити причину" : "Заблокувати",
+    ),
+  );
+
+  dlg = openFluentDialog({
+    title: alreadyBanned ? "Заблокований трек" : "Заблокувати трек",
+    subtitle: `${track.title}${track.artistDisplay ? ` — ${track.artistDisplay}` : ""}`,
+    body: [
+      h(
+        "form",
+        { onsubmit: submitBan, class: "ban-track-form" },
+        h(
+          "p",
+          { class: "t-caption text-2" },
+          "Трек залишиться видимим у каталозі, але користувачі не зможуть його замовляти, слухати прев'ю або додавати в улюблені й плейлисти.",
+        ),
+        h(
+          "div",
+          { class: "field" },
+          h("label", null, "Швидкий вибір причини"),
+          h("div", { class: "ban-reason-presets" }, ...presetButtons),
+        ),
+        h(
+          "div",
+          { class: "field" },
+          h("label", null, "Причина блокування"),
+          reasonInput,
+        ),
+      ),
+    ],
+    footer: footerBtns,
   });
 }
 

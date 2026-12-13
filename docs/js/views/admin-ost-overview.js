@@ -5,10 +5,12 @@ import { apiRequest, fetchCatalog } from "../core/api.js";
 import {
   filterFranchiseItems,
   formatOstBreakdown,
+  getAnimeOriginalTitle,
   getOverviewItemKey,
   getOverviewThemeKey,
   summarizeFranchiseItems,
 } from "../core/catalog-logic.js";
+import { getAnimeTitleLang } from "../core/theme.js";
 import { openFluentDialog } from "../components/dialog.js";
 import { showToast } from "../components/toast.js";
 
@@ -126,10 +128,10 @@ function renderThemesPanel(item, isLoadingThemes, { busyThemeKeys = null, onTogg
                       disabled: isThemeBusy,
                       title: isIgnored
                         ? th.banSource === "track"
-                          ? "Повернути трек у каталог та ефір"
+                          ? "Повернути трек у каталог та етер"
                           : "Прибрати трек зі списку ігнорування"
                         : item.status === "added" && th.trackId
-                        ? "Забанити трек (приховати від слухачів і прибрати з ефіру зі збереженням даних)"
+                        ? "Забанити трек (приховати від слухачів і прибрати з етеру зі збереженням даних)"
                         : "Заігнорити трек, щоб не імпортувати його",
                       onclick: () => onToggleIgnore(item, th),
                     },
@@ -376,6 +378,7 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
       malId: item.malId ?? null,
       hikkaSlug: item.hikkaSlug || null,
       title: item.title || item.displayTitle,
+      titleJa: item.titleJa || null,
       titleUa: item.titleUa || null,
       poster: item.poster || null,
       source: item.source || null,
@@ -391,7 +394,7 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
     try {
       const res = await apiRequest("/api/admin/animethemes/import-batch", {
         method: "POST",
-        body: { entries: [buildImportEntry(item)], enrichHikka: !item.titleUa },
+        body: { entries: [buildImportEntry(item)], enrichHikka: !item.titleUa || !item.titleJa },
       });
       const imp = res.imported?.[0];
       const addedTracks = imp?.tracksAdded || 0;
@@ -561,7 +564,7 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
         recomputeItemThemeCounts(item);
         state.counts.ignoredTracks = Math.max(0, (state.counts.ignoredTracks || 0) - 1);
         if (res?.kind === "track") {
-          showToast(`«${theme.title}» повернуто в каталог та ефір`, "ok");
+          showToast(`«${theme.title}» повернуто в каталог та етер`, "ok");
           await fetchCatalog();
         } else {
           showToast(
@@ -601,7 +604,7 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
           state.counts.ignoredTracks = (state.counts.ignoredTracks || 0) + 1;
         }
         if (theme.banSource === "track") {
-          showToast(`«${theme.title}» забанено та приховано з ефіру й каталогу`, "info");
+          showToast(`«${theme.title}» забанено та приховано з етеру й каталогу`, "info");
           await fetchCatalog();
         } else {
           showToast(`«${theme.title}» додано в ігнор (пропускатиметься при імпорті)`, "info");
@@ -633,7 +636,7 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
       state.total = Math.max(0, state.total - 1);
       state.counts.ignoredTracks = Math.max(0, (state.counts.ignoredTracks || 0) - 1);
       if (res?.kind === "track" || entry.kind === "track") {
-        showToast(`«${entry.title}» повернуто в каталог та ефір`, "ok");
+        showToast(`«${entry.title}» повернуто в каталог та етер`, "ok");
         await fetchCatalog();
       } else {
         showToast(`«${entry.title}» прибрано з ігнору`, "ok");
@@ -785,7 +788,7 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
           method: "POST",
           body: {
             entries: targets.map(buildImportEntry),
-            enrichHikka: targets.some((it) => !it.titleUa || !it.hikkaSlug),
+            enrichHikka: targets.some((it) => !it.titleUa || !it.titleJa || !it.hikkaSlug),
           },
         });
         const importedList = Array.isArray(res?.imported) ? res.imported : [];
@@ -1159,9 +1162,12 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
               h("h3", { title: item.displayTitle || item.title }, item.displayTitle || item.title),
               item.isSeed ? h("span", { class: "badge" }, "Поточний") : null,
             ),
-            item.titleUa && item.title && item.titleUa !== item.title
-              ? h("p", { class: "ost-card-orig", title: item.title }, item.title)
-              : null,
+            (() => {
+              const orig = getAnimeOriginalTitle(item, getAnimeTitleLang());
+              return item.titleUa && orig && item.titleUa !== orig
+                ? h("p", { class: "ost-card-orig", title: orig }, orig)
+                : null;
+            })(),
             h(
               "div",
               { class: "anime-card-badges" },
@@ -1499,7 +1505,7 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
         method: "POST",
         body: {
           entries: targets.map(buildImportEntry),
-          enrichHikka: targets.some((it) => !it.titleUa || !it.hikkaSlug),
+          enrichHikka: targets.some((it) => !it.titleUa || !it.titleJa || !it.hikkaSlug),
         },
       });
       const importedCount = res.imported?.length || 0;
@@ -1777,9 +1783,12 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
           "div",
           { class: "ost-card-info" },
           h("h3", { title: item.displayTitle || item.title }, item.displayTitle || item.title),
-          item.titleUa && item.title && item.titleUa !== item.title
-            ? h("p", { class: "ost-card-orig", title: item.title }, item.title)
-            : null,
+          (() => {
+            const orig = getAnimeOriginalTitle(item, getAnimeTitleLang());
+            return item.titleUa && orig && item.titleUa !== orig
+              ? h("p", { class: "ost-card-orig", title: orig }, orig)
+              : null;
+          })(),
           h(
             "div",
             { class: "anime-card-badges" },

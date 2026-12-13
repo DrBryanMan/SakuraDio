@@ -608,7 +608,7 @@ export function openYtmVersionModal(track, { onUpdated = null, initialTarget = "
 
   dlg = openFluentDialog({
     title: `Версія YTM: ${track.title}`,
-    subtitle: "Обирайте окремо аудіотрек для ефіру та кліп для режиму «Кліп»",
+    subtitle: "Обирайте окремо аудіотрек для етеру та кліп для режиму «Кліп»",
     wide: true,
     body: [targetBar, clipStatusBar, searchForm, clipPreviewBox, listEl, metaBox, manualForm],
     footer: [

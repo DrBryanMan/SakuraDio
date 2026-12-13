@@ -292,7 +292,7 @@ export function reconnectWsFresh() {
 
 export function sendWsMessage(payload) {
   if (!socket || socket.readyState !== WebSocket.OPEN) {
-    showToast("Немає підключення до ефіру. Зачекайте перепідключення…", "err");
+    showToast("Немає підключення до етеру. Зачекайте перепідключення…", "err");
     return false;
   }
   socket.send(JSON.stringify(payload));

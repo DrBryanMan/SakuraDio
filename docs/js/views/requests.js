@@ -7,6 +7,8 @@ import { apiRequest, fetchCatalog } from "../core/api.js";
 import { createAutocomplete } from "../components/autocomplete.js";
 import { openConfirmDialog, openFluentDialog } from "../components/dialog.js";
 import { hasAnimeInCatalog, renderAnimeLink } from "../components/anime-cards.js";
+import { getAnimeOriginalTitle } from "../core/catalog-logic.js";
+import { getAnimeTitleLang } from "../core/theme.js";
 import { showToast } from "../components/toast.js";
 
 export function mountRequestsView(container) {
@@ -57,13 +59,17 @@ export function mountRequestsView(container) {
           (a) =>
             !needle ||
             (a.titleUa && a.titleUa.toLowerCase().includes(needle)) ||
-            a.title.toLowerCase().includes(needle),
+            a.title.toLowerCase().includes(needle) ||
+            (a.titleJa && a.titleJa.toLowerCase().includes(needle)),
         )
-        .map((a) => ({
-          label: a.titleUa || a.title,
-          sublabel: a.titleUa && a.title !== a.titleUa ? a.title : undefined,
-          value: a.titleUa || a.title,
-        }));
+        .map((a) => {
+          const orig = getAnimeOriginalTitle(a, getAnimeTitleLang());
+          return {
+            label: a.titleUa || a.title,
+            sublabel: a.titleUa && orig && orig !== a.titleUa ? orig : undefined,
+            value: a.titleUa || a.title,
+          };
+        });
     },
   });
 
@@ -246,7 +252,7 @@ export function mountRequestsView(container) {
     },
     h("div", { class: "field" }, h("label", { class: "req" }, "Назва пісні"), titleInput),
     h("div", { class: "field" }, h("label", { class: "req" }, "Виконавець"), artistAc.wrap),
-    h("div", { class: "field" }, h("label", null, "Аніме"), animeAc.wrap),
+    h("div", { class: "field" }, h("label", { class: "req" }, null, "Аніме"), animeAc.wrap),
     h("div", { class: "field" }, h("label", null, "Посилання YouTube Music"), ytmInput),
     h("div", { class: "field" }, h("label", null, "Посилання Spotify"), spInput),
     h("div", { class: "field" }, h("label", null, "Аудіофайл (якщо пісні немає на YTM)"), dropzone),

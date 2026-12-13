@@ -3,8 +3,10 @@
 const LS_SCHEME = "sakuradio:color-scheme";
 const LS_HUE = "sakuradio:hue";
 const LS_PLAYER_LAYOUT = "sakuradio:player-layout";
+const LS_ANIME_TITLE_LANG = "sakuradio:anime-title-lang";
 
 export const PLAYER_LAYOUTS = Object.freeze(["floating", "docked"]);
+export const ANIME_TITLE_LANGS = Object.freeze(["en", "ja"]);
 
 export const ACCENT_PRESETS = [
   { hue: "355", label: "Сакура" },
@@ -21,6 +23,7 @@ function notify(changed = null) {
     scheme: getColorScheme(),
     hue: getAccentHue(),
     playerLayout: getPlayerLayout(),
+    animeTitleLang: getAnimeTitleLang(),
     changed,
   };
   listeners.forEach((fn) => fn(info));
@@ -57,6 +60,32 @@ export function applyPlayerLayout(layout, { silent = false } = {}) {
     }
   } catch {}
   if (!silent && prev !== safe) notify("playerLayout");
+  return safe;
+}
+
+export function normalizeAnimeTitleLang(lang) {
+  return lang === "ja" ? "ja" : "en";
+}
+
+export function getAnimeTitleLang() {
+  try {
+    return normalizeAnimeTitleLang(localStorage.getItem(LS_ANIME_TITLE_LANG));
+  } catch {
+    return "en";
+  }
+}
+
+export function applyAnimeTitleLang(lang, { silent = false } = {}) {
+  const safe = normalizeAnimeTitleLang(lang);
+  const prev = getAnimeTitleLang();
+  try {
+    if (safe === "ja") {
+      localStorage.setItem(LS_ANIME_TITLE_LANG, safe);
+    } else {
+      localStorage.removeItem(LS_ANIME_TITLE_LANG);
+    }
+  } catch {}
+  if (!silent && prev !== safe) notify("animeTitleLang");
   return safe;
 }
 
@@ -136,6 +165,8 @@ export function initThemeSync() {
     } else if (e.key === LS_PLAYER_LAYOUT) {
       document.documentElement.dataset.playerLayout = normalizePlayerLayout(e.newValue);
       notify("playerLayout");
+    } else if (e.key === LS_ANIME_TITLE_LANG) {
+      notify("animeTitleLang");
     }
   });
 }

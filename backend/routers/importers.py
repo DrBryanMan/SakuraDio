@@ -79,6 +79,7 @@ async def proxy_hikka_anime(
         "malId": mal_id,
         "hikkaSlug": None,
         "title": at_data["title"] if at_data else f"MAL #{mal_id}",
+        "titleJa": None,
         "titleUa": None,
         "poster": at_data.get("poster") if at_data else None,
     }
@@ -207,7 +208,7 @@ async def admin_import_animethemes_batch(
                 session, entry, enrich_hikka=body.enrichHikka
             )
             results.append(res)
-            if body.enrichHikka and entry.get("malId") and not (entry.get("titleUa") and entry.get("hikkaSlug")):
+            if body.enrichHikka and entry.get("malId") and not (entry.get("titleUa") and entry.get("titleJa") and entry.get("hikkaSlug")):
                 await asyncio.sleep(0.12)
         except Exception as exc:
             errors.append({"title": entry.get("title", "?"), "error": str(exc)})
@@ -318,6 +319,7 @@ def _serialize_db_anime_for_overview(
         "hikkaSlug": anime.hikka_slug,
         "slug": anime.hikka_slug,
         "title": anime.title,
+        "titleJa": anime.title_ja,
         "titleUa": anime.title_ua,
         "displayTitle": anime.title_ua or anime.title,
         "poster": anime.poster,

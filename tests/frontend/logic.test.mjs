@@ -14,6 +14,7 @@ import {
 } from "../../docs/js/core/audio-transition-logic.js";
 
 import {
+  ADMIN_ANIME_SORT_OPTIONS,
   ANIME_SORT_OPTIONS,
   ARTIST_SORT_OPTIONS,
   buildArtistCatalogItems,
@@ -32,8 +33,10 @@ import {
   formatOstBreakdown,
   getAnimeCooldownRemainingSec,
   getAnimeOrderState,
+  getAnimeOriginalTitle,
   getOverviewItemKey,
   getOverviewThemeKey,
+  getTrackAnimeOriginalTitle,
   getTrackAvailability,
   getTrackCooldownRemainingSec,
   groupAndSortFavorites,
@@ -249,6 +252,24 @@ test("getTrackAvailability reflects playing, queued, cooldown, busy, and unavail
     "busy",
   );
   assert.equal(getTrackAvailability({ ...tr, playable: false }, { current: null, queue: [], cooldownTrackIds: [] }).status, "unavailable");
+  const bannedAvail = getTrackAvailability(
+    { ...tr, isBanned: true, bannedReason: "Трек містить російську мову" },
+    { current: null, queue: [], cooldownTrackIds: [] },
+  );
+  assert.equal(bannedAvail.status, "banned");
+  assert.equal(bannedAvail.canOrder, false);
+  assert.equal(bannedAvail.bannedReason, "Трек містить російську мову");
+  // Banned tracks are excluded from quick-order searchCatalog results
+  const animesWithBanned = [
+    {
+      ...ANIMES[0],
+      tracks: [
+        { ...ANIMES[0].tracks[0], isBanned: true, bannedReason: "Трек містить російську мову" },
+        ...ANIMES[0].tracks.slice(1),
+      ],
+    },
+  ];
+  assert.deepEqual(searchCatalog("BLOODY", animesWithBanned, ARTISTS, {}).matches, []);
   assert.equal(getTrackAvailability(tr, { current: null, queue: [], cooldownTrackIds: [] }).canOrder, true);
 
   const nowMs = 1_700_000_000_000;
@@ -384,6 +405,33 @@ test("chat mention context detection, room filtering, replacement, and segmentat
   const filtered = filterRoomUsersForMention(roomUsers, "sak");
   // Non-self listening user ranked before self, anonymous excluded
   assert.deepEqual(filtered.map((u) => u.nick), ["Sakura Fan", "Sakura"]);
+
+  // Offline registered users are included, deduplicated against online room users, and ranked after online
+  const registeredUsers = [
+    { nick: "Sakura", username: "Sakura", role: "user", avatar: null },
+    { nick: "Sakura Offline", username: "Sakura Offline", role: "user", avatar: null },
+    { nick: "Jomolungma", username: "Jomolungma", role: "user", avatar: null },
+  ];
+  const filteredWithOffline = filterRoomUsersForMention(roomUsers, "sak", {
+    registeredUsers,
+    selfUsername: "Sakura",
+  });
+  assert.deepEqual(
+    filteredWithOffline.map((u) => ({ nick: u.nick, online: u.online, isSelf: Boolean(u.isSelf) })),
+    [
+      { nick: "Sakura Fan", online: true, isSelf: false },
+      { nick: "Sakura Offline", online: false, isSelf: false },
+      { nick: "Sakura", online: true, isSelf: true },
+    ],
+  );
+  const offlineMatch = filterRoomUsersForMention(roomUsers, "jom", {
+    registeredUsers,
+    selfUsername: "Sakura",
+  });
+  assert.deepEqual(
+    offlineMatch.map((u) => ({ nick: u.nick, username: u.username, online: u.online })),
+    [{ nick: "Jomolungma", username: "Jomolungma", online: false }],
+  );
 
   const replaced = applyMentionReplacement("Привіт @sak!", { start: 7, end: 11, query: "sak" }, "Sakura Fan");
   assert.equal(replaced.text, "Привіт @Sakura Fan !");
@@ -1365,4 +1413,129 @@ test("audio crossfade transition logic preloads ahead, fades out in last 3s, and
   assert.equal(switched.shouldPreload, true);
   assert.equal(switched.preloadTrack?.id, "t3");
   assert.equal(switched.shouldStartOverlap, false);
+});
+
+test("original title language selection and sorting work in catalog and admin lists", async () => {
+  const { applyAnimeTitleLang, getAnimeTitleLang, normalizeAnimeTitleLang, onThemeChange } = await import(
+    "../../docs/js/core/theme.js"
+  );
+
+  // Preference normalization & persistence
+  assert.equal(normalizeAnimeTitleLang("ja"), "ja");
+  assert.equal(normalizeAnimeTitleLang("en"), "en");
+  assert.equal(normalizeAnimeTitleLang("other"), "en");
+
+  const storage = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => storage.set(k, String(v)),
+    removeItem: (k) => storage.delete(k),
+  };
+  let notified = 0;
+  const unsub = onThemeChange((info) => {
+    if (info?.changed === "animeTitleLang") notified += 1;
+  });
+  assert.equal(getAnimeTitleLang(), "en");
+  applyAnimeTitleLang("ja");
+  assert.equal(getAnimeTitleLang(), "ja");
+  assert.equal(notified, 1);
+  applyAnimeTitleLang("ja");
+  assert.equal(notified, 1);
+  applyAnimeTitleLang("en");
+  assert.equal(getAnimeTitleLang(), "en");
+  assert.equal(notified, 2);
+  unsub();
+
+  const animes = [
+    {
+      id: "a1",
+      title: "Frieren: Beyond Journey's End",
+      titleJa: "Sousou no Frieren",
+      titleUa: "Проводжальниця Фрірен",
+      displayTitle: "Проводжальниця Фрірен",
+      createdAt: "2026-01-10T10:00:00Z",
+      tracks: [{ id: "t1", title: "Yuusha", type: "OP" }],
+    },
+    {
+      id: "a2",
+      title: "Attack on Titan",
+      titleJa: "Shingeki no Kyojin",
+      titleUa: "Атака титанів",
+      displayTitle: "Атака титанів",
+      createdAt: "2026-03-10T10:00:00Z",
+      tracks: [
+        { id: "t2", title: "Guren no Yumiya", type: "OP" },
+        { id: "t3", title: "Akuma no Ko", type: "ED" },
+      ],
+    },
+    {
+      id: "a3",
+      title: "Demon Slayer",
+      titleJa: "Kimetsu no Yaiba",
+      titleUa: "Клинок, який знищує демонів",
+      displayTitle: "Клинок, який знищує демонів",
+      createdAt: "2026-02-10T10:00:00Z",
+      tracks: [],
+    },
+  ];
+
+  assert.equal(getAnimeOriginalTitle(animes[0], "en"), "Frieren: Beyond Journey's End");
+  assert.equal(getAnimeOriginalTitle(animes[0], "ja"), "Sousou no Frieren");
+  assert.equal(getAnimeOriginalTitle({ title: "Only EN", titleJa: null }, "ja"), "Only EN");
+  assert.equal(
+    getTrackAnimeOriginalTitle({ animeOriginalTitle: "Demon Slayer", animeTitleJa: "Kimetsu no Yaiba" }, "ja"),
+    "Kimetsu no Yaiba",
+  );
+
+  // Catalog sort by original title: EN -> Attack on Titan, Demon Slayer, Frieren
+  assert.deepEqual(
+    filterAndSortCatalogAnimes(animes, { sortBy: "alphaOrig", sortDir: "asc", titleLang: "en" }).map(
+      (x) => x.anime.id,
+    ),
+    ["a2", "a3", "a1"],
+  );
+  // Catalog sort by original title: JA -> Kimetsu no Yaiba, Shingeki no Kyojin, Sousou no Frieren
+  assert.deepEqual(
+    filterAndSortCatalogAnimes(animes, { sortBy: "alphaOrig", sortDir: "asc", titleLang: "ja" }).map(
+      (x) => x.anime.id,
+    ),
+    ["a3", "a2", "a1"],
+  );
+  // Catalog search matches Japanese Romaji title
+  assert.deepEqual(
+    filterAndSortCatalogAnimes(animes, { query: "sousou" }).map((x) => x.anime.id),
+    ["a1"],
+  );
+
+  // Admin default sort is newest first (created desc)
+  assert.deepEqual(resolveSortSpec("created", null, ADMIN_ANIME_SORT_OPTIONS), {
+    field: "created",
+    dir: "desc",
+  });
+  assert.deepEqual(
+    filterAdminAnimes(animes, "").map((x) => x.anime.id),
+    ["a2", "a3", "a1"],
+  );
+  // Admin sort by oldest (created asc)
+  assert.deepEqual(
+    filterAdminAnimes(animes, "", { sortBy: "created", sortDir: "asc" }).map((x) => x.anime.id),
+    ["a1", "a3", "a2"],
+  );
+  // Admin sort by original JA title
+  assert.deepEqual(
+    filterAdminAnimes(animes, "", { sortBy: "alphaOrig", sortDir: "asc", titleLang: "ja" }).map(
+      (x) => x.anime.id,
+    ),
+    ["a3", "a2", "a1"],
+  );
+  // Admin sort by tracks count
+  assert.deepEqual(
+    filterAdminAnimes(animes, "", { sortBy: "tracks", sortDir: "desc" }).map((x) => x.anime.id),
+    ["a2", "a1", "a3"],
+  );
+  // Admin search matches titleJa
+  assert.deepEqual(
+    filterAdminAnimes(animes, "kimetsu").map((x) => x.anime.id),
+    ["a3"],
+  );
 });

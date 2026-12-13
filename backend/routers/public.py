@@ -13,6 +13,7 @@ from backend.db.database import get_session
 from backend.db.models import Anime, User
 from backend.schemas.api import GuestNickUpdateRequest, ProposalVoteRequest
 from backend.services.catalog import load_full_catalog, normalize_name
+from backend.services.chat import load_registered_mention_users
 from backend.services.guests import (
     GuestNickError,
     resolve_or_create_guest,
@@ -299,6 +300,14 @@ async def get_chat_messages(
         "anonymousCount": payload["anonymousCount"],
         "listenersCount": payload["listenersCount"],
     }
+
+
+@router.get("/chat/mention-users")
+async def get_chat_mention_users(
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    users = await load_registered_mention_users(session)
+    return {"users": users}
 
 
 @router.get("/ytm/search")

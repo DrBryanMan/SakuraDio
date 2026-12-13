@@ -178,7 +178,8 @@ export function mountArtistView(container, artistKey) {
       return (
         normalizeQuery(tr.title).includes(needle) ||
         normalizeQuery(tr.animeTitle).includes(needle) ||
-        normalizeQuery(tr.animeOriginalTitle).includes(needle)
+        normalizeQuery(tr.animeOriginalTitle).includes(needle) ||
+        normalizeQuery(tr.animeTitleJa).includes(needle)
       );
     });
 

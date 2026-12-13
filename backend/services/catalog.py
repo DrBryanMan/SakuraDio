@@ -23,6 +23,7 @@ from backend.db.models import (
     IgnoredAnime,
     IgnoredTrack,
     MediaImage,
+    QueueItem,
     Track,
     TrackArtist,
     utcnow,
@@ -301,17 +302,19 @@ def serialize_track(track: Track, anime: Anime | None = None) -> dict[str, Any]:
     else:
         audio_source = "auto"
 
-    playable = audio_source != "none"
+    is_banned = bool(track.is_banned)
+    playable = (not is_banned) and audio_source != "none"
     resolved_video_id = track.ytm_video_id or extract_video_id(track.link_youtube_music)
     resolved_clip_id = track.ytm_clip_video_id or resolved_video_id
-    has_tv_video = bool(track.tv_video_hq or track.tv_video_mq)
-    has_preview = bool(track.tv_audio or track.audio_file_id or resolved_video_id or track.title)
+    has_tv_video = (not is_banned) and bool(track.tv_video_hq or track.tv_video_mq)
+    has_preview = (not is_banned) and bool(track.tv_audio or track.audio_file_id or resolved_video_id or track.title)
 
     return {
         "id": track.id,
         "animeId": track.anime_id,
         "animeTitle": anime_display,
         "animeOriginalTitle": target_anime.title if target_anime else "",
+        "animeTitleJa": target_anime.title_ja if target_anime else None,
         "animePoster": target_anime.poster if target_anime else None,
         "title": track.title,
         "artistIds": artist_ids,
@@ -340,7 +343,7 @@ def serialize_track(track: Track, anime: Anime | None = None) -> dict[str, Any]:
         "audioUrl": f"/audio/track/{track.id}" if playable else None,
         "previewUrl": f"/audio/preview/{track.id}" if has_preview else None,
         "hasTvAudio": bool(track.tv_audio),
-        "videoUrl": f"/video/track/{track.id}" if resolved_clip_id else None,
+        "videoUrl": f"/video/track/{track.id}" if (not is_banned and resolved_clip_id) else None,
         "tvVideo": (
             {
                 "url": f"/video/tv/{track.id}",
@@ -352,9 +355,10 @@ def serialize_track(track: Track, anime: Anime | None = None) -> dict[str, Any]:
             else None
         ),
         "duration": normalize_playable_duration(track.duration),
-        "isBanned": bool(track.is_banned),
-        "bannedReason": track.banned_reason,
-        "bannedAt": track.banned_at.isoformat() if track.banned_at else None,
+        "isBanned": is_banned,
+        "banVisible": bool(track.ban_visible) if is_banned else False,
+        "bannedReason": track.banned_reason if is_banned else None,
+        "bannedAt": track.banned_at.isoformat() if (is_banned and track.banned_at) else None,
     }
 
 
@@ -370,6 +374,7 @@ def serialize_anime(
         "animethemesId": anime.animethemes_id,
         "hikkaSlug": anime.hikka_slug,
         "title": anime.title,
+        "titleJa": anime.title_ja,
         "titleUa": anime.title_ua,
         "displayTitle": anime.title_ua or anime.title,
         "poster": anime.poster,
@@ -389,7 +394,7 @@ def serialize_anime(
         data["tracks"] = [
             serialize_track(t, anime=anime)
             for t in (anime.tracks or [])
-            if include_banned or not t.is_banned
+            if include_banned or not t.is_banned or t.ban_visible
         ]
     return data
 
@@ -409,12 +414,12 @@ async def load_full_catalog(
     )
     animes = (await session.execute(animes_stmt)).scalars().all()
 
-    banned_track_ids: set[str] = set()
+    hidden_banned_track_ids: set[str] = set()
     if not include_banned:
         for a in animes:
             for tr in a.tracks or []:
-                if tr.is_banned:
-                    banned_track_ids.add(tr.id)
+                if tr.is_banned and not tr.ban_visible:
+                    hidden_banned_track_ids.add(tr.id)
 
     artists_stmt = select(Artist).options(selectinload(Artist.track_links)).order_by(Artist.name.asc())
     artists = (await session.execute(artists_stmt)).scalars().all()
@@ -427,7 +432,7 @@ async def load_full_catalog(
                 track_ids=[
                     lnk.track_id
                     for lnk in art.track_links
-                    if include_banned or lnk.track_id not in banned_track_ids
+                    if include_banned or lnk.track_id not in hidden_banned_track_ids
                 ],
             )
             for art in artists
@@ -1199,9 +1204,10 @@ async def import_anime_from_animethemes_entry(
     mal_id = entry.get("malId")
     at_id = entry.get("animethemesId")
     entry_title_ua = clean_optional_str(entry.get("titleUa"), 255)
+    entry_title_ja = clean_optional_str(entry.get("titleJa"), 255)
     entry_hikka_slug = clean_optional_str(entry.get("hikkaSlug"), 255)
 
-    need_hikka = bool(enrich_hikka and mal_id and not (entry_title_ua and entry_hikka_slug))
+    need_hikka = bool(enrich_hikka and mal_id and not (entry_title_ua and entry_title_ja and entry_hikka_slug))
     hikka_data = await fetch_hikka_anime(int(mal_id)) if need_hikka else None
 
     anime: Anime | None = None
@@ -1217,6 +1223,7 @@ async def import_anime_from_animethemes_entry(
         ).scalar_one_or_none()
 
     title = (hikka_data.get("title") if hikka_data else None) or entry.get("title") or f"MAL #{mal_id}"
+    title_ja = (hikka_data.get("titleJa") if hikka_data else None) or entry_title_ja
     title_ua = (hikka_data.get("titleUa") if hikka_data else None) or entry_title_ua
     hikka_slug = (hikka_data.get("hikkaSlug") if hikka_data else None) or entry_hikka_slug
     poster = (hikka_data.get("poster") if hikka_data else None) or entry.get("poster")
@@ -1228,12 +1235,15 @@ async def import_anime_from_animethemes_entry(
             animethemes_id=int(at_id) if at_id is not None else None,
             hikka_slug=hikka_slug,
             title=title[:255],
+            title_ja=title_ja[:255] if title_ja else None,
             title_ua=title_ua[:255] if title_ua else None,
             poster=poster,
         )
         session.add(anime)
         await session.flush()
     else:
+        if title_ja and not anime.title_ja:
+            anime.title_ja = title_ja[:255]
         if title_ua and not anime.title_ua:
             anime.title_ua = title_ua[:255]
         if hikka_slug and not anime.hikka_slug:
@@ -1291,6 +1301,7 @@ async def import_mal_id_full(
 
     anime = (await session.execute(select(Anime).where(Anime.mal_id == mal_id))).scalar_one_or_none()
     title = (hikka_data.get("title") if hikka_data else None) or (at_data.get("title") if at_data else None) or f"MAL #{mal_id}"
+    title_ja = hikka_data.get("titleJa") if hikka_data else None
     title_ua = hikka_data.get("titleUa") if hikka_data else None
     hikka_slug = hikka_data.get("hikkaSlug") if hikka_data else None
     poster = (hikka_data.get("poster") if hikka_data else None) or (at_data.get("poster") if at_data else None)
@@ -1302,12 +1313,15 @@ async def import_mal_id_full(
             animethemes_id=at_data.get("animethemesId") if at_data else None,
             hikka_slug=hikka_slug,
             title=title[:255],
+            title_ja=title_ja[:255] if title_ja else None,
             title_ua=title_ua[:255] if title_ua else None,
             poster=poster,
         )
         session.add(anime)
         await session.flush()
     else:
+        if title_ja:
+            anime.title_ja = title_ja[:255]
         if title_ua:
             anime.title_ua = title_ua[:255]
         if hikka_slug:
@@ -1665,6 +1679,7 @@ async def ignore_or_ban_track(
     if target_track is not None:
         was_banned = bool(target_track.is_banned)
         target_track.is_banned = True
+        target_track.ban_visible = False
         if reason is not None or not was_banned:
             target_track.banned_reason = clean_reason
         if not was_banned or target_track.banned_at is None:
@@ -1801,6 +1816,7 @@ async def unignore_or_unban_track(
     track = await load_track_with_relations(session, entry_id)
     if track is not None and track.is_banned:
         track.is_banned = False
+        track.ban_visible = False
         track.banned_reason = None
         track.banned_at = None
         if track.anime is not None:
@@ -1816,11 +1832,49 @@ async def unignore_or_unban_track(
     raise HTTPException(status_code=404, detail="Запис у списку ігнорованих треків не знайдено")
 
 
+async def ban_track_visible(
+    session: AsyncSession,
+    track_id: str,
+    *,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Ban an existing catalog track while keeping it visible (non-interactive) in the catalog."""
+    track = await load_track_with_relations(session, track_id)
+    if track is None:
+        raise HTTPException(status_code=404, detail="Трек не знайдено")
+    clean_reason = clean_optional_str(reason, 200)
+    track.is_banned = True
+    track.ban_visible = True
+    track.banned_reason = clean_reason
+    if track.banned_at is None:
+        track.banned_at = utcnow()
+    # Remove from radio queue immediately if queued
+    await session.execute(delete(QueueItem).where(QueueItem.track_id == track.id))
+    await session.flush()
+    return serialize_track(track)
+
+
+async def unban_track_visible(
+    session: AsyncSession,
+    track_id: str,
+) -> dict[str, Any]:
+    """Lift a visible ban from an existing catalog track."""
+    track = await load_track_with_relations(session, track_id)
+    if track is None:
+        raise HTTPException(status_code=404, detail="Трек не знайдено")
+    track.is_banned = False
+    track.ban_visible = False
+    track.banned_reason = None
+    track.banned_at = None
+    await session.flush()
+    return serialize_track(track)
+
+
 async def list_all_ignored_tracks(session: AsyncSession) -> list[dict[str, Any]]:
     banned_tracks = (
         await session.execute(
             select(Track)
-            .where(Track.is_banned.is_(True))
+            .where(Track.is_banned.is_(True), Track.ban_visible.is_(False))
             .options(
                 selectinload(Track.anime),
                 selectinload(Track.audio_file),
@@ -1841,7 +1895,11 @@ async def list_all_ignored_tracks(session: AsyncSession) -> list[dict[str, Any]]
 
 async def count_all_ignored_tracks(session: AsyncSession) -> int:
     banned_cnt = int(
-        (await session.execute(select(func.count(Track.id)).where(Track.is_banned.is_(True)))).scalar_one() or 0
+        (
+            await session.execute(
+                select(func.count(Track.id)).where(Track.is_banned.is_(True), Track.ban_visible.is_(False))
+            )
+        ).scalar_one() or 0
     )
     pre_cnt = int((await session.execute(select(func.count(IgnoredTrack.id)))).scalar_one() or 0)
     return banned_cnt + pre_cnt
@@ -1868,6 +1926,7 @@ async def fetch_anime_external_metadata(
                 (
                     h for h in hits
                     if normalize_name(h.get("title") or "") == norm_q
+                    or normalize_name(h.get("titleJa") or "") == norm_q
                     or normalize_name(h.get("titleUa") or "") == norm_q
                 ),
                 None,
@@ -1919,6 +1978,8 @@ async def fetch_anime_external_metadata(
     return {
         "malId": resolved_mal or hikka.get("malId"),
         "hikkaSlug": resolved_slug or hikka.get("hikkaSlug"),
+        "title": hikka.get("title"),
+        "titleJa": hikka.get("titleJa"),
         "titleUa": hikka.get("titleUa"),
         "poster": hikka.get("poster"),
         "year": hikka.get("year") if hikka.get("year") is not None else ani.get("year"),
@@ -1957,6 +2018,7 @@ def apply_anime_external_metadata(
         changed = True
 
     _set_if("hikka_slug", clean_optional_str(fetched.get("hikkaSlug"), 255))
+    _set_if("title_ja", clean_optional_str(fetched.get("titleJa"), 255))
     _set_if("title_ua", clean_optional_str(fetched.get("titleUa"), 255))
 
     poster_val = fetched.get("poster")

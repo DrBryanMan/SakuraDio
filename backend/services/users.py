@@ -749,6 +749,7 @@ async def build_user_profile_payload(
                 "animeId": aid,
                 "animeTitle": (an.title_ua or an.title) if an else (r.anime_title or ""),
                 "animeOriginalTitle": an.title if an else "",
+                "animeTitleJa": an.title_ja if an else None,
                 "animePoster": an.poster if an else None,
                 "ordersCount": int(r.cnt or 0),
                 "uniqueTracksCount": int(r.tracks_cnt or 0),

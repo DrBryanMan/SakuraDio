@@ -74,6 +74,7 @@ const ALIAS_MAP = {
   mention: "mention",
   prohibited: "prohibited",
   ignore: "prohibited",
+  ban: "prohibited",
   playlist: "playlist",
   playlistAdd: "playlistAdd",
   shuffle: "shuffle",

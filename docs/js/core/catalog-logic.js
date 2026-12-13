@@ -14,11 +14,41 @@ export const TYPE_SECTION_LABELS = {
   OTHER: "Інше",
 };
 
+export function normalizeAnimeTitleLang(lang) {
+  return lang === "ja" ? "ja" : "en";
+}
+
+export function getAnimeOriginalTitle(anime, lang = "en") {
+  if (!anime) return "";
+  const mode = normalizeAnimeTitleLang(lang);
+  if (mode === "ja") {
+    return String(anime.titleJa || anime.title || "").trim();
+  }
+  return String(anime.title || anime.titleJa || "").trim();
+}
+
+export function getTrackAnimeOriginalTitle(track, lang = "en") {
+  if (!track) return "";
+  const mode = normalizeAnimeTitleLang(lang);
+  if (mode === "ja") {
+    return String(track.animeTitleJa || track.animeOriginalTitle || "").trim();
+  }
+  return String(track.animeOriginalTitle || track.animeTitleJa || "").trim();
+}
+
 export const ANIME_SORT_OPTIONS = Object.freeze([
-  { id: "alpha", label: "За назвою", icon: "sortAlpha", defaultDir: "asc" },
+  { id: "alpha", label: "За укр. назвою", icon: "sortAlpha", defaultDir: "asc" },
+  { id: "alphaOrig", label: "За ориг. назвою", icon: "sortAlpha", defaultDir: "asc" },
   { id: "created", label: "За датою додавання", icon: "calendar", defaultDir: "desc" },
   { id: "tracks", label: "За кількістю треків", icon: "music", defaultDir: "desc" },
   { id: "popular", label: "За популярністю", icon: "star", defaultDir: "desc" },
+]);
+
+export const ADMIN_ANIME_SORT_OPTIONS = Object.freeze([
+  { id: "created", label: "За датою додавання", icon: "calendar", defaultDir: "desc" },
+  { id: "alpha", label: "За укр. назвою", icon: "sortAlpha", defaultDir: "asc" },
+  { id: "alphaOrig", label: "За ориг. назвою", icon: "sortAlpha", defaultDir: "asc" },
+  { id: "tracks", label: "За кількістю треків", icon: "music", defaultDir: "desc" },
 ]);
 
 export const ARTIST_SORT_OPTIONS = Object.freeze([
@@ -239,9 +269,10 @@ export function scoreTrack(track, normalizedQuery, artistsById) {
     }
   }
 
-  // Anime UA or original title: 68 / 60
+  // Anime UA or original titles (EN / JA): 68 / 60
   best = Math.max(best, matchScore(track.animeTitle, normalizedQuery, 68, 60));
   best = Math.max(best, matchScore(track.animeOriginalTitle, normalizedQuery, 68, 60));
+  best = Math.max(best, matchScore(track.animeTitleJa, normalizedQuery, 68, 60));
 
   return best;
 }
@@ -253,6 +284,7 @@ export function searchCatalog(query, animes, artists, trackRequestCounts = {}) {
   const allTracks = [];
   for (const anime of animes || []) {
     for (const tr of anime.tracks || []) {
+      if (tr?.isBanned) continue;
       allTracks.push(tr);
     }
   }
@@ -373,6 +405,9 @@ export function getAnimeOrderState(animeId, radioState, nowMs = Date.now()) {
  * Evaluate whether a track can be ordered right now by the current client.
  */
 export function getTrackAvailability(track, radioState, nowMs = Date.now()) {
+  if (track?.isBanned) {
+    return { status: "banned", canOrder: false, bannedReason: track.bannedReason || "" };
+  }
   if (!track || track.playable === false) {
     return { status: "unavailable", canOrder: false };
   }
@@ -414,6 +449,7 @@ export function groupTracksByAnime(tracks, sortBy = "alpha", trackRequestCounts 
         animeId: tr.animeId || null,
         animeTitle,
         animeOriginalTitle: (tr.animeOriginalTitle || "").trim(),
+        animeTitleJa: (tr.animeTitleJa || "").trim(),
         animePoster: tr.animePoster || null,
         latestFavoritedAt: favAt,
         totalRequests: 0,
@@ -611,6 +647,7 @@ export function filterAndSortCatalogAnimes(
     query = "",
     sortBy = "alpha",
     sortDir = null,
+    titleLang = "en",
     trackRequestCounts = {},
     franchiseIds = null,
     useFranchiseOrder = false,
@@ -636,6 +673,7 @@ export function filterAndSortCatalogAnimes(
       const matched =
         normalizeQuery(anime.titleUa).includes(normFilter) ||
         normalizeQuery(anime.title).includes(normFilter) ||
+        normalizeQuery(anime.titleJa).includes(normFilter) ||
         normalizeQuery(anime.displayTitle).includes(normFilter);
       if (!matched) continue;
     }
@@ -652,6 +690,7 @@ export function filterAndSortCatalogAnimes(
   }
 
   const labelOf = (x) => x.anime.displayTitle || x.anime.title || "";
+  const origLabelOf = (x) => getAnimeOriginalTitle(x.anime, titleLang) || labelOf(x);
   if (franchiseOrder && useFranchiseOrder) {
     items.sort((a, b) => {
       const diff = (franchiseOrder.get(a.anime.id) ?? 999999) - (franchiseOrder.get(b.anime.id) ?? 999999);
@@ -679,6 +718,8 @@ export function filterAndSortCatalogAnimes(
         const trDiff = a.filteredTracks.length - b.filteredTracks.length;
         return (trDiff !== 0 ? trDiff * sign : 0) || compareUk(labelOf(a), labelOf(b));
       }
+      case "alphaOrig":
+        return compareUk(origLabelOf(a), origLabelOf(b)) * sign || compareUk(labelOf(a), labelOf(b));
       case "alpha":
       default:
         return compareUk(labelOf(a), labelOf(b)) * sign;
@@ -857,22 +898,36 @@ export function buildPaginationSequence(page, totalPages) {
 }
 
 /**
- * Live-search filter for Admin -> Animes list. Matches anime titles, MAL ID, or any nested track metadata.
+ * Live-search & sort filter for Admin -> Animes list. Matches anime titles (UA/EN/JA), MAL ID, or any nested track metadata.
  */
-export function filterAdminAnimes(animes, query = "") {
+export function filterAdminAnimes(
+  animes,
+  query = "",
+  { sortBy = "created", sortDir = null, titleLang = "en" } = {},
+) {
   const q = normalizeQuery(query);
-  const sorted = [...(animes || [])].sort((a, b) =>
-    compareUk(a.displayTitle || a.title, b.displayTitle || b.title),
-  );
-  if (!q) {
-    return sorted.map((anime) => ({ anime, matchedTrackCount: 0, titleMatched: true }));
-  }
+  const { field, dir } = resolveSortSpec(sortBy, sortDir, ADMIN_ANIME_SORT_OPTIONS);
+  const sign = dir === "desc" ? -1 : 1;
+  const labelOf = (a) => a.displayTitle || a.title || "";
+  const origLabelOf = (a) => getAnimeOriginalTitle(a, titleLang) || labelOf(a);
 
-  const out = [];
-  for (const anime of sorted) {
+  const matched = [];
+  for (const anime of animes || []) {
+    if (!anime) continue;
+    if (!q) {
+      matched.push({
+        anime,
+        matchedTrackCount: 0,
+        titleMatched: true,
+        createdAtMs: parseTimestampMs(anime.createdAt),
+      });
+      continue;
+    }
+
     const titleMatched =
       normalizeQuery(anime.displayTitle).includes(q) ||
       normalizeQuery(anime.title).includes(q) ||
+      normalizeQuery(anime.titleJa).includes(q) ||
       normalizeQuery(anime.titleUa).includes(q) ||
       (anime.malId != null && String(anime.malId).includes(q.replace(/^#/, "")));
 
@@ -889,10 +944,44 @@ export function filterAdminAnimes(animes, query = "") {
     }
 
     if (titleMatched || matchedTrackCount > 0) {
-      out.push({ anime, matchedTrackCount, titleMatched });
+      matched.push({
+        anime,
+        matchedTrackCount,
+        titleMatched,
+        createdAtMs: parseTimestampMs(anime.createdAt),
+      });
     }
   }
-  return out;
+
+  matched.sort((a, b) => {
+    switch (field) {
+      case "created": {
+        const hasA = a.createdAtMs > 0;
+        const hasB = b.createdAtMs > 0;
+        if (hasA !== hasB) return hasA ? -1 : 1;
+        const diff = a.createdAtMs - b.createdAtMs;
+        return (diff !== 0 ? diff * sign : 0) || compareUk(labelOf(a.anime), labelOf(b.anime));
+      }
+      case "tracks": {
+        const diff = (a.anime.tracks || []).length - (b.anime.tracks || []).length;
+        return (diff !== 0 ? diff * sign : 0) || compareUk(labelOf(a.anime), labelOf(b.anime));
+      }
+      case "alphaOrig":
+        return (
+          compareUk(origLabelOf(a.anime), origLabelOf(b.anime)) * sign ||
+          compareUk(labelOf(a.anime), labelOf(b.anime))
+        );
+      case "alpha":
+      default:
+        return compareUk(labelOf(a.anime), labelOf(b.anime)) * sign;
+    }
+  });
+
+  return matched.map(({ anime, matchedTrackCount, titleMatched }) => ({
+    anime,
+    matchedTrackCount,
+    titleMatched,
+  }));
 }
 
 /**
@@ -920,7 +1009,8 @@ export function filterAdminArtists(artists, tracksById, query = "") {
       const hit =
         normalizeQuery(tr.title).includes(q) ||
         normalizeQuery(tr.animeTitle).includes(q) ||
-        normalizeQuery(tr.animeOriginalTitle).includes(q);
+        normalizeQuery(tr.animeOriginalTitle).includes(q) ||
+        normalizeQuery(tr.animeTitleJa).includes(q);
       if (hit) matchedTrackCount += 1;
     }
     if (nameMatched || matchedTrackCount > 0) {
@@ -946,7 +1036,8 @@ export function filterAdminUnbound(unboundData, query = "") {
     normalizeQuery(tr.title).includes(q) ||
     normalizeQuery(tr.artistDisplay).includes(q) ||
     normalizeQuery(tr.animeTitle).includes(q) ||
-    normalizeQuery(tr.animeOriginalTitle).includes(q);
+    normalizeQuery(tr.animeOriginalTitle).includes(q) ||
+    normalizeQuery(tr.animeTitleJa).includes(q);
 
   return {
     files: files.filter((f) => normalizeQuery(f.filename).includes(q)),
@@ -1009,8 +1100,10 @@ export function computeAnimeSummaryStats(tracks, trackRequestCounts = {}) {
     else if (t === "ED") edCount += 1;
     else if (t === "OST") ostCount += 1;
     else otherCount += 1;
-    const dur = Number(tr?.duration || 0);
-    if (Number.isFinite(dur) && dur > 0) totalDurationSec += dur;
+    if (!tr?.isBanned) {
+      const dur = Number(tr?.duration || 0);
+      if (Number.isFinite(dur) && dur > 0) totalDurationSec += dur;
+    }
     const votes = Number(trackRequestCounts?.[tr?.id] || 0);
     if (Number.isFinite(votes) && votes > 0) totalVotes += votes;
   }

@@ -19,6 +19,8 @@ export const store = {
   catalogAnimeSortDir: "asc",
   catalogArtistSort: "alpha",
   catalogArtistSortDir: "asc",
+  adminAnimeSort: "created",
+  adminAnimeSortDir: "desc",
   wsStatus: "connecting", // connecting | connected | reconnecting
   clockOffsetMs: 0,
   session: {
@@ -70,6 +72,8 @@ export const store = {
   chat: {
     messages: [],
     roomUsers: [],
+    registeredUsers: [],
+    registeredUsersLoadedAt: 0,
     anonymousCount: 0,
     loaded: false,
     unreadCount: 0,

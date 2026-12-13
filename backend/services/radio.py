@@ -43,6 +43,7 @@ from backend.services.chat import (
     delete_finished_order_chat_messages,
     extract_room_mentions,
     load_recent_chat_messages,
+    load_registered_mention_users,
     sanitize_chat_text,
     serialize_chat_message,
 )
@@ -252,7 +253,7 @@ class RadioEngine:
                     pool_ids = {t.id for t in pool}
                     playable_ids = [tid for tid in pl_track_ids if tid in pool_ids]
                     if not playable_ids:
-                        raise RadioError("У цьому плейлисті немає доступних треків для ефіру")
+                        raise RadioError("У цьому плейлисті немає доступних треків для етеру")
                     info["tracksCount"] = len(playable_ids)
                 if self.active_playlist_id != clean_pid:
                     self._playlist_cursor_track_id = None
@@ -497,6 +498,7 @@ class RadioEngine:
                     "animeId": aid,
                     "title": (an.title_ua or an.title) if an else aid,
                     "originalTitle": an.title if an else "",
+                    "titleJa": an.title_ja if an else None,
                     "poster": an.poster if an else None,
                     "expiresAt": int(round(expires_at * 1000)),
                     "remainingSeconds": remaining,
@@ -1317,6 +1319,8 @@ class RadioEngine:
                 if not track:
                     raise RadioError("Трек не знайдено в каталозі")
                 if track.is_banned:
+                    if track.banned_reason:
+                        raise RadioError(f"Цей трек заблоковано: {track.banned_reason}")
                     raise RadioError("Цей трек заблоковано адміністратором")
 
                 if self.current and self.current["id"] == track_id:
@@ -1542,7 +1546,7 @@ class RadioEngine:
                 self.current["playLogId"] = None
 
         await self.broadcast_state()
-        await self.broadcast_event("Адміністратор скинув статистику ефіру")
+        await self.broadcast_event("Адміністратор скинув статистику етеру")
         return counts
 
     async def pause_broadcast(self) -> bool:
@@ -1563,7 +1567,7 @@ class RadioEngine:
             await self._broadcast_chat_deletes(deleted_order_msg_ids)
         await self.broadcast_state()
         if not was_paused:
-            await self.broadcast_event("Адміністратор зупинив ефір. Черга замовлень відкрита!")
+            await self.broadcast_event("Адміністратор зупинив етер. Черга замовлень відкрита!")
         return True
 
     async def resume_broadcast(self) -> bool:
@@ -1578,7 +1582,7 @@ class RadioEngine:
         else:
             await self.broadcast_state()
         if was_paused:
-            await self.broadcast_event("Адміністратор відновив ефір!")
+            await self.broadcast_event("Адміністратор відновив етер!")
         return False
 
     async def build_state_payload(
@@ -1833,7 +1837,16 @@ class RadioEngine:
                 )
 
             room_users = self.build_room_users_payload()["users"]
-            mentions = extract_room_mentions(clean_text, room_users)
+            registered_users = (
+                await load_registered_mention_users(session, include_profile=False)
+                if "@" in clean_text
+                else None
+            )
+            mentions = extract_room_mentions(
+                clean_text,
+                room_users,
+                registered_users=registered_users,
+            )
             msg = await create_text_chat_message(
                 session,
                 client_id=client_id,

@@ -35,20 +35,26 @@ export function findMentionContext(text, cursorPos) {
 }
 
 /**
- * Filter users currently present in the room for @mention suggestions.
+ * Filter online room users and registered accounts for @mention suggestions.
+ * Online room users are ranked ahead of offline registered accounts.
  */
-export function filterRoomUsersForMention(roomUsers, query = "", { limit = 8 } = {}) {
+export function filterRoomUsersForMention(
+  roomUsers,
+  query = "",
+  { limit = 8, registeredUsers = [], selfUsername = "" } = {},
+) {
   const q = String(query || "").trim().toLowerCase();
+  const selfNorm = String(selfUsername || "").trim().toLowerCase();
   const seen = new Set();
   const matches = [];
 
-  for (const user of roomUsers || []) {
-    const nick = String(user?.nick || "").trim();
+  const consider = (rawUser, isOnline) => {
+    const nick = String(rawUser?.nick || rawUser?.username || "").trim();
     const norm = nick.toLowerCase();
-    if (!nick || ANON_NAMES.has(norm) || seen.has(norm)) continue;
+    if (!nick || ANON_NAMES.has(norm) || seen.has(norm)) return;
     seen.add(norm);
 
-    const uname = String(user?.username || "").toLowerCase();
+    const uname = String(rawUser?.username || "").toLowerCase();
     let rank = 2;
     if (!q) {
       rank = 0;
@@ -57,15 +63,36 @@ export function filterRoomUsersForMention(roomUsers, query = "", { limit = 8 } =
     } else if (norm.includes(q) || (uname && uname.includes(q))) {
       rank = 1;
     } else {
-      continue;
+      return;
     }
 
+    const user = isOnline
+      ? { ...rawUser, nick, online: rawUser?.online !== false }
+      : {
+          ...rawUser,
+          nick,
+          username: rawUser?.username || nick,
+          online: false,
+          listening: false,
+          isSelf: Boolean(rawUser?.isSelf || (selfNorm && (norm === selfNorm || uname === selfNorm))),
+        };
+
     matches.push({ user, rank });
+  };
+
+  for (const user of roomUsers || []) {
+    consider(user, true);
+  }
+  for (const user of registeredUsers || []) {
+    consider(user, false);
   }
 
   matches.sort((a, b) => {
     if (a.rank !== b.rank) return a.rank - b.rank;
     if (Boolean(a.user.isSelf) !== Boolean(b.user.isSelf)) return a.user.isSelf ? 1 : -1;
+    const aOnline = a.user.online !== false;
+    const bOnline = b.user.online !== false;
+    if (aOnline !== bOnline) return aOnline ? -1 : 1;
     if (Boolean(a.user.listening) !== Boolean(b.user.listening)) return a.user.listening ? -1 : 1;
     return String(a.user.nick).localeCompare(String(b.user.nick), "uk");
   });

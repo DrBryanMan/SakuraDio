@@ -122,6 +122,8 @@ def normalize_hikka_anime(data: dict[str, Any], fallback_mal_id: int | None = No
         "malId": int(mal_id) if mal_id is not None else None,
         "hikkaSlug": slug,
         "title": title,
+        "titleEn": title_en or None,
+        "titleJa": title_ja or None,
         "titleUa": title_ua,
         "poster": poster,
         "year": data.get("year"),
@@ -425,6 +427,7 @@ async def search_hikka_anime(query: str, limit: int = 12) -> list[dict[str, Any]
                         "slug": norm["hikkaSlug"],
                         "hikkaSlug": norm["hikkaSlug"],
                         "title": norm["title"],
+                        "titleJa": norm["titleJa"],
                         "titleUa": norm["titleUa"],
                         "year": norm["year"],
                         "season": norm["season"],
@@ -467,6 +470,7 @@ def _format_hikka_browse_entry(
         "hikkaSlug": base_norm.get("hikkaSlug"),
         "slug": base_norm.get("hikkaSlug"),
         "title": base_norm["title"],
+        "titleJa": base_norm.get("titleJa"),
         "titleUa": base_norm.get("titleUa"),
         "displayTitle": base_norm.get("titleUa") or base_norm["title"],
         "poster": base_norm.get("poster"),
@@ -543,6 +547,8 @@ async def browse_hikka_page(
                         norm["poster"] = detail["poster"]
                     if not norm.get("titleUa") and detail.get("titleUa"):
                         norm["titleUa"] = detail["titleUa"]
+                    if not norm.get("titleJa") and detail.get("titleJa"):
+                        norm["titleJa"] = detail["titleJa"]
             return _format_hikka_browse_entry(norm, raw, themes, has_franchise=has_franchise)
 
         items = list(await asyncio.gather(*(_enrich_one(r) for r in raw_list)))

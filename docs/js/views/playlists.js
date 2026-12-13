@@ -83,7 +83,7 @@ export function createPlaylistCardEl(pl, { onChanged = null } = {}) {
       },
       createPlaylistCoverEl(pl, "card-cover"),
       isActiveLive
-        ? h("span", { class: "live-pill pl-card-live" }, icon("radio", "sm"), "В ЕФІРІ")
+        ? h("span", { class: "live-pill pl-card-live" }, icon("radio", "sm"), "В ЕТЕРІ")
         : null,
     ),
     h(
@@ -185,14 +185,14 @@ export function mountPlaylistsView(container) {
           h(
             "div",
             { class: "pl-live-banner-eyebrow" },
-            h("span", { class: "live-pill" }, icon("radio", "sm"), "ТЕМАТИЧНИЙ ЕФІР"),
+            h("span", { class: "live-pill" }, icon("radio", "sm"), "ТЕМАТИЧНИЙ ЕТЕР"),
             h("span", { class: "badge" }, active.mode === "sequential" ? "По порядку" : "Випадково"),
           ),
           h("strong", null, active.title),
           h(
             "small",
             null,
-            `Зараз автопідбір ефіру грає треки з цього плейлиста (${active.tracksCount || 0} трек.)`,
+            `Зараз автопідбір етеру грає треки з цього плейлиста (${active.tracksCount || 0} трек.)`,
           ),
         ),
         h(

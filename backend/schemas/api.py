@@ -74,6 +74,7 @@ class AnimeHikkaCreateRequest(BaseModel):
     malId: int | None = None
     hikkaSlug: str | None = Field(default=None, max_length=255)
     title: str = Field(min_length=1, max_length=255)
+    titleJa: str | None = Field(default=None, max_length=255)
     titleUa: str | None = Field(default=None, max_length=255)
     poster: str | None = Field(default=None, max_length=1000)
     importThemes: bool = True
@@ -81,6 +82,7 @@ class AnimeHikkaCreateRequest(BaseModel):
 
 class AnimeUpdateRequest(BaseModel):
     title: str = Field(min_length=1, max_length=255)
+    titleJa: str | None = Field(default=None, max_length=255)
     titleUa: str | None = Field(default=None, max_length=255)
     poster: str | None = Field(default=None, max_length=1000)
 
@@ -206,3 +208,7 @@ class PlaylistShareChatRequest(BaseModel):
 class ActivePlaylistRequest(BaseModel):
     playlistId: str | None = Field(default=None, max_length=64)
     mode: str = Field(default="shuffle", max_length=20)
+
+
+class TrackBanRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=200)

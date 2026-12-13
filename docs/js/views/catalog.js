@@ -18,12 +18,15 @@ import {
   formatAnimeStatusLabel,
   formatMediaTypeLabel,
   getAnimeOrderState,
+  getAnimeOriginalTitle,
+  getTrackAnimeOriginalTitle,
   getTrackAvailability,
   groupAnimeTracksForCatalog,
   groupTracksByAnime,
   normalizeQuery,
   resolveSortSpec,
 } from "../core/catalog-logic.js";
+import { getAnimeTitleLang, onThemeChange } from "../core/theme.js";
 import { openEditAnimeModal } from "./admin-modals.js";
 import { createFavoriteButton } from "../components/auth-dialog.js";
 import { createPlaylistAddButton } from "../components/playlist-picker.js";
@@ -36,6 +39,7 @@ import {
   renderAnimeLink,
   renderAnimeOrderBadge,
   renderArtistLinks,
+  renderBannedTrackCard,
   renderTrackExternalLinks,
   renderTrackStatusBadge,
   tickCooldownBadges,
@@ -331,6 +335,17 @@ export function mountCatalogView(container) {
   };
 
   const renderTrackRow = (track, nowMs, { excludeArtistId = null, mutedTypeChip = false } = {}) => {
+    if (track.isBanned) {
+      const subParts = [];
+      if (!excludeArtistId && track.artistDisplay) subParts.push(track.artistDisplay);
+      if (track.episode) subParts.push(`Епізод ${track.episode}`);
+      else if (excludeArtistId && track.partTitle) subParts.push(track.partTitle);
+      return renderBannedTrackCard(track, {
+        extraClass: "catalog-track-row",
+        subText: subParts.join(" · "),
+      });
+    }
+
     const avail = getTrackAvailability(track, store.radio, nowMs);
     const reasonText = availabilityReason(avail.status);
     const isPlaying = avail.status === "playing";
@@ -513,14 +528,17 @@ export function mountCatalogView(container) {
               ariaHidden: "true",
               label: createPosterEl(group.animePoster, group.animeTitle, "thumb poster catalog-mini-poster"),
             }),
-            h(
-              "div",
-              { class: "catalog-artist-anime-meta" },
-              h("strong", { class: "truncate", title: group.animeTitle }, renderAnimeLink(group.animeTitle)),
-              group.animeOriginalTitle && group.animeOriginalTitle !== group.animeTitle
-                ? h("small", { class: "truncate", title: group.animeOriginalTitle }, group.animeOriginalTitle)
-                : null,
-            ),
+            (() => {
+              const origTitle = getTrackAnimeOriginalTitle(group, getAnimeTitleLang());
+              return h(
+                "div",
+                { class: "catalog-artist-anime-meta" },
+                h("strong", { class: "truncate", title: group.animeTitle }, renderAnimeLink(group.animeTitle)),
+                origTitle && origTitle !== group.animeTitle
+                  ? h("small", { class: "truncate", title: origTitle }, origTitle)
+                  : null,
+              );
+            })(),
             h(
               "div",
               { class: "anime-card-badges" },
@@ -567,11 +585,13 @@ export function mountCatalogView(container) {
   const renderAnimesList = ({ sortOnly = false } = {}) => {
     renderFranchiseBanner();
     const normFilter = normalizeQuery(filterText);
+    const titleLang = getAnimeTitleLang();
     const items = filterAndSortCatalogAnimes(store.catalog.animes || [], {
       filterType,
       query: filterText,
       sortBy: animeSort,
       sortDir: animeSortDir,
+      titleLang,
       trackRequestCounts: store.radio.stats?.trackRequestCounts || {},
       franchiseIds: activeFranchise ? activeFranchise.matchedAnimeIds : null,
       useFranchiseOrder: Boolean(activeFranchise && !activeFranchise.customSort),
@@ -651,20 +671,22 @@ export function mountCatalogView(container) {
           : null;
 
         const formatSeason = [typeLabel, seasonLabel].filter(Boolean).join(" · ");
-        const radioBits = [];
+        const catalogSpecParts = [`${filteredTracks.length} трек.`];
+        if (categoriesCount > 1) catalogSpecParts.push(`${categoriesCount} кат.`);
         if (animeSummary) {
           const typeParts = [];
           if (animeSummary.opCount) typeParts.push(`OP: ${animeSummary.opCount}`);
           if (animeSummary.edCount) typeParts.push(`ED: ${animeSummary.edCount}`);
           if (animeSummary.ostCount) typeParts.push(`OST: ${animeSummary.ostCount}`);
-          radioBits.push(typeParts.length ? typeParts.join(" · ") : `${filteredTracks.length} трек.`);
+          if (typeParts.length) catalogSpecParts.push(typeParts.join(" · "));
           if (animeSummary.totalDurationSec > 0) {
-            radioBits.push(fmtDuration(animeSummary.totalDurationSec));
+            catalogSpecParts.push(fmtDuration(animeSummary.totalDurationSec));
           }
           if (animeSummary.totalVotes > 0) {
-            radioBits.push(`Голосів: ${animeSummary.totalVotes}`);
+            catalogSpecParts.push(`Голосів: ${animeSummary.totalVotes}`);
           }
         }
+        const catalogSpecText = catalogSpecParts.join(" · ");
 
         const toggleAnime = () => {
           if (expandedAnimeIds.has(anime.id)) expandedAnimeIds.delete(anime.id);
@@ -777,6 +799,20 @@ export function mountCatalogView(container) {
             : null;
 
         const animeTitleLabel = anime.displayTitle || anime.title;
+        const animeOrigTitle = getAnimeOriginalTitle(anime, titleLang);
+        const orderBadge = renderAnimeOrderBadge(anime.id, animeState);
+        const heroSpecs = [];
+        if (isOpen) {
+          if (formatSeason) heroSpecs.push({ label: "Формат і сезон", value: formatSeason });
+          if (anime.episodes) heroSpecs.push({ label: "Епізоди", value: `${anime.episodes} еп.`, num: true });
+          if (anime.studio) heroSpecs.push({ label: "Студія", value: anime.studio });
+          heroSpecs.push({ label: "У каталозі", value: catalogSpecText, num: true, wide: true });
+        }
+        const hasGenres = isOpen && Array.isArray(anime.genres) && anime.genres.length > 0;
+        const hasHeroTopMeta = isOpen && Boolean(anime.score || statusLabel || orderBadge);
+        const hasHeroActions = Boolean(
+          openHeroActions && openHeroActions.childNodes && openHeroActions.childNodes.length > 0,
+        );
 
         return h(
           "article",
@@ -799,52 +835,88 @@ export function mountCatalogView(container) {
               "div",
               { class: "catalog-anime-summary" },
               createPosterEl(anime.poster, anime.displayTitle, isOpen ? "thumb poster xl" : "thumb poster lg"),
-              h(
-                "div",
-                { class: "catalog-anime-info" },
-                h("h2", null, animeTitleLabel),
-                anime.titleUa && anime.title && anime.titleUa !== anime.title
-                  ? h("p", null, anime.title)
-                  : null,
-                isOpen && (anime.score || formatSeason || anime.episodes || anime.studio || statusLabel)
-                  ? h(
+              isOpen
+                ? h(
+                    "div",
+                    { class: "catalog-anime-info is-hero-layout" },
+                    h(
                       "div",
-                      { class: "anime-meta-pills" },
-                      anime.score
-                        ? h("span", { class: "badge anime-score-badge num" }, icon("star", "sm"), String(anime.score))
+                      { class: "anime-hero-head" },
+                      h(
+                        "div",
+                        { class: "anime-hero-titles" },
+                        h("h2", null, animeTitleLabel),
+                        animeOrigTitle && animeOrigTitle !== animeTitleLabel
+                          ? h("p", null, animeOrigTitle)
+                          : null,
+                      ),
+                      hasHeroTopMeta
+                        ? h(
+                            "div",
+                            { class: "anime-hero-top-meta" },
+                            anime.score
+                              ? h(
+                                  "span",
+                                  { class: "badge anime-score-badge num" },
+                                  icon("star", "sm"),
+                                  String(anime.score),
+                                )
+                              : null,
+                            statusLabel ? h("span", { class: "badge subtle-meta" }, statusLabel) : null,
+                            orderBadge,
+                          )
                         : null,
-                      formatSeason ? h("span", { class: "badge" }, formatSeason) : null,
-                      anime.episodes ? h("span", { class: "badge num" }, `${anime.episodes} еп.`) : null,
-                      anime.studio ? h("span", { class: "badge" }, anime.studio) : null,
-                      statusLabel ? h("span", { class: "badge" }, statusLabel) : null,
-                    )
-                  : null,
-                isOpen && Array.isArray(anime.genres) && anime.genres.length
-                  ? h(
+                    ),
+                    h(
                       "div",
-                      { class: "anime-genres" },
-                      ...anime.genres.slice(0, 8).map((g) => h("span", { class: "anime-genre-chip" }, g)),
-                    )
-                  : null,
-                isOpen
-                  ? h(
-                      "div",
-                      { class: "anime-card-badges anime-radio-stats" },
-                      h("span", { class: "badge num" }, `${filteredTracks.length} трек.`),
-                      categoriesCount > 1 ? h("span", { class: "badge num" }, `${categoriesCount} кат.`) : null,
-                      ...radioBits.map((txt) => h("span", { class: "badge subtle-meta num" }, txt)),
-                      renderAnimeOrderBadge(anime.id, animeState),
-                    )
-                  : h(
+                      { class: "anime-hero-specs" },
+                      ...heroSpecs.map((spec) =>
+                        h(
+                          "div",
+                          { class: `anime-hero-spec${spec.wide ? " is-wide" : ""}` },
+                          h("span", { class: "anime-hero-spec-label" }, spec.label),
+                          h(
+                            "span",
+                            {
+                              class: `anime-hero-spec-val${spec.num ? " num" : ""}`,
+                              title: spec.value,
+                            },
+                            spec.value,
+                          ),
+                        ),
+                      ),
+                    ),
+                    hasGenres || hasHeroActions
+                      ? h(
+                          "div",
+                          { class: "anime-hero-footer" },
+                          hasGenres
+                            ? h(
+                                "div",
+                                { class: "anime-genres" },
+                                ...anime.genres.slice(0, 8).map((g) => h("span", { class: "anime-genre-chip" }, g)),
+                              )
+                            : null,
+                          hasHeroActions ? openHeroActions : null,
+                        )
+                      : null,
+                  )
+                : h(
+                    "div",
+                    { class: "catalog-anime-info" },
+                    h("h2", null, animeTitleLabel),
+                    animeOrigTitle && animeOrigTitle !== animeTitleLabel
+                      ? h("p", null, animeOrigTitle)
+                      : null,
+                    h(
                       "div",
                       { class: "anime-card-badges" },
                       h("span", { class: "badge num" }, `${filteredTracks.length} трек.`),
                       categoriesCount > 1 ? h("span", { class: "badge num" }, `${categoriesCount} кат.`) : null,
                       anime.year ? h("span", { class: "badge num" }, String(anime.year)) : null,
-                      renderAnimeOrderBadge(anime.id, animeState),
+                      orderBadge,
                     ),
-                openHeroActions,
-              ),
+                  ),
             ),
             collapsedFranchiseBtn,
             h("span", { class: "chev", "aria-hidden": "true" }, icon("chevron-down")),
@@ -1213,6 +1285,9 @@ export function mountCatalogView(container) {
     subscribe("favorites", () => renderListOnly()),
     subscribe("playlists", () => renderListOnly()),
     subscribe("session", () => renderListOnly()),
+    onThemeChange((info) => {
+      if (info?.changed === "animeTitleLang") renderListOnly();
+    }),
   ];
   const cdTimer = setInterval(() => tickCooldownBadges(listWrap, () => renderListOnly()), 1000);
   renderListOnly();

@@ -60,6 +60,7 @@ async def test_hikka_detail_and_people_search(monkeypatch):
                     "mal_id": 52991,
                     "slug": "sousou-no-frieren",
                     "title_en": "Frieren: Beyond Journey's End",
+                    "title_ja": "Sousou no Frieren",
                     "title_ua": "Проводжальниця Фрірен",
                     "image": "https://cdn.hikka.io/frieren-poster.jpg",
                     "year": 2023,
@@ -108,6 +109,9 @@ async def test_hikka_detail_and_people_search(monkeypatch):
 
     det = await fetch_hikka_anime_detail("sousou-no-frieren")
     assert det is not None
+    assert det["title"] == "Frieren: Beyond Journey's End"
+    assert det["titleJa"] == "Sousou no Frieren"
+    assert det["titleUa"] == "Проводжальниця Фрірен"
     assert det["year"] == 2023
     assert det["season"] == "fall"
     assert det["mediaType"] == "tv"

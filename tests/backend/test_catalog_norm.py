@@ -475,3 +475,83 @@ async def test_audio_preview_endpoint_and_tv_audio_fallback(test_env, monkeypatc
     r_prev_ext = await client.get(f"/audio/preview/{tid_ext}")
     assert r_prev_ext.status_code == 200
     assert ext_calls == ["https://audio-ssl.itunes.apple.com/sample.m4a"]
+
+
+@pytest.mark.asyncio
+async def test_visible_track_ban_keeps_card_in_catalog_and_blocks_interaction(test_env):
+    from backend.db.models import Anime
+    from backend.services.catalog import upsert_anime_track
+    from backend.services.radio import RadioError
+
+    sf = test_env["session_factory"]
+    client = test_env["client"]
+    radio = test_env["radio"]
+
+    async with sf() as s:
+        anime = Anime(title="Girls und Panzer", title_ua="Дівчата і танки")
+        s.add(anime)
+        await s.flush()
+        t_ban, _ = await upsert_anime_track(
+            s,
+            anime_id=anime.id,
+            title="Katyusha",
+            primary_artist="Sumire Uesaka",
+            track_type="OST",
+        )
+        t_ign, _ = await upsert_anime_track(
+            s,
+            anime_id=anime.id,
+            title="Hidden Ignored Track",
+            primary_artist="Someone",
+            track_type="ED",
+        )
+        t_ban.ytm_video_id = "ban_vid_001"
+        t_ign.is_banned = True
+        t_ign.ban_visible = False
+        t_ign.banned_reason = "Ignored"
+        await s.commit()
+        tid_ban = t_ban.id
+        tid_ign = t_ign.id
+
+    # Queue track before banning to verify banning purges it from queue
+    await radio.request_track(client_id="cli_u1", client_ip="10.0.0.1", track_id=tid_ban, nick="Tester")
+
+    login = await client.post("/api/auth/login", json={"password": "secret123"})
+    assert login.status_code == 200
+    headers = {"X-CSRF-Token": login.json()["csrfToken"]}
+
+    r_ban = await client.post(
+        f"/api/tracks/{tid_ban}/ban",
+        headers=headers,
+        json={"reason": "Трек містить російську мову"},
+    )
+    assert r_ban.status_code == 200
+    banned_item = r_ban.json()["item"]
+    assert banned_item["isBanned"] is True
+    assert banned_item["banVisible"] is True
+    assert banned_item["bannedReason"] == "Трек містить російську мову"
+    assert banned_item["playable"] is False
+    assert banned_item["audioUrl"] is None
+    assert banned_item["previewUrl"] is None
+
+    # Public catalog shows visibly banned track, while hidden ignored track remains hidden
+    r_cat = await client.get("/api/catalog")
+    assert r_cat.status_code == 200
+    cat_tracks = r_cat.json()["animes"][0]["tracks"]
+    assert [t["id"] for t in cat_tracks] == [tid_ban]
+    assert cat_tracks[0]["isBanned"] is True
+    assert cat_tracks[0]["banVisible"] is True
+    assert cat_tracks[0]["bannedReason"] == "Трек містить російську мову"
+
+    # Ordering banned track is rejected with reason
+    with pytest.raises(RadioError, match="російську мову"):
+        await radio.request_track(client_id="cli_u2", client_ip="10.0.0.2", track_id=tid_ban, nick="User2")
+
+    # Unbanning restores playable track
+    r_unban = await client.delete(f"/api/tracks/{tid_ban}/ban", headers=headers)
+    assert r_unban.status_code == 200
+    unbanned_item = r_unban.json()["item"]
+    assert unbanned_item["isBanned"] is False
+    assert unbanned_item["banVisible"] is False
+    assert unbanned_item["bannedReason"] is None
+    assert unbanned_item["playable"] is True

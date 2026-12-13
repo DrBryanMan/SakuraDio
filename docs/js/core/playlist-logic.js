@@ -91,6 +91,7 @@ export function filterPlaylistTracks(tracks, query) {
       normalizeQuery(tr.title).includes(needle) ||
       normalizeQuery(tr.artistDisplay).includes(needle) ||
       normalizeQuery(tr.animeTitle).includes(needle) ||
-      normalizeQuery(tr.animeOriginalTitle).includes(needle),
+      normalizeQuery(tr.animeOriginalTitle).includes(needle) ||
+      normalizeQuery(tr.animeTitleJa).includes(needle),
   );
 }

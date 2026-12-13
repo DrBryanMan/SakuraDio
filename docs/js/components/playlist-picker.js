@@ -743,7 +743,7 @@ export function openBroadcastPlaylistDialog(playlist, { onUpdated = null } = {})
 
   let busy = false;
   let dlg;
-  const applyBtn = h("button", { type: "button", class: "btn accent" }, icon("radio", "sm"), "Запустити в ефір");
+  const applyBtn = h("button", { type: "button", class: "btn accent" }, icon("radio", "sm"), "Запустити в етер");
   applyBtn.addEventListener("click", async () => {
     if (busy) return;
     busy = true;
@@ -751,13 +751,13 @@ export function openBroadcastPlaylistDialog(playlist, { onUpdated = null } = {})
     try {
       await setActiveBroadcastPlaylistApi(playlist.id, mode);
       showToast(
-        `Тематичний ефір «${playlist.title}» увімкнено (${mode === "sequential" ? "по порядку" : "випадково"})`,
+        `Тематичний етер «${playlist.title}» увімкнено (${mode === "sequential" ? "по порядку" : "випадково"})`,
         "ok",
       );
       dlg.close("applied");
       if (typeof onUpdated === "function") onUpdated();
     } catch (err) {
-      showToast(err.message || "Не вдалося увімкнути плейлист в ефірі", "err");
+      showToast(err.message || "Не вдалося увімкнути плейлист в етері", "err");
     } finally {
       busy = false;
       applyBtn.disabled = false;
@@ -765,7 +765,7 @@ export function openBroadcastPlaylistDialog(playlist, { onUpdated = null } = {})
   });
 
   dlg = openFluentDialog({
-    title: "Тематичний ефір за плейлистом",
+    title: "Тематичний етер за плейлистом",
     subtitle: "Черга замовлень слухачів зберігає пріоритет; коли черга порожня — гратиме цей плейлист",
     body: [
       h(

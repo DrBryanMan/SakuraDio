@@ -1,6 +1,8 @@
 /** Radio view (/): Ambient Stage Hero Player (Song/Video switch) + Queue/Recent + Stats + History. */
 
 import { mediaUrl } from "../core/config.js";
+import { getAnimeOriginalTitle } from "../core/catalog-logic.js";
+import { getAnimeTitleLang, onThemeChange } from "../core/theme.js";
 import { createPosterEl, fmtDuration, fmtRelativeTime, h, icon, syncSliderFill } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
 import { getDisplayNick, store, subscribe } from "../core/store.js";
@@ -704,7 +706,7 @@ export function mountRadioView(container) {
       min: "0",
       max: "100",
       value: String(Math.round((store.audio.muted ? 0 : store.audio.volume) * 100)),
-      "aria-label": "Гучність ефіру",
+      "aria-label": "Гучність етеру",
       oninput: (e) => {
         setVolume(Number(e.target.value) / 100);
         syncSliderFill(e.target);
@@ -881,8 +883,8 @@ export function mountRadioView(container) {
       heroRefs.tvAudioToggleBtn.hidden = false;
       heroRefs.tvAudioToggleBtn.classList.toggle("is-active", useTvAudio);
       heroRefs.tvAudioToggleBtn.title = useTvAudio
-        ? "Зараз грає звук OP/ED — натисніть, щоб дивитись під звук ефіру"
-        : "Зараз грає звук ефіру — натисніть, щоб увімкнути оригінальний звук OP/ED";
+        ? "Зараз грає звук OP/ED — натисніть, щоб дивитись під звук етеру"
+        : "Зараз грає звук етеру — натисніть, щоб увімкнути оригінальний звук OP/ED";
       heroRefs.tvAudioToggleBtn.replaceChildren(
         icon(useTvAudio ? "vol2" : "radio", "sm"),
         h("span", null, useTvAudio ? t.radio.tvAudioOwn : t.radio.tvAudioRadio),
@@ -917,11 +919,11 @@ export function mountRadioView(container) {
         ? "Буферизація потоку…"
         : listening
         ? cur.audioSource === "local"
-          ? "Прямий ефір · Локальний файл"
-          : "Прямий ефір · YouTube Music"
+          ? "Прямий етер · Локальний файл"
+          : "Прямий етер · YouTube Music"
         : effectiveMode === "video"
         ? t.radio.videoMutedHint
-        : "Натисніть Play, щоб слухати ефір";
+        : "Натисніть Play, щоб слухати етер";
     heroRefs.statusTextEl.textContent = statusLabel;
 
     heroRefs.muteBtnEl.replaceChildren(icon(volumeIconName(), "sm"));
@@ -1187,7 +1189,7 @@ export function mountRadioView(container) {
         h(
           "div",
           { class: "grow" },
-          h("h1", null, "Прямий ефір"),
+          h("h1", null, "Прямий етер"),
           h("p", null, "Синхронізоване аніме-радіо з чергою замовлень та YouTube Music"),
         ),
         h("div", { class: "row-actions" }, ...headActions),
@@ -1336,7 +1338,7 @@ export function mountRadioView(container) {
         h(
           "div",
           { class: "card-head" },
-          h("h2", null, icon("queue"), "Черга ефіру"),
+          h("h2", null, icon("queue"), "Черга етеру"),
           h(
             "div",
             { class: "selector-bar", role: "tablist" },
@@ -1420,14 +1422,15 @@ export function mountRadioView(container) {
         animes.length
           ? h("div", { class: "latest-animes-grid" }, ...animes.map((anime) => {
               const title = anime.displayTitle || anime.title;
+              const origTitle = getAnimeOriginalTitle(anime, getAnimeTitleLang());
               return renderAnimeLink(title, {
                 className: "card latest-anime-card",
                 label: [
                   createPosterEl(anime.poster, "", "latest-anime-poster"),
                   h("span", { class: "latest-anime-info" },
                     h("strong", { class: "latest-anime-title" }, title),
-                    anime.titleUa && anime.title !== anime.titleUa
-                      ? h("span", { class: "latest-anime-original" }, anime.title) : null,
+                    origTitle && origTitle !== title
+                      ? h("span", { class: "latest-anime-original" }, origTitle) : null,
                     h("span", { class: "latest-anime-meta" },
                       [anime.year, `Треків: ${(anime.tracks || []).length}`].filter(Boolean).join(" · ")),
                     h("span", { class: "latest-anime-action" }, "Відкрити в каталозі →"),
@@ -1517,6 +1520,9 @@ export function mountRadioView(container) {
       renderRecentPlays();
     }),
     subscribe("progress", updateProgressOnly),
+    onThemeChange((info) => {
+      if (info?.changed === "animeTitleLang") renderLatestAnimes();
+    }),
   ];
 
   renderAll();

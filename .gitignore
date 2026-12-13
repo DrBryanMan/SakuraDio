@@ -21,6 +21,7 @@ sakuradio.db
 *.log
 
 # Папки та файли для AI-агентів
+cloudflare-worker
 .agents/
 for agents/
 .agent/

@@ -96,7 +96,7 @@ export function createAdminCooldownsCard() {
   plSubEl = h("p", null, "Весь каталог (звичайний рандом, коли черга порожня)");
   plSelectEl = h("select", {
     class: "select",
-    "aria-label": "Джерело автопідбору ефіру",
+    "aria-label": "Джерело автопідбору етеру",
     onchange: () => {
       if (plModeSelectEl) plModeSelectEl.disabled = !plSelectEl.value;
     },
@@ -119,10 +119,10 @@ export function createAdminCooldownsCard() {
       onclick: async () => {
         try {
           await setActiveBroadcastPlaylistApi(null);
-          showToast("Тематичний ефір вимкнено — грає весь каталог", "info");
+          showToast("Тематичний етер вимкнено — грає весь каталог", "info");
           syncBroadcastPlaylistControls();
         } catch (err) {
-          showToast(err.message || "Не вдалося вимкнути плейлист ефіру", "err");
+          showToast(err.message || "Не вдалося вимкнути плейлист етеру", "err");
         }
       },
     },
@@ -542,7 +542,7 @@ export function createAdminCooldownsCard() {
       "div",
       { class: "setting pl-admin-broadcast-setting" },
       icon("playlist"),
-      h("div", { class: "setting-text" }, h("strong", null, "Тематичний ефір (автопідбір із плейлиста)"), plSubEl),
+      h("div", { class: "setting-text" }, h("strong", null, "Тематичний етер (автопідбір із плейлиста)"), plSubEl),
       h(
         "form",
         {
@@ -555,15 +555,15 @@ export function createAdminCooldownsCard() {
               const res = await setActiveBroadcastPlaylistApi(chosenId, chosenMode);
               if (res?.activePlaylist?.id) {
                 showToast(
-                  `Увімкнено плейлист ефіру «${res.activePlaylist.title}» (${chosenMode === "sequential" ? "по порядку" : "випадково"})`,
+                  `Увімкнено плейлист етеру «${res.activePlaylist.title}» (${chosenMode === "sequential" ? "по порядку" : "випадково"})`,
                   "ok",
                 );
               } else {
-                showToast("Ефір переведено на весь каталог", "info");
+                showToast("Етер переведено на весь каталог", "info");
               }
               syncBroadcastPlaylistControls();
             } catch (err) {
-              showToast(err.message || "Не вдалося змінити плейлист ефіру", "err");
+              showToast(err.message || "Не вдалося змінити плейлист етеру", "err");
             }
           },
         },

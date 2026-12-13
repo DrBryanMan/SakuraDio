@@ -41,26 +41,33 @@ def sanitize_chat_text(raw: str) -> str:
     return cleaned
 
 
-def extract_room_mentions(text: str, room_users: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Extract @mentions that match users currently present in the room.
+def extract_room_mentions(
+    text: str,
+    room_users: list[dict[str, Any]],
+    *,
+    registered_users: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Extract @mentions matching users currently in the room or registered accounts.
 
     Matches longer display names first so names containing spaces are handled accurately.
     """
-    if not text or "@" not in text or not room_users:
+    if not text or "@" not in text or (not room_users and not registered_users):
         return []
 
     candidates: list[tuple[str, str, str | None]] = []
     seen_keys: set[str] = set()
-    for user in room_users:
-        nick = str(user.get("nick") or "").strip()
-        username = user.get("username")
-        if not nick or is_anonymous_nick(nick):
-            continue
-        norm = nick.casefold()
-        if norm in seen_keys:
-            continue
-        seen_keys.add(norm)
-        candidates.append((norm, nick, str(username) if username else None))
+    # Registered accounts first so they always carry their canonical username.
+    for source in (registered_users or (), room_users or ()):
+        for user in source:
+            nick = str(user.get("nick") or user.get("username") or "").strip()
+            username = user.get("username")
+            if not nick or is_anonymous_nick(nick):
+                continue
+            norm = nick.casefold()
+            if norm in seen_keys:
+                continue
+            seen_keys.add(norm)
+            candidates.append((norm, nick, str(username) if username else None))
 
     if not candidates:
         return []
@@ -174,6 +181,37 @@ def serialize_chat_message(
         "createdAt": _dt_to_ms(msg.created_at),
         "isMine": is_mine,
     }
+
+
+async def load_registered_mention_users(
+    session: AsyncSession,
+    *,
+    include_profile: bool = True,
+) -> list[dict[str, Any]]:
+    """Return lightweight list of registered users available for chat @mentions."""
+    if not include_profile:
+        usernames = (await session.execute(select(User.username))).scalars().all()
+        return [
+            {"nick": username, "username": username}
+            for username in usernames
+            if username and not is_anonymous_nick(username)
+        ]
+
+    rows = (
+        await session.execute(
+            select(User.username, User.avatar, User.role).order_by(User.username_normalized)
+        )
+    ).all()
+    return [
+        {
+            "nick": username,
+            "username": username,
+            "avatar": avatar,
+            "role": role,
+        }
+        for username, avatar, role in rows
+        if username and not is_anonymous_nick(username)
+    ]
 
 
 async def load_recent_chat_messages(

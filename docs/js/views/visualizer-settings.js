@@ -731,7 +731,7 @@ export function mountVisualizerSettingsView(container) {
     heroTitle.textContent = useLiveTrack
       ? curRadio.title
       : previewMood === "live"
-      ? "Ефір не запущено — увімкніть Play"
+      ? "Етер не запущено — увімкніть Play"
       : currentMoodObj.title;
     heroSub.textContent = useLiveTrack
       ? `${curRadio.artistDisplay}${curRadio.animeTitle ? ` · ${curRadio.animeTitle}` : ""}`

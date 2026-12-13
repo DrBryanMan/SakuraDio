@@ -68,6 +68,17 @@ def test_extract_room_mentions_handles_spaces_cyrillic_and_boundaries():
     # Sanitization strips control chars and collapses blank lines
     assert sanitize_chat_text("  Привіт\x00\n\n\n\nсвіт  ") == "Привіт\n\nсвіт"
 
+    # Registered users can be mentioned even when not present in room_users
+    found_offline = extract_room_mentions(
+        "@Jomolungma, . і @Андрій і @OfflineGuest",
+        room_users,
+        registered_users=[{"nick": "Jomolungma", "username": "Jomolungma"}],
+    )
+    assert found_offline == [
+        {"nick": "Jomolungma", "username": "Jomolungma"},
+        {"nick": "Андрій", "username": None},
+    ]
+
 
 @pytest.mark.asyncio
 async def test_room_chat_presence_mentions_orders_and_deletion(test_env):
@@ -277,3 +288,56 @@ async def test_order_cards_are_kept_while_playing_and_deleted_after_finish_or_un
     assert r_hist.status_code == 200
     remaining_tracks = [m["trackId"] for m in r_hist.json()["messages"] if m["kind"] == "order"]
     assert remaining_tracks == [t2.id]
+
+
+@pytest.mark.asyncio
+async def test_registered_users_can_be_mentioned_offline_while_guests_stay_online_only(test_env):
+    sf = test_env["session_factory"]
+    radio = test_env["radio"]
+    client = test_env["client"]
+
+    async with sf() as s:
+        offline_reg = User(
+            username="Jomolungma",
+            username_normalized="jomolungma",
+            role="user",
+            nick_source="custom",
+        )
+        sender_reg = User(
+            username="Shiro4ka",
+            username_normalized="shiro4ka",
+            role="admin",
+            nick_source="custom",
+        )
+        s.add_all([offline_reg, sender_reg])
+        await s.commit()
+        sender_id = sender_reg.id
+
+    ws_sender = FakeWS()
+    ws_guest_online = FakeWS()
+    ws_guest_offline = FakeWS()
+    await radio.register_ws(ws_sender, "cli_shiro", "10.0.0.10", user_id=sender_id)
+    await radio.register_ws(ws_guest_online, "cli_g_on", "10.0.0.11", nick="OnlineGuest")
+    await radio.register_ws(ws_guest_offline, "cli_g_off", "10.0.0.12", nick="OfflineGuest")
+
+    # Disconnect OfflineGuest; Jomolungma was never connected
+    await radio.unregister_ws(ws_guest_offline)
+
+    res = await radio.send_chat_message(
+        client_id="cli_shiro",
+        client_ip="10.0.0.10",
+        text="@Jomolungma, . @OnlineGuest @OfflineGuest @Анонім",
+        nick="Shiro4ka",
+        user_id=sender_id,
+    )
+    assert res["message"]["mentions"] == [
+        {"nick": "Jomolungma", "username": "Jomolungma"},
+        {"nick": "OnlineGuest", "username": None},
+    ]
+
+    # Public mention-users directory returns registered accounts only
+    r_dir = await client.get("/api/chat/mention-users")
+    assert r_dir.status_code == 200
+    dir_users = r_dir.json()["users"]
+    assert [u["username"] for u in dir_users] == ["Jomolungma", "Shiro4ka"]
+    assert set(dir_users[0].keys()) == {"nick", "username", "avatar", "role"}

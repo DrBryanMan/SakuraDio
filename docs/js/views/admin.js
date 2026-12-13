@@ -6,6 +6,7 @@ import { getAllTracksFlat, getServerNowMs, store, subscribe } from "../core/stor
 import { apiRequest, fetchCatalog } from "../core/api.js";
 import { apiUrl, mediaUrl } from "../core/config.js";
 import {
+  ADMIN_ANIME_SORT_OPTIONS,
   buildPaginationSequence,
   compareUk,
   filterAdminAnimes,
@@ -13,9 +14,13 @@ import {
   filterAdminUnbound,
   formatCooldownRemaining,
   getAnimeCooldownRemainingSec,
+  getAnimeOriginalTitle,
   groupAnimeTracksForAdmin,
   paginateItems,
+  resolveSortSpec,
 } from "../core/catalog-logic.js";
+import { getAnimeTitleLang, onThemeChange } from "../core/theme.js";
+import { createSortControl } from "../components/sort-control.js";
 import { openConfirmDialog } from "../components/dialog.js";
 import { openYtmVersionModal } from "../components/ytm-version-modal.js";
 import { createAdminCooldownsCard } from "../components/cooldown-manager.js";
@@ -23,6 +28,7 @@ import { getTrackYtmUrl, renderAnimeLink, renderMetaLinks, tickCooldownBadges, t
 import { showToast } from "../components/toast.js";
 import { hikkaIcon } from "../components/hikka-icon.js";
 import {
+  openBanTrackModal,
   openBindDialog,
   openEditAnimeModal,
   openEditArtistModal,
@@ -46,6 +52,9 @@ export function mountAdminView(container) {
   const expandedAdminAnimes = new Set();
   const expandedAdminArtists = new Set();
   let animeSearchQuery = "";
+  const initAdminAnimeSort = resolveSortSpec(store.adminAnimeSort, store.adminAnimeSortDir, ADMIN_ANIME_SORT_OPTIONS);
+  let animeSort = initAdminAnimeSort.field;
+  let animeSortDir = initAdminAnimeSort.dir;
   let animePage = 1;
   let animePageSize = 12;
   let artistSearchQuery = "";
@@ -786,7 +795,12 @@ export function mountAdminView(container) {
             "div",
             { class: "hikka-preview-info" },
             h("strong", null, hikkaPreview.titleUa || hikkaPreview.title),
-            hikkaPreview.titleUa ? h("span", { class: "field-hint" }, hikkaPreview.title) : null,
+            (() => {
+              const orig = getAnimeOriginalTitle(hikkaPreview, getAnimeTitleLang());
+              return hikkaPreview.titleUa && orig && orig !== hikkaPreview.titleUa
+                ? h("span", { class: "field-hint" }, orig)
+                : null;
+            })(),
             h(
               "div",
               { style: { display: "flex", gap: "6px", flexWrap: "wrap" } },
@@ -812,6 +826,7 @@ export function mountAdminView(container) {
                           malId: hikkaPreview.malId,
                           hikkaSlug: hikkaPreview.hikkaSlug,
                           title: hikkaPreview.title,
+                          titleJa: hikkaPreview.titleJa || null,
                           titleUa: hikkaPreview.titleUa,
                           poster: hikkaPreview.poster,
                           importThemes: importThemesCb.checked,
@@ -871,7 +886,8 @@ export function mountAdminView(container) {
       fetchHikkaBtn,
     );
 
-    const manTitle = h("input", { type: "text", class: "textbox", required: true, placeholder: "Назва EN / Romaji *" });
+    const manTitle = h("input", { type: "text", class: "textbox", required: true, placeholder: "Назва англійською (EN) *" });
+    const manTitleJa = h("input", { type: "text", class: "textbox", placeholder: "Назва японською (Romaji)" });
     const manTitleUa = h("input", { type: "text", class: "textbox", placeholder: "Українська назва" });
     const manPosterFile = h("input", { type: "file", accept: "image/*" });
     const manualForm = h(
@@ -882,6 +898,7 @@ export function mountAdminView(container) {
           e.preventDefault();
           const fd = new FormData();
           fd.append("title", manTitle.value.trim());
+          if (manTitleJa.value.trim()) fd.append("titleJa", manTitleJa.value.trim());
           if (manTitleUa.value.trim()) fd.append("titleUa", manTitleUa.value.trim());
           if (manPosterFile.files?.[0]) fd.append("poster", manPosterFile.files[0]);
           try {
@@ -896,14 +913,30 @@ export function mountAdminView(container) {
         },
       },
       manTitle,
+      manTitleJa,
       manTitleUa,
       manPosterFile,
       h("button", { type: "submit", class: "btn accent", style: { justifySelf: "start" } }, icon("add", "sm"), "Створити вручну"),
     );
 
+    const animeSortControl = createSortControl({
+      options: ADMIN_ANIME_SORT_OPTIONS,
+      value: animeSort,
+      dir: animeSortDir,
+      ariaLabel: "Сортування списку тайтлів",
+      onChange: ({ sortBy, sortDir }) => {
+        animeSort = sortBy;
+        animeSortDir = sortDir;
+        store.adminAnimeSort = sortBy;
+        store.adminAnimeSortDir = sortDir;
+        animePage = 1;
+        renderAnimesList();
+      },
+    });
+
     const syncAllMissingAnimeMetaBtn = createAdminMetaSyncButton({
       label: "Оновити інфу",
-      title: "Підтягнути відсутні жанри, студії, формат, епізоди та роки з Hikka / AniList",
+      title: "Підтягнути відсутні японські назви, жанри, студії, формат, епізоди та роки з Hikka / AniList",
       btnClass: "btn subtle sm",
       busyText: "Оновлення…",
       endpoint: "/api/admin/animes/sync-metadata-missing",
@@ -928,7 +961,7 @@ export function mountAdminView(container) {
         expandedAdminAnimes.clear();
         renderAnimesList();
       },
-      extraActions: [syncAllMissingAnimeMetaBtn],
+      extraActions: [animeSortControl.el, syncAllMissingAnimeMetaBtn],
     });
 
     const listEl = h("div", { class: "admin-list" });
@@ -953,7 +986,7 @@ export function mountAdminView(container) {
     );
 
     const root = h("div", { class: "admin-stack" }, importerSlot, formsGrid, toolbar.el, listEl, paginationEl);
-    animesView = { root, importerSlot, renderHikkaPreview, toolbar, listEl, paginationEl };
+    animesView = { root, importerSlot, renderHikkaPreview, toolbar, animeSortControl, listEl, paginationEl };
     return animesView;
   };
 
@@ -965,7 +998,12 @@ export function mountAdminView(container) {
       if (!validAnimeIds.has(id)) expandedAdminAnimes.delete(id);
     }
     const totalAll = allAnimes.length;
-    const filtered = filterAdminAnimes(allAnimes, animeSearchQuery);
+    const titleLang = getAnimeTitleLang();
+    const filtered = filterAdminAnimes(allAnimes, animeSearchQuery, {
+      sortBy: animeSort,
+      sortDir: animeSortDir,
+      titleLang,
+    });
     const paged = paginateItems(filtered, animePage, animePageSize);
     animePage = paged.page;
 
@@ -988,6 +1026,7 @@ export function mountAdminView(container) {
           };
 
           const labelText = anime.displayTitle || anime.title;
+          const origTitleText = getAnimeOriginalTitle(anime, titleLang);
 
           return h(
             "article",
@@ -1010,7 +1049,7 @@ export function mountAdminView(container) {
                   "div",
                   { class: "catalog-anime-info" },
                   h("h2", null, labelText),
-                  anime.titleUa && anime.title !== anime.titleUa ? h("p", null, anime.title) : null,
+                  origTitleText && origTitleText !== labelText ? h("p", null, origTitleText) : null,
                   h(
                     "div",
                     { class: "anime-card-badges" },
@@ -1169,10 +1208,13 @@ export function mountAdminView(container) {
                                 if (tr.partTitle) metaBits.push(tr.partTitle);
                                 if (tr.album) metaBits.push(tr.album);
                                 if (tr.episode) metaBits.push(`Епізод ${tr.episode}`);
+                                if (tr.isBanned && tr.bannedReason) {
+                                  metaBits.push(`Заблоковано: ${tr.bannedReason}`);
+                                }
 
                                 return h(
                                   "div",
-                                  { class: "list-row admin-track-row" },
+                                  { class: `list-row admin-track-row${tr.isBanned ? " is-banned" : ""}` },
                                   tr.typeLabel
                                     ? h("span", { class: typeChipClass(tr.type, { muted: true }) }, tr.typeLabel)
                                     : h("span", { class: "type-chip is-muted" }, "—"),
@@ -1185,7 +1227,19 @@ export function mountAdminView(container) {
                                   h(
                                     "div",
                                     { class: "row-side admin-track-side" },
-                                    renderAudioSourceBadge(tr),
+                                    tr.isBanned
+                                      ? h(
+                                          "span",
+                                          {
+                                            class: "badge critical",
+                                            title: tr.bannedReason
+                                              ? `Заблоковано: ${tr.bannedReason}`
+                                              : "Трек заблоковано в каталозі",
+                                          },
+                                          icon("ban", "sm"),
+                                          "Заблоковано",
+                                        )
+                                      : renderAudioSourceBadge(tr),
                                     tr.links?.spotify
                                       ? h(
                                           "a",
@@ -1257,6 +1311,20 @@ export function mountAdminView(container) {
                                             icon("link", "sm"),
                                             "Файл",
                                           ),
+                                      h(
+                                        "button",
+                                        {
+                                          type: "button",
+                                          class: `btn icon-only sm${tr.isBanned ? " danger" : ""}`,
+                                          title: tr.isBanned
+                                            ? "Керувати блокуванням / розблокувати трек"
+                                            : "Заблокувати трек у каталозі",
+                                          "aria-label": tr.isBanned ? "Розблокувати трек" : "Заблокувати трек",
+                                          onclick: () =>
+                                            openBanTrackModal(tr, { onSaved: renderAnimesList }),
+                                        },
+                                        icon("ban", "sm"),
+                                      ),
                                       h(
                                         "button",
                                         {
@@ -2197,6 +2265,11 @@ export function mountAdminView(container) {
       if (activeTab === "animes") renderAnimesTab({ listOnly: true });
     }
   });
+  const unsubTheme = onThemeChange((info) => {
+    if (info?.changed === "animeTitleLang" && activeTab === "animes") {
+      renderAnimesTab({ listOnly: true });
+    }
+  });
   const cdTimer = setInterval(() => {
     if (activeTab === "animes") {
       tickCooldownBadges(tabContent, () => {
@@ -2210,12 +2283,16 @@ export function mountAdminView(container) {
 
   return () => {
     clearInterval(cdTimer);
+    if (animesView?.animeSortControl) {
+      animesView.animeSortControl.destroy();
+    }
     if (cooldownTabCtrl) {
       cooldownTabCtrl.destroy();
       cooldownTabCtrl = null;
     }
     unsubCatalog();
     unsubRadio();
+    unsubTheme();
     ostOverview.destroy();
   };
 }

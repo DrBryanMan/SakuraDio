@@ -204,7 +204,7 @@ export function mountChatView(container) {
       h(
         "div",
         { class: "card-head" },
-        h("h2", null, icon("queue"), "Ефір і черга"),
+        h("h2", null, icon("queue"), "Етер і черга"),
         h("span", { class: "badge accent num" }, String(queue.length)),
       ),
       h("div", { class: "chat-air-body" }, curBlock, h("div", { class: "chat-air-sep" }), queuePreview),
@@ -236,7 +236,7 @@ export function mountChatView(container) {
       "div",
       { class: "chat-page-grid" },
       chatHost,
-      h("aside", { class: "chat-page-side", "aria-label": "Кімната та ефір" }, roomCard, airCard),
+      h("aside", { class: "chat-page-side", "aria-label": "Кімната та етер" }, roomCard, airCard),
     ),
   );
 

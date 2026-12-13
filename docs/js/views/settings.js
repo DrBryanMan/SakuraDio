@@ -17,9 +17,11 @@ import { formatGuestCooldownRemaining } from "../core/chat-logic.js";
 import {
   ACCENT_PRESETS,
   applyAccentHue,
+  applyAnimeTitleLang,
   applyColorScheme,
   applyPlayerLayout,
   getAccentHue,
+  getAnimeTitleLang,
   getColorScheme,
   getPlayerLayout,
   onThemeChange,
@@ -47,6 +49,7 @@ export function mountSettingsView(container) {
     const scheme = getColorScheme();
     const activeHue = getAccentHue();
     const playerLayout = getPlayerLayout();
+    const animeTitleLang = getAnimeTitleLang();
     const canCustomizeVisualizer = hasPremiumAccess();
     const vizCfg = getVisualizerConfig();
     const vizSummary = formatVisualizerComboLabel(vizCfg.placement, vizCfg.style);
@@ -155,7 +158,7 @@ export function mountSettingsView(container) {
             const ok = await openConfirmDialog({
               title: "Скинути статистику",
               message:
-                "Ви впевнені, що хочете повністю скинути статистику замовлень, прослуховувань та історію ефіру? Цю дію неможливо скасувати.",
+                "Ви впевнені, що хочете повністю скинути статистику замовлень, прослуховувань та історію етеру? Цю дію неможливо скасувати.",
               confirmLabel: "Скинути статистику",
               danger: true,
             });
@@ -313,7 +316,7 @@ export function mountSettingsView(container) {
               "div",
               { class: "setting-text" },
               h("strong", null, "Відображуваний нікнейм"),
-              h("small", null, "Ваш постійний унікальний нік в ефірі, черзі та профілі"),
+              h("small", null, "Ваш постійний унікальний нік в етері, черзі та профілі"),
             ),
             h(
               "div",
@@ -631,7 +634,7 @@ export function mountSettingsView(container) {
           h(
             "div",
             { class: "setting-text" },
-            h("strong", null, "Нікнейм гостя в ефірі"),
+            h("strong", null, "Нікнейм гостя в етері"),
             h(
               "small",
               null,
@@ -660,7 +663,7 @@ export function mountSettingsView(container) {
             try {
               await setBroadcastPausedApi(!isPaused);
             } catch (err) {
-              showToast(err.message || "Не вдалося змінити стан ефіру", "err");
+              showToast(err.message || "Не вдалося змінити стан етеру", "err");
             } finally {
               if (broadcastBtn.isConnected) broadcastBtn.disabled = false;
             }
@@ -716,13 +719,13 @@ export function mountSettingsView(container) {
           h(
             "div",
             { class: "setting-text" },
-            h("strong", null, "Керування ефіром"),
+            h("strong", null, "Керування етером"),
             h(
               "small",
               null,
               isPaused
-                ? "Ефір зараз на паузі — черга замовлень відкрита"
-                : "Ефір активний — можна поставити на паузу, щоб не грав рандом",
+                ? "Етер зараз на паузі — черга замовлень відкрита"
+                : "Етер активний — можна поставити на паузу, щоб не грав рандом",
             ),
           ),
           h("div", { class: "setting-control" }, broadcastBtn),
@@ -867,6 +870,44 @@ export function mountSettingsView(container) {
                       style: { "--swatch-hue": preset.hue },
                       onclick: () => applyAccentHue(preset.hue),
                     }),
+                  ),
+                ),
+              ),
+            ),
+            h(
+              "div",
+              { class: "setting" },
+              icon("globe"),
+              h(
+                "div",
+                { class: "setting-text" },
+                h("strong", null, "Оригінальна назва тайтлів"),
+                h(
+                  "small",
+                  null,
+                  "Оберіть, яку назву (окрім української) відображати на картках та використовувати для сортування за оригіналом",
+                ),
+              ),
+              h(
+                "div",
+                { class: "setting-control" },
+                h(
+                  "div",
+                  { class: "segmented", role: "radiogroup", "aria-label": "Оригінальна назва тайтлів" },
+                  ...[
+                    { id: "en", label: "Англійська" },
+                    { id: "ja", label: "Японська (Romaji)" },
+                  ].map((opt) =>
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        role: "radio",
+                        "aria-checked": String(animeTitleLang === opt.id),
+                        onclick: () => applyAnimeTitleLang(opt.id),
+                      },
+                      opt.label,
+                    ),
                   ),
                 ),
               ),

@@ -96,8 +96,8 @@ function renderTitleBar() {
           {
             type: "button",
             class: "live-pill is-playlist",
-            title: `Тематичний ефір • Плейлист «${activePl.title}» (${activePl.mode === "sequential" ? "по порядку" : "випадково"})`,
-            "aria-label": `Прямий ефір: плейлист ${activePl.title}`,
+            title: `Тематичний етер • Плейлист «${activePl.title}» (${activePl.mode === "sequential" ? "по порядку" : "випадково"})`,
+            "aria-label": `Прямий етер: плейлист ${activePl.title}`,
             onclick: () => navigate(playlistRoute(activePl.id)),
           },
           t.live,
@@ -109,9 +109,9 @@ function renderTitleBar() {
           {
             class: `live-pill${isQueue ? " is-queue" : ""}`,
             title: isQueue
-              ? "Прямий ефір • Грає замовлення з черги"
-              : "Прямий ефір • Грає випадковий трек (рандом)",
-            "aria-label": isQueue ? "Прямий ефір: черга" : "Прямий ефір: рандом",
+              ? "Прямий етер • Грає замовлення з черги"
+              : "Прямий етер • Грає випадковий трек (рандом)",
+            "aria-label": isQueue ? "Прямий етер: черга" : "Прямий етер: рандом",
           },
           t.live,
           h("span", { class: "live-sep", "aria-hidden": "true" }, "·"),
@@ -122,8 +122,8 @@ function renderTitleBar() {
         "span",
         {
           class: "live-pill is-idle",
-          title: "Ефір зупинено адміністратором — черга замовлень відкрита",
-          "aria-label": "Ефір: пауза",
+          title: "Етер зупинено адміністратором — черга замовлень відкрита",
+          "aria-label": "Етер: пауза",
         },
         "ПАУЗА",
       )
@@ -131,8 +131,8 @@ function renderTitleBar() {
         "span",
         {
           class: "live-pill is-idle",
-          title: "Ефір на паузі — додайте треки в базу",
-          "aria-label": "Ефір: тиша",
+          title: "Етер на паузі — додайте треки в базу",
+          "aria-label": "Етер: тиша",
         },
         "ТИША",
       );
@@ -495,7 +495,7 @@ function renderNavPane() {
   const connState = store.wsStatus === "connected" ? "ok" : store.wsStatus;
   const syncText =
     store.wsStatus === "connected"
-      ? "Ефір синхронізовано"
+      ? "Етер синхронізовано"
       : store.wsStatus === "reconnecting"
       ? t.ws.reconnecting
       : t.ws.connecting;

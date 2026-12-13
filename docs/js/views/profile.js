@@ -6,9 +6,11 @@ import { mediaUrl } from "../core/config.js";
 import { getServerNowMs, store, subscribe } from "../core/store.js";
 import { apiRequest, fetchSession, logoutAccount } from "../core/api.js";
 import {
+  getTrackAnimeOriginalTitle,
   groupAndSortFavorites,
   normalizeQuery,
 } from "../core/catalog-logic.js";
+import { getAnimeTitleLang } from "../core/theme.js";
 import { navigate, playlistRoute, profileRoute } from "../core/router.js";
 import { openFluentDialog } from "../components/dialog.js";
 import {
@@ -30,7 +32,7 @@ function typeChipClass(type) {
 
 function presenceInfo(user) {
   if (user.presence === "listening") {
-    return { cls: "is-listening", label: "Слухає ефір" };
+    return { cls: "is-listening", label: "Слухає етер" };
   }
   if (user.presence === "online") {
     return { cls: "is-online", label: "Онлайн" };
@@ -166,7 +168,7 @@ function openEditProfileDialog(user, onSaved) {
 
   dlg = openFluentDialog({
     title: "Редагувати профіль",
-    subtitle: "Зміни одразу відобразяться в ефірі, черзі та на вашій сторінці",
+    subtitle: "Зміни одразу відобразяться в етері, черзі та на вашій сторінці",
     body: [form],
     footer: [
       h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, t.common.cancel),
@@ -224,7 +226,7 @@ export function mountProfileView(container, routeUsername = null) {
     if (!order) return null;
     const isPlaying = order.status === "playing";
     const statusText = isPlaying
-      ? "Зараз грає в ефірі"
+      ? "Зараз грає в етері"
       : `У черзі #${order.position} · голосів: ${order.votesCount}`;
     const dedParts = [];
     if (order.target) dedParts.push(`Для ${order.target}`);
@@ -258,7 +260,7 @@ export function mountProfileView(container, routeUsername = null) {
         h(
           "button",
           { type: "button", class: "btn sm", onclick: () => navigate("/") },
-          "До ефіру",
+          "До етеру",
         ),
       ),
     );
@@ -322,8 +324,9 @@ export function mountProfileView(container, routeUsername = null) {
                 );
               }
               const subParts = [];
-              if (item.animeOriginalTitle && item.animeOriginalTitle !== item.animeTitle) {
-                subParts.push(item.animeOriginalTitle);
+              const origTitle = getTrackAnimeOriginalTitle(item, getAnimeTitleLang());
+              if (origTitle && origTitle !== item.animeTitle) {
+                subParts.push(origTitle);
               }
               if (item.uniqueTracksCount > 0) {
                 subParts.push(`Треків: ${item.uniqueTracksCount}`);
@@ -520,7 +523,8 @@ export function mountProfileView(container, routeUsername = null) {
             normalizeQuery(tr.title).includes(needle) ||
             normalizeQuery(tr.artistDisplay).includes(needle) ||
             normalizeQuery(tr.animeTitle).includes(needle) ||
-            normalizeQuery(tr.animeOriginalTitle).includes(needle),
+            normalizeQuery(tr.animeOriginalTitle).includes(needle) ||
+            normalizeQuery(tr.animeTitleJa).includes(needle),
         )
       : allFavs;
 
@@ -726,7 +730,7 @@ export function mountProfileView(container, routeUsername = null) {
         h(
           "p",
           { style: { maxWidth: "420px" } },
-          "Скоро тут з'являться бейджі та нагороди за прослуховування ефіру, замовлення треків, підтримку черги та активність у SakuraDio.",
+          "Скоро тут з'являться бейджі та нагороди за прослуховування етеру, замовлення треків, підтримку черги та активність у SakuraDio.",
         ),
       ),
     );
@@ -863,9 +867,9 @@ export function mountProfileView(container, routeUsername = null) {
       ),
       h(
         "div",
-        { class: "profile-stat-item", title: "Скільки разів ваші замовлення реально запустилися в ефірі" },
+        { class: "profile-stat-item", title: "Скільки разів ваші замовлення реально запустилися в етері" },
         h("span", { class: "profile-stat-val num" }, String(stats.playedOrdersCount ?? 0)),
-        h("span", { class: "profile-stat-lbl" }, "Прозвучало в ефірі"),
+        h("span", { class: "profile-stat-lbl" }, "Прозвучало в етері"),
       ),
       h(
         "div",

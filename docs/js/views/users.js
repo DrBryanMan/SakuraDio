@@ -167,9 +167,9 @@ export function mountUsersView(container) {
       ),
       h(
         "div",
-        { class: "card stat-tile", title: "Скільки разів замовлені треки реально запустилися в ефірі (без рандому)" },
+        { class: "card stat-tile", title: "Скільки разів замовлені треки реально запустилися в етері (без рандому)" },
         h("span", { class: "stat-val num" }, String(totalPlayedOrders)),
-        h("span", { class: "stat-lbl" }, "Прозвучало в ефірі"),
+        h("span", { class: "stat-lbl" }, "Прозвучало в етері"),
       ),
       h(
         "div",
@@ -269,9 +269,9 @@ export function mountUsersView(container) {
               ),
               h(
                 "div",
-                { class: "metric-pill", title: "Скільки разів замовлення учасника прозвучали в ефірі" },
+                { class: "metric-pill", title: "Скільки разів замовлення учасника прозвучали в етері" },
                 h("span", { class: "metric-val num" }, String(u.playedOrdersCount ?? 0)),
-                h("span", { class: "metric-lbl" }, "В ефірі"),
+                h("span", { class: "metric-lbl" }, "В етері"),
               ),
               h(
                 "div",
@@ -361,9 +361,9 @@ export function mountUsersView(container) {
                 ),
                 h(
                   "div",
-                  { class: "metric-pill", title: "Прозвучало в ефірі (без рандому)" },
+                  { class: "metric-pill", title: "Прозвучало в етері (без рандому)" },
                   h("span", { class: "metric-val num" }, String(item.totalPlays ?? 0)),
-                  h("span", { class: "metric-lbl" }, "В ефірі"),
+                  h("span", { class: "metric-lbl" }, "В етері"),
                 ),
               ),
               catTrack
@@ -422,9 +422,9 @@ export function mountUsersView(container) {
               ),
               h(
                 "div",
-                { class: "metric-pill", title: "Прозвучало в ефірі (без рандому)" },
+                { class: "metric-pill", title: "Прозвучало в етері (без рандому)" },
                 h("span", { class: "metric-val num" }, String(item.totalPlays ?? 0)),
-                h("span", { class: "metric-lbl" }, "В ефірі"),
+                h("span", { class: "metric-lbl" }, "В етері"),
               ),
             ),
           ),

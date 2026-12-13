@@ -947,6 +947,108 @@
   background: var(--accent-subtle);
   border-color: color-mix(in oklch, var(--accent) 42%, var(--card-stroke));
 }
+
+/* Visibly banned, non-interactive track card (Variant C: muted top + bottom reason bar) */
+.track-card-banned {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: color-mix(in oklch, var(--card) 72%, transparent);
+  border: 1px solid var(--card-stroke);
+  border-radius: var(--r-control);
+  overflow: hidden;
+  cursor: not-allowed;
+  user-select: none;
+}
+.catalog-tracks-grid > .catalog-track-row.track-card-banned,
+.fav-track-list > .fav-track-row.track-card-banned {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 0;
+  gap: 0;
+  background: color-mix(in oklch, var(--card) 72%, transparent);
+  border: 1px solid var(--card-stroke);
+}
+.catalog-tracks-grid > .catalog-track-row.track-card-banned:hover,
+.fav-track-list > .fav-track-row.track-card-banned:hover {
+  background: color-mix(in oklch, var(--card) 72%, transparent);
+  border-color: var(--card-stroke);
+}
+.track-card-banned-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  min-width: 0;
+  opacity: 0.65;
+}
+.track-card-banned-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+.track-card-banned-main strong {
+  font: var(--t-body-strong);
+  font-size: 0.875rem;
+  color: var(--text-1);
+}
+.track-card-banned-main small {
+  font: var(--t-caption);
+  color: var(--text-2);
+}
+.track-card-banned-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font: var(--t-caption);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--critical);
+  background: color-mix(in oklch, var(--critical) 14%, transparent);
+  border: 1px solid color-mix(in oklch, var(--critical) 32%, transparent);
+  white-space: nowrap;
+  flex: none;
+}
+.track-card-banned-reason {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  font: var(--t-caption);
+  font-size: 0.75rem;
+  color: color-mix(in oklch, var(--critical) 85%, var(--text-1));
+  background: color-mix(in oklch, var(--critical) 9%, transparent);
+  border-top: 1px solid color-mix(in oklch, var(--critical) 20%, transparent);
+  min-width: 0;
+}
+.track-card-banned-reason .icon {
+  flex: none;
+  color: var(--critical);
+}
+.admin-track-row.is-banned {
+  background: color-mix(in oklch, var(--critical) 5%, transparent);
+}
+.admin-track-row.is-banned .row-main strong {
+  opacity: 0.72;
+}
+.ban-track-form {
+  display: grid;
+  gap: 12px;
+}
+.ban-reason-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ban-reason-preset.is-active {
+  color: var(--critical);
+  background: color-mix(in oklch, var(--critical) 14%, transparent);
+  border-color: color-mix(in oklch, var(--critical) 38%, var(--ctl-stroke));
+}
 .catalog-tracks-grid > .catalog-track-row .catalog-track-main-wrap {
   padding: 2px 4px;
 }
@@ -1031,6 +1133,94 @@
   border-radius: var(--r-card) var(--r-card) 0 0;
   border-bottom: 1px solid var(--divider);
 }
+.catalog-anime-top.is-hero > .catalog-anime-summary {
+  align-items: stretch;
+  gap: 18px;
+}
+.catalog-anime-info.is-hero-layout {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.anime-hero-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.anime-hero-titles {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+.anime-hero-titles h2 {
+  font-size: 1.15rem;
+  line-height: 1.3;
+}
+.anime-hero-top-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  flex: none;
+}
+.anime-hero-top-meta .anime-score-badge {
+  font-size: 0.8125rem;
+  padding: 3px 9px;
+}
+.anime-hero-specs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px 16px;
+  padding: 10px 14px;
+  border-radius: var(--r-card);
+  background: color-mix(in oklch, var(--card-secondary) 72%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid color-mix(in oklch, var(--card-stroke) 85%, transparent);
+}
+.anime-hero-spec {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  align-content: start;
+}
+.anime-hero-spec-label {
+  font: var(--t-caption);
+  font-size: 0.72rem;
+  color: var(--text-3);
+}
+.anime-hero-spec-val {
+  font: var(--t-body-strong);
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.anime-hero-spec.is-wide .anime-hero-spec-val {
+  white-space: normal;
+}
+.anime-hero-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+}
+.anime-hero-footer .anime-genres {
+  margin-top: 0;
+}
+.anime-hero-footer .anime-hero-actions {
+  margin-top: 0;
+  margin-inline-start: auto;
+}
 .catalog-hero-bg {
   position: absolute;
   inset: 0;
@@ -1087,7 +1277,6 @@
 .anime-hero-actions .catalog-franchise-btn {
   margin-inline-end: 0;
 }
-.anime-meta-pills,
 .anime-genres {
   display: flex;
   align-items: center;
@@ -3412,12 +3601,19 @@ a.chat-mention:hover {
 .chat-presence-pill.is-listening {
   color: var(--success);
 }
+.chat-presence-pill.is-offline {
+  opacity: 0.7;
+}
 .chat-presence-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--text-3);
   flex: none;
+}
+.chat-presence-pill.is-offline .chat-presence-dot {
+  background: transparent;
+  border: 1.5px solid var(--text-3);
 }
 .chat-presence-pill.is-listening .chat-presence-dot,
 .chat-room-pill.is-listening .chat-presence-dot {
@@ -3741,6 +3937,16 @@ a.chat-room-user-name:hover {
   .catalog-artist-top { padding: 10px 12px; gap: 8px; }
   .catalog-anime-top.is-hero,
   .catalog-artist-top.is-hero { padding: 12px; }
+  .catalog-anime-top.is-hero > .catalog-anime-summary { gap: 12px; }
+  .anime-hero-head { flex-direction: column; gap: 8px; }
+  .anime-hero-top-meta { justify-content: flex-start; }
+  .anime-hero-specs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 8px 10px;
+    gap: 8px 12px;
+  }
+  .anime-hero-spec.is-wide { grid-column: 1 / -1; }
+  .anime-hero-footer .anime-hero-actions { margin-inline-start: 0; }
   .artist-cover { height: 132px; }
   .artist-hero-body {
     flex-direction: column;

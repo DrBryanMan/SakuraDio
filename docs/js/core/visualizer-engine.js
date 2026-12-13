@@ -274,11 +274,11 @@ export const VISUALIZER_CURATED_PRESETS = Object.freeze([
 ]);
 
 export const PREVIEW_MOODS = Object.freeze([
-  { id: "live", label: "Живий ефір", bpm: 0, energy: 0, title: "", sub: "", durationSec: 0 },
+  { id: "live", label: "Живий етер", bpm: 0, energy: 0, title: "", sub: "", durationSec: 0 },
   { id: "op", label: "Аніме OP", bpm: 148, energy: 1.0, title: "IDOL (Oshi no Ko OP)", sub: "YOASOBI · Oshi no Ko", durationSec: 213 },
   { id: "synth", label: "Синтвейв", bpm: 124, energy: 0.88, title: "Unravel (Neon Remix)", sub: "TK from Ling tosite sigure · Tokyo Ghoul", durationSec: 242 },
   { id: "lofi", label: "Спокійний OST", bpm: 80, energy: 0.52, title: "Sparkle (Movie Ver.)", sub: "RADWIMPS · Your Name.", durationSec: 409 },
-  { id: "idle", label: "Пауза", bpm: 0, energy: 0.0, title: "Ефір на паузі", sub: "Перевірка стану спокою візуалізатора", durationSec: 213 },
+  { id: "idle", label: "Пауза", bpm: 0, energy: 0.0, title: "Етер на паузі", sub: "Перевірка стану спокою візуалізатора", durationSec: 213 },
 ]);
 
 const VALID_PLACEMENTS = new Set(VISUALIZER_PLACEMENTS.map((p) => p.id));

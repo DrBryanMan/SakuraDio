@@ -25,8 +25,36 @@ import { createPlaylistCoverEl } from "./playlist-picker.js";
 import { showToast } from "./toast.js";
 
 const MAX_CHAT_LEN = 500;
+const MENTION_USERS_TTL_MS = 60_000;
+let mentionUsersInFlight = null;
 const reducedMotionQuery =
   typeof window !== "undefined" ? window.matchMedia?.("(prefers-reduced-motion: reduce)") : null;
+
+function refreshRegisteredMentionUsers() {
+  const now = Date.now();
+  if (
+    store.chat.registeredUsersLoadedAt &&
+    now - store.chat.registeredUsersLoadedAt < MENTION_USERS_TTL_MS
+  ) {
+    return null;
+  }
+  if (!mentionUsersInFlight) {
+    mentionUsersInFlight = apiRequest("/api/chat/mention-users")
+      .then((data) => {
+        if (data && Array.isArray(data.users)) {
+          store.chat.registeredUsers = data.users;
+          store.chat.registeredUsersLoadedAt = Date.now();
+          return true;
+        }
+        return false;
+      })
+      .catch(() => false)
+      .finally(() => {
+        mentionUsersInFlight = null;
+      });
+  }
+  return mentionUsersInFlight;
+}
 
 function formatClock(tsMs) {
   if (!tsMs) return "";
@@ -155,7 +183,7 @@ export function mountChatWidget(
   const mentionPopover = h("div", {
     class: "chat-mention-popover",
     role: "listbox",
-    "aria-label": t.chat.inRoom,
+    "aria-label": t.chat.mentionHead,
     hidden: true,
   });
 
@@ -234,7 +262,11 @@ export function mountChatWidget(
       closeMention();
       return;
     }
-    mentionMatches = filterRoomUsersForMention(store.chat.roomUsers, mentionCtx.query, { limit: 8 });
+    mentionMatches = filterRoomUsersForMention(store.chat.roomUsers, mentionCtx.query, {
+      limit: 8,
+      registeredUsers: store.chat.registeredUsers,
+      selfUsername: store.session.user?.username || "",
+    });
     if (mentionIndex >= mentionMatches.length) mentionIndex = 0;
 
     if (!mentionMatches.length) {
@@ -246,9 +278,20 @@ export function mountChatWidget(
     }
 
     mentionPopover.replaceChildren(
-      h("div", { class: "chat-mention-head" }, t.chat.inRoom),
-      ...mentionMatches.map((u, idx) =>
-        h(
+      h("div", { class: "chat-mention-head" }, t.chat.mentionHead),
+      ...mentionMatches.map((u, idx) => {
+        const isOffline = u.online === false;
+        const presenceClass = u.listening
+          ? " is-listening"
+          : isOffline
+            ? " is-offline"
+            : "";
+        const presenceLabel = u.listening
+          ? t.chat.listeningBadge
+          : isOffline
+            ? t.chat.offlineBadge
+            : t.chat.onlineBadge;
+        return h(
           "button",
           {
             type: "button",
@@ -271,16 +314,28 @@ export function mountChatWidget(
           ),
           h(
             "span",
-            { class: `chat-presence-pill${u.listening ? " is-listening" : ""}` },
+            { class: `chat-presence-pill${presenceClass}` },
             h("span", { class: "chat-presence-dot", "aria-hidden": "true" }),
-            u.listening ? t.chat.listeningBadge : t.chat.onlineBadge,
+            presenceLabel,
           ),
-        ),
-      ),
+        );
+      }),
     );
     mentionPopover.hidden = false;
     textarea.setAttribute("aria-expanded", "true");
   };
+
+  const ensureRegisteredUsers = () => {
+    const req = refreshRegisteredMentionUsers();
+    if (!req) return;
+    req.then((updated) => {
+      if (updated && !unmounted && isMentionOpen()) {
+        renderMentionPopover();
+      }
+    });
+  };
+
+  ensureRegisteredUsers();
 
   const syncMentionFromCaret = () => {
     const ctx = findMentionContext(textarea.value, textarea.selectionStart);
@@ -293,6 +348,7 @@ export function mountChatWidget(
     if (prevQuery !== ctx.query) {
       mentionIndex = 0;
     }
+    ensureRegisteredUsers();
     renderMentionPopover();
   };
 
@@ -404,8 +460,9 @@ export function mountChatWidget(
     const isInRoom = (store.chat.roomUsers || []).some(
       (u) => u.nick.toLowerCase() === String(msg.nick || "").toLowerCase(),
     );
+    const canMentionAuthor = Boolean(msg.username || isInRoom);
     const replyMentionBtn =
-      isInRoom && !msg.isMine
+      canMentionAuthor && !msg.isMine
         ? h(
             "button",
             {
