@@ -191,7 +191,7 @@ function renderTitleBar() {
         "button",
         {
           type: "button",
-          class: "btn titlebar-chat-btn",
+          class: `btn titlebar-chat-btn is-chat${chatUnread > 0 ? " has-unread" : ""}${chatMentions > 0 ? " has-mentions" : ""}`,
           title: `${t.chat.openModal} (Alt+C)`,
           "aria-label": chatUnread > 0 ? `${t.chat.openModal} (${chatUnread} нових)` : t.chat.openModal,
           onclick: () => openChatModal(),
