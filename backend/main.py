@@ -9,12 +9,14 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.config import settings
 from backend.db.database import async_session_factory, init_db
-from backend.routers import admin, auth, importers, media, playlists, public, users, ws
+from backend.routers import admin, auth, importers, media, playlists, public, stream, users, ws
+from backend.services.live_stream import live_stream_hub
 from backend.services.radio import radio_engine
 from backend.services.chat import delete_expired_chat_messages
 from backend.services.stats import backfill_legacy_order_events
@@ -41,6 +43,9 @@ async def lifespan(_app: FastAPI):
             "ADMIN_PASSWORD is still set to default 'changeme'! Set a strong password in .env before tunneling."
         )
     await radio_engine.start()
+    live_stream_hub.bind_radio_engine(radio_engine)
+    radio_engine.register_state_listener(live_stream_hub.notify_state_changed)
+    radio_engine.set_extra_listeners_counter(lambda: live_stream_hub.listeners_count)
     reminder_task = asyncio.create_task(_premium_reminder_loop())
     chat_cleanup_task = asyncio.create_task(_chat_cleanup_loop())
     logger.info("SakuraDio started on http://%s:%s", settings.host, settings.port)
@@ -57,7 +62,9 @@ async def lifespan(_app: FastAPI):
             await chat_cleanup_task
         except asyncio.CancelledError:
             pass
+        await live_stream_hub.stop()
         await radio_engine.stop()
+        await media.close_media_http_client()
         logger.info("SakuraDio stopped cleanly")
 
 
@@ -83,6 +90,18 @@ async def _chat_cleanup_loop() -> None:
         except Exception:
             logger.exception("Chat history cleanup failed")
         await asyncio.sleep(3600)
+
+
+class _SafeGZipMiddleware(GZipMiddleware):
+    """GZip API/CSS/JS responses while skipping binary media & Range streams."""
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http":
+            path = scope.get("path", "")
+            if path.startswith(("/audio/", "/video/", "/media/", "/stream", "/assets/fonts/")):
+                await self.app(scope, receive, send)
+                return
+        await super().__call__(scope, receive, send)
 
 
 def create_app() -> FastAPI:
@@ -113,11 +132,15 @@ def create_app() -> FastAPI:
             expose_headers=["Content-Range", "Accept-Ranges", "Content-Length"],
         )
 
+    application.add_middleware(_SafeGZipMiddleware, minimum_size=1000, compresslevel=5)
+
     @application.middleware("http")
     async def add_security_headers(request: Request, call_next):
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        if request.url.path.startswith("/assets/fonts/") and response.status_code == 200:
+            response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
         return response
 
     application.include_router(public.router)
@@ -125,6 +148,7 @@ def create_app() -> FastAPI:
     application.include_router(users.router)
     application.include_router(playlists.router)
     application.include_router(media.router)
+    application.include_router(stream.router)
     application.include_router(admin.router)
     application.include_router(importers.router)
     application.include_router(ws.router)
@@ -143,14 +167,22 @@ def create_app() -> FastAPI:
                 return FileResponse(str(cfg), media_type="application/json", headers={"Cache-Control": "no-store"})
             return JSONResponse({"apiBaseUrl": ""})
 
+        @application.get("/embed", include_in_schema=False)
+        async def serve_embed_page():
+            embed_file = static_root / "embed.html"
+            if embed_file.exists():
+                return FileResponse(str(embed_file), media_type="text/html; charset=utf-8")
+            raise HTTPException(status_code=404, detail="Віджет не знайдено")
+
         @application.get("/{full_path:path}", include_in_schema=False)
         async def spa_fallback(full_path: str):
-            # Never swallow API / audio / video / media / ws 404s
-            if full_path.startswith(("api/", "audio/", "video/", "media/", "ws")) or full_path in {
+            # Never swallow API / audio / video / media / stream / ws 404s
+            if full_path.startswith(("api/", "audio/", "video/", "media/", "stream/", "ws")) or full_path in {
                 "api",
                 "audio",
                 "video",
                 "media",
+                "stream",
             }:
                 raise HTTPException(status_code=404, detail="Не знайдено")
             candidate = (static_root / full_path).resolve()

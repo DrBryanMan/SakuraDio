@@ -21,7 +21,9 @@ logger = logging.getLogger(__name__)
 
 STREAM_TTL_SEC = 3.5 * 3600  # googlevideo URLs live ~6h; refresh after 3.5h
 STREAM_CACHE_MAX = 300
+ALBUM_CACHE_TTL_SEC = 15 * 60
 VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+ALBUM_BROWSE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
 
 
 class BoundedLRUCache:
@@ -122,6 +124,8 @@ class YTMService:
         self._ytm_client: YTMusic | None = None
         self._ytm_init_lock = threading.Lock()
         self._stream_cache = BoundedLRUCache(maxsize=STREAM_CACHE_MAX, ttl=STREAM_TTL_SEC)
+        self._album_search_cache = BoundedLRUCache(maxsize=150, ttl=ALBUM_CACHE_TTL_SEC)
+        self._album_detail_cache = BoundedLRUCache(maxsize=150, ttl=ALBUM_CACHE_TTL_SEC)
         self._key_locks_guard = threading.Lock()
         self._key_locks: OrderedDict[str, threading.Lock] = OrderedDict()
 
@@ -284,8 +288,155 @@ class YTMService:
             self._stream_cache.set(video_id, entry)
             return entry
 
+    def _search_albums_sync(self, query_str: str, limit: int = 8) -> list[dict[str, Any]]:
+        cleaned = query_str.strip()
+        if not cleaned:
+            return []
+        safe_limit = max(1, min(int(limit or 8), 20))
+        cache_key = f"{cleaned.lower()}:{safe_limit}"
+        cached = self._album_search_cache.get(cache_key)
+        if cached is not None:
+            return [dict(item, artists=list(item.get("artists") or [])) for item in cached]
+
+        out: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        try:
+            results = self._get_ytm().search(cleaned, filter="albums", limit=safe_limit)
+            for item in results or []:
+                if not isinstance(item, dict):
+                    continue
+                browse_id = str(item.get("browseId") or "").strip()
+                if not browse_id or not ALBUM_BROWSE_ID_RE.match(browse_id) or browse_id in seen_ids:
+                    continue
+                title = str(item.get("title") or "").strip()
+                if not title:
+                    continue
+                seen_ids.add(browse_id)
+                artists_list = [
+                    str(a.get("name")).strip()
+                    for a in (item.get("artists") or [])
+                    if isinstance(a, dict) and str(a.get("name") or "").strip()
+                ]
+                year_raw = str(item.get("year") or "").strip()
+                year = year_raw if year_raw.isdigit() else None
+                out.append(
+                    {
+                        "browseId": browse_id,
+                        "title": title,
+                        "artists": artists_list,
+                        "artistDisplay": ", ".join(artists_list),
+                        "year": year,
+                        "thumbnail": _upgrade_thumb(item.get("thumbnails")),
+                        "url": f"https://music.youtube.com/browse/{browse_id}",
+                    }
+                )
+                if len(out) >= safe_limit:
+                    break
+            self._album_search_cache.set(cache_key, out)
+        except Exception as exc:
+            logger.warning("YTMusic album search error for %r: %s", cleaned, exc)
+        return [dict(item, artists=list(item.get("artists") or [])) for item in out]
+
+    def _get_album_tracks_sync(self, browse_id: str) -> dict[str, Any] | None:
+        cleaned_id = str(browse_id or "").strip()
+        if not cleaned_id or not ALBUM_BROWSE_ID_RE.match(cleaned_id):
+            return None
+        cached = self._album_detail_cache.get(cleaned_id)
+        if cached is not None:
+            return {
+                **cached,
+                "artists": list(cached.get("artists") or []),
+                "tracks": [dict(tr, artists=list(tr.get("artists") or [])) for tr in (cached.get("tracks") or [])],
+            }
+
+        try:
+            data = self._get_ytm().get_album(cleaned_id)
+        except Exception as exc:
+            logger.warning("YTMusic get_album failed for %s: %s", cleaned_id, exc)
+            return None
+        if not isinstance(data, dict):
+            return None
+
+        album_title = str(data.get("title") or "").strip()
+        album_artists = [
+            str(a.get("name")).strip()
+            for a in (data.get("artists") or [])
+            if isinstance(a, dict) and str(a.get("name") or "").strip()
+        ]
+        fallback_artists = [a for a in album_artists if a.lower() != "various artists"]
+        year_raw = str(data.get("year") or "").strip()
+        year = year_raw if year_raw.isdigit() else None
+        thumbnail = _upgrade_thumb(data.get("thumbnails"))
+
+        tracks: list[dict[str, Any]] = []
+        for idx, tr in enumerate(data.get("tracks") or [], start=1):
+            if not isinstance(tr, dict):
+                continue
+            tr_title = str(tr.get("title") or "").strip()
+            if not tr_title:
+                continue
+            raw_vid = str(tr.get("videoId") or "").strip()
+            vid = raw_vid if VIDEO_ID_RE.match(raw_vid) else None
+            tr_artists = [
+                str(a.get("name")).strip()
+                for a in (tr.get("artists") or [])
+                if isinstance(a, dict) and str(a.get("name") or "").strip()
+            ]
+            if not tr_artists and fallback_artists:
+                tr_artists = list(fallback_artists)
+            raw_dur = tr.get("duration_seconds")
+            dur: int | None = None
+            if raw_dur is not None:
+                try:
+                    d_int = int(raw_dur)
+                    if d_int > 0:
+                        dur = d_int
+                except (TypeError, ValueError):
+                    dur = None
+            raw_num = tr.get("trackNumber")
+            try:
+                tr_num = int(raw_num) if raw_num is not None and int(raw_num) > 0 else idx
+            except (TypeError, ValueError):
+                tr_num = idx
+            tracks.append(
+                {
+                    "trackNumber": tr_num,
+                    "title": tr_title,
+                    "artists": tr_artists,
+                    "artistDisplay": ", ".join(tr_artists),
+                    "videoId": vid,
+                    "url": ytm_watch_url(vid) if vid else None,
+                    "duration": dur,
+                    "album": album_title or None,
+                }
+            )
+
+        payload = {
+            "browseId": cleaned_id,
+            "title": album_title or cleaned_id,
+            "artists": album_artists,
+            "artistDisplay": ", ".join(album_artists),
+            "year": year,
+            "thumbnail": thumbnail,
+            "url": f"https://music.youtube.com/browse/{cleaned_id}",
+            "trackCount": len(tracks),
+            "tracks": tracks,
+        }
+        self._album_detail_cache.set(cleaned_id, payload)
+        return {
+            **payload,
+            "artists": list(payload["artists"]),
+            "tracks": [dict(tr, artists=list(tr.get("artists") or [])) for tr in payload["tracks"]],
+        }
+
     async def search(self, query_str: str, search_filter: str = "songs", limit: int = 10) -> list[dict[str, Any]]:
         return await asyncio.to_thread(self._search_sync, query_str, search_filter, limit)
+
+    async def search_albums(self, query_str: str, limit: int = 8) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(self._search_albums_sync, query_str, limit)
+
+    async def get_album_tracks(self, browse_id: str) -> dict[str, Any] | None:
+        return await asyncio.to_thread(self._get_album_tracks_sync, browse_id)
 
     async def extract_stream_info(self, video_id: str, *, force: bool = False) -> dict[str, Any] | None:
         return await asyncio.to_thread(self._extract_stream_sync, video_id, force=force)

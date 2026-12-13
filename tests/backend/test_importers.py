@@ -375,6 +375,25 @@ def test_parse_anisongdb_songs_preserves_full_and_multi_artists():
             "artists": [{"names": ["Aya Hirano"]}],
         },
         {
+            "linked_ids": {"myanimelist": 1535},
+            "songType": "Insert Song",
+            "songName": "Death Note Theme",
+            "songArtist": "Tokyo Konsei Gasshou-dan",
+            "isDub": False,
+            "isRebroadcast": False,
+            "artists": [{"names": ["Tokyo Konsei Gasshou-dan"]}],
+        },
+        {
+            # Insert Song duplicating Opening 1 should be dropped
+            "linked_ids": {"myanimelist": 1535},
+            "songType": "Insert Song",
+            "songName": "the WORLD",
+            "songArtist": "Nightmare",
+            "isDub": False,
+            "isRebroadcast": False,
+            "artists": [{"names": ["Nightmare"]}],
+        },
+        {
             "linked_ids": {"myanimelist": 31933},
             "songType": "Opening 4",
             "songName": "Great Days",
@@ -414,9 +433,11 @@ def test_parse_anisongdb_songs_preserves_full_and_multi_artists():
 
     parsed = parse_anisongdb_songs(songs)
     dn = parsed[1535]
-    assert [(x["slug"], x["title"], x["artists"]) for x in dn] == [
-        ("OP1", "the WORLD", ["Nightmare"]),
-        ("OP2", "What's up, people?!", ["Maximum the Hormone"]),
+    assert [(x["slug"], x["type"], x["typeNumber"], x["title"], x["artists"]) for x in dn] == [
+        ("OP1", "OP", 1, "the WORLD", ["Nightmare"]),
+        ("OP2", "OP", 2, "What's up, people?!", ["Maximum the Hormone"]),
+        ("OST:deathnotetheme", "OST", None, "Death Note Theme", ["Tokyo Konsei Gasshou-dan"]),
+        ("OST:misanouta", "OST", None, "Misa no Uta", ["Aya Hirano"]),
     ]
     assert parsed[31933][0]["artists"] == ["Karen Aoki", "Daisuke Hasegawa"]
     assert parsed[26055][0]["artists"] == ["Pat Metheny Group"]
@@ -1136,4 +1157,164 @@ async def test_ignored_tracks_pre_import_and_soft_ban_lifecycle(test_env, monkey
     # Deleting non-existent ignored track returns 404
     r_404_del = await client.delete(f"/api/admin/ignored-tracks/{ed_track_id}", headers=headers2)
     assert r_404_del.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_ost_insert_sync_and_ytm_ost_album_import_flow(test_env, monkeypatch):
+    import backend.routers.importers as importers_mod
+    from backend.services.catalog import sync_themes_into_anime
+
+    client = test_env["client"]
+    sf = test_env["session_factory"]
+
+    login = await client.post("/api/auth/login", json={"password": "secret123"})
+    assert login.status_code == 200
+    headers = {"X-CSRF-Token": login.json()["csrfToken"]}
+
+    # Seed anime + sync 2 Insert Songs (OST) and verify they do NOT collide on OST slug
+    async with sf() as s:
+        anime = Anime(mal_id=1535, title="Death Note", title_ua="Зошит смерті")
+        s.add(anime)
+        await s.flush()
+        anime_id = anime.id
+
+        sync_res = await sync_themes_into_anime(
+            s,
+            anime,
+            {
+                "themes": [
+                    {"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "the WORLD", "artists": ["Nightmare"]},
+                    {"slug": "OST:misanouta", "type": "OST", "typeNumber": None, "title": "Misa no Uta", "artists": ["Aya Hirano"]},
+                    {"slug": "OST:deathnotetheme", "type": "OST", "typeNumber": None, "title": "Death Note Theme", "artists": ["Tokyo Konsei Gasshou-dan"]},
+                ]
+            },
+        )
+        await s.commit()
+        assert sync_res["tracksAdded"] == 3
+
+        tracks = (await s.execute(select(Track).where(Track.anime_id == anime_id))).scalars().all()
+        assert len(tracks) == 3
+        ost_titles = sorted(tr.title for tr in tracks if tr.type == "OST")
+        assert ost_titles == ["Death Note Theme", "Misa no Uta"]
+
+    # Mock YTM OST album search & album detail
+    async def fake_search_albums(query_str: str, limit: int = 8):
+        return [
+            {
+                "browseId": "MPREb_pG8v0M5ItZj",
+                "title": "DEATH NOTE Original Soundtrack",
+                "artists": ["Yoshihisa Hirano", "Hideki Taniuchi"],
+                "artistDisplay": "Yoshihisa Hirano, Hideki Taniuchi",
+                "year": "2006",
+                "thumbnail": "https://lh3.googleusercontent.com/thumb=w544-h544",
+                "url": "https://music.youtube.com/browse/MPREb_pG8v0M5ItZj",
+            }
+        ]
+
+    async def fake_get_album_tracks(browse_id: str):
+        if browse_id != "MPREb_pG8v0M5ItZj":
+            return None
+        return {
+            "browseId": browse_id,
+            "title": "DEATH NOTE Original Soundtrack",
+            "artists": ["Yoshihisa Hirano", "Hideki Taniuchi"],
+            "artistDisplay": "Yoshihisa Hirano, Hideki Taniuchi",
+            "year": "2006",
+            "thumbnail": "https://lh3.googleusercontent.com/thumb=w544-h544",
+            "url": f"https://music.youtube.com/browse/{browse_id}",
+            "trackCount": 3,
+            "tracks": [
+                {
+                    "trackNumber": 1,
+                    "title": "Death Note Theme",
+                    "artists": ["Yoshihisa Hirano"],
+                    "artistDisplay": "Yoshihisa Hirano",
+                    "videoId": "Trh_dMoNeBU",
+                    "url": "https://music.youtube.com/watch?v=Trh_dMoNeBU",
+                    "duration": 143,
+                    "album": "DEATH NOTE Original Soundtrack",
+                },
+                {
+                    "trackNumber": 2,
+                    "title": "Kyrie II",
+                    "artists": ["Yoshihisa Hirano"],
+                    "artistDisplay": "Yoshihisa Hirano",
+                    "videoId": "KyRiE2VidId",
+                    "url": "https://music.youtube.com/watch?v=KyRiE2VidId",
+                    "duration": 140,
+                    "album": "DEATH NOTE Original Soundtrack",
+                },
+                {
+                    "trackNumber": 3,
+                    "title": "Low of Solipsism",
+                    "artists": ["Yoshihisa Hirano"],
+                    "artistDisplay": "Yoshihisa Hirano",
+                    "videoId": "LoWSoLipVid",
+                    "url": "https://music.youtube.com/watch?v=LoWSoLipVid",
+                    "duration": 143,
+                    "album": "DEATH NOTE Original Soundtrack",
+                },
+            ],
+        }
+
+    monkeypatch.setattr(importers_mod.ytm_service, "search_albums", fake_search_albums)
+    monkeypatch.setattr(importers_mod.ytm_service, "get_album_tracks", fake_get_album_tracks)
+
+    # 1. Default search query derived from animeId
+    r_search = await client.get(f"/api/admin/ost-albums/search?animeId={anime_id}", headers=headers)
+    assert r_search.status_code == 200
+    assert r_search.json()["query"] == "Death Note Original Soundtrack"
+    assert len(r_search.json()["items"]) == 1
+
+    # 2. Album detail marks existing "Death Note Theme" as alreadyExists=True, new ones as False
+    r_alb = await client.get(f"/api/admin/ost-albums/MPREb_pG8v0M5ItZj?animeId={anime_id}", headers=headers)
+    assert r_alb.status_code == 200
+    alb_tracks = r_alb.json()["tracks"]
+    assert [t["alreadyExists"] for t in alb_tracks] == [True, False, False]
+
+    # 3. Selective import of Kyrie II and Low of Solipsism
+    r_imp = await client.post(
+        f"/api/animes/{anime_id}/import-ost-tracks",
+        json={
+            "album": "DEATH NOTE Original Soundtrack",
+            "tracks": [
+                {"title": "Kyrie II", "artists": ["Yoshihisa Hirano"], "videoId": "KyRiE2VidId", "duration": 140},
+                {"title": "Low of Solipsism", "artists": ["Yoshihisa Hirano"], "videoId": "LoWSoLipVid", "duration": 143},
+            ],
+        },
+        headers=headers,
+    )
+    assert r_imp.status_code == 200
+    assert r_imp.json()["tracksAdded"] == 2
+    assert r_imp.json()["tracksUpdated"] == 0
+
+    # Verify DB fields
+    async with sf() as s:
+        tracks = (await s.execute(select(Track).where(Track.anime_id == anime_id))).scalars().all()
+        by_title = {tr.title: tr for tr in tracks}
+        assert by_title["Kyrie II"].type == "OST"
+        assert by_title["Kyrie II"].album == "DEATH NOTE Original Soundtrack"
+        assert by_title["Kyrie II"].ytm_video_id == "KyRiE2VidId"
+        assert by_title["Kyrie II"].ytm_status == "resolved"
+        assert by_title["Kyrie II"].duration == 140.0
+
+    # 4. Re-importing same tracks updates instead of duplicating
+    r_imp2 = await client.post(
+        f"/api/animes/{anime_id}/import-ost-tracks",
+        json={
+            "album": "DEATH NOTE Original Soundtrack",
+            "tracks": [
+                {"title": "Kyrie II", "artists": ["Yoshihisa Hirano"], "videoId": "KyRiE2VidId", "duration": 140},
+            ],
+        },
+        headers=headers,
+    )
+    assert r_imp2.status_code == 200
+    assert r_imp2.json()["tracksAdded"] == 0
+    assert r_imp2.json()["tracksUpdated"] == 1
+
+    # 5. Album detail now marks Kyrie II and Low of Solipsism as alreadyExists=True
+    r_alb2 = await client.get(f"/api/admin/ost-albums/MPREb_pG8v0M5ItZj?animeId={anime_id}", headers=headers)
+    assert [t["alreadyExists"] for t in r_alb2.json()["tracks"]] == [True, True, True]
+
 

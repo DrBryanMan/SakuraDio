@@ -33,6 +33,10 @@
         }
         var playerLayout = localStorage.getItem("sakuradio:player-layout");
         document.documentElement.dataset.playerLayout = playerLayout === "docked" ? "docked" : "floating";
+        var perfMode = localStorage.getItem("sakuradio:perf-mode");
+        if (perfMode === "lite") {
+          document.documentElement.dataset.perf = "lite";
+        }
         var pendingPath = sessionStorage.getItem("sakuradio:spa-redirect");
         if (pendingPath) {
           sessionStorage.removeItem("sakuradio:spa-redirect");
@@ -52,6 +56,7 @@
         admin: 1,
         premium: 1,
         settings: 1,
+        share: 1,
         profile: 1,
         u: 1,
         auth: 1,
@@ -76,6 +81,14 @@
       png.type = "image/png";
       png.href = base + "/assets/logo.png";
       head.appendChild(png);
+
+      var fontPreload = document.createElement("link");
+      fontPreload.rel = "preload";
+      fontPreload.as = "font";
+      fontPreload.type = "font/woff2";
+      fontPreload.crossOrigin = "anonymous";
+      fontPreload.href = base + "/assets/fonts/montserrat-cyrillic-300-800.woff2";
+      head.appendChild(fontPreload);
 
       var cssFiles = ["tokens.css", "base.css", "controls.css", "shell.css", "views.css"];
       for (var j = 0; j < cssFiles.length; j++) {

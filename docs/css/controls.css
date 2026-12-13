@@ -15,10 +15,11 @@
   cursor: pointer;
   user-select: none;
   white-space: nowrap;
+  text-decoration: none;
   transition: background var(--dur-fast) linear, color var(--dur-fast) linear;
   background-clip: padding-box;
 }
-.btn:hover:not(:disabled) { --_bg: var(--ctl-hover); }
+.btn:hover:not(:disabled) { --_bg: var(--ctl-hover); text-decoration: none; }
 .btn:active:not(:disabled) { --_bg: var(--ctl-pressed); color: var(--text-2); border-bottom-color: var(--ctl-stroke); }
 .btn:disabled { --_bg: var(--ctl-disabled); color: var(--text-disabled); border-color: var(--ctl-stroke); pointer-events: none; }
 
@@ -620,8 +621,6 @@ a.badge.icon-badge.spotify:hover {
   border: 1px solid var(--card-stroke);
   border-radius: var(--r-glass);
   background-clip: padding-box;
-  -webkit-backdrop-filter: blur(18px) saturate(1.5);
-  backdrop-filter: blur(18px) saturate(1.5);
   box-shadow: inset 0 1px 0 var(--card-stroke-inner), var(--card-glass-shadow);
   min-width: 0;
   max-width: 100%;

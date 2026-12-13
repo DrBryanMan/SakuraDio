@@ -113,6 +113,7 @@ async def test_env(tmp_path: Path, monkeypatch):
     import backend.routers.media as media_router
     import backend.routers.playlists as playlists_router
     import backend.routers.public as public_router
+    import backend.routers.stream as stream_router
     import backend.routers.users as users_router
     import backend.routers.ws as ws_router
     import backend.services.radio as radio_mod
@@ -125,6 +126,7 @@ async def test_env(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(playlists_router, "radio_engine", engine_inst)
     monkeypatch.setattr(public_router, "radio_engine", engine_inst)
     monkeypatch.setattr(public_router, "ytm_service", fake_ytm)
+    monkeypatch.setattr(stream_router, "radio_engine", engine_inst)
     monkeypatch.setattr(users_router, "radio_engine", engine_inst)
     monkeypatch.setattr(ws_router, "radio_engine", engine_inst)
     monkeypatch.setattr(media_router, "ytm_service", fake_ytm)

@@ -149,6 +149,22 @@ class RadioEngine:
         self.broadcast_paused: bool = False
         self._clients: dict[WebSocket, dict[str, Any]] = {}
         self._pool_size: int = 0
+        self._state_listeners: list[Any] = []
+        self._extra_listeners_counter: Any = None
+
+    def register_state_listener(self, callback: Any) -> None:
+        if callback not in self._state_listeners:
+            self._state_listeners.append(callback)
+
+    def set_extra_listeners_counter(self, counter_fn: Any) -> None:
+        self._extra_listeners_counter = counter_fn
+
+    def _notify_state_listeners(self) -> None:
+        for cb in list(self._state_listeners):
+            try:
+                cb()
+            except Exception as exc:
+                logger.debug("Radio state listener failed: %s", exc)
 
     @property
     def listeners_count(self) -> int:
@@ -161,7 +177,13 @@ class RadioEngine:
                 unique_keys.add(f"gid:{meta['guestId']}")
             else:
                 unique_keys.add(f"cid:{meta.get('clientId', '')}")
-        return len(unique_keys)
+        extra = 0
+        if callable(self._extra_listeners_counter):
+            try:
+                extra = max(0, int(self._extra_listeners_counter()))
+            except Exception:
+                extra = 0
+        return len(unique_keys) + extra
 
     def get_user_presence(self, user_id: str | None) -> str:
         """Return live WebSocket presence for a user: 'listening' | 'online' | 'offline'."""
@@ -2239,7 +2261,60 @@ class RadioEngine:
         for ws in dead:
             self._clients.pop(ws, None)
 
+    async def build_now_playing_payload(self, queue_limit: int = 5) -> dict[str, Any]:
+        """Lightweight public now-playing snapshot for /api/now-playing and embed widgets."""
+        now_ms = int(time.time() * 1000)
+        current_out = None
+        if self.current is not None:
+            elapsed = max(0.0, (now_ms - int(self.current["startedAt"])) / 1000.0)
+            current_out = {k: v for k, v in self.current.items() if k != "playLogId"}
+            current_out["elapsed"] = round(elapsed, 2)
+
+        queue_out: list[dict[str, Any]] = []
+        async with self._session_factory() as session:
+            queue_items = await self._load_sorted_queue(session)
+        for item in queue_items[: max(0, queue_limit)]:
+            ser = serialize_track(item.track)
+            ordered_votes = sorted(item.votes, key=lambda v: v.voted_at)
+            first_vote = ordered_votes[0] if ordered_votes else None
+            first_user = first_vote.user if first_vote else None
+            queue_out.append(
+                {
+                    "id": ser["id"],
+                    "title": ser["title"],
+                    "artistDisplay": ser["artistDisplay"],
+                    "animeTitle": ser["animeTitle"],
+                    "animePoster": ser["animePoster"],
+                    "themeType": ser.get("themeType"),
+                    "duration": ser.get("duration"),
+                    "votesCount": sum(int(v.weight or 1) for v in ordered_votes),
+                    "requestedBy": (
+                        first_user.username
+                        if first_user
+                        else (first_vote.nick if first_vote else "Анонім")
+                    ),
+                }
+            )
+
+        upcoming_out: dict[str, Any] | None = None
+        if not self.broadcast_paused and current_out is not None:
+            if queue_out:
+                upcoming_out = queue_out[0]
+            elif self._upcoming_preview and self._upcoming_preview.get("id") != current_out.get("id"):
+                upcoming_out = self._upcoming_preview
+
+        return {
+            "serverTime": now_ms,
+            "broadcastPaused": self.broadcast_paused,
+            "listenersCount": self.listeners_count,
+            "current": current_out,
+            "upcoming": upcoming_out,
+            "queue": queue_out,
+            "activePlaylist": self._active_playlist_info,
+        }
+
     async def broadcast_state(self) -> None:
+        self._notify_state_listeners()
         if not self._clients:
             return
         dead: list[WebSocket] = []

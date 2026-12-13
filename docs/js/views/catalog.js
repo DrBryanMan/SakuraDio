@@ -1,6 +1,6 @@
 /** Catalog view (/catalog & /artists): Anime and Artists catalogs with 2-row header, 3-zone toolbar, and 2-column track grid. */
 
-import { createPosterEl, fmtDuration, h, icon } from "../core/dom.js";
+import { createPosterEl, debounce, fmtDuration, h, icon } from "../core/dom.js";
 import { apiRequest, fetchCatalog } from "../core/api.js";
 import { mediaUrl } from "../core/config.js";
 import { t } from "../i18n/uk.js";
@@ -27,7 +27,6 @@ import {
   resolveSortSpec,
 } from "../core/catalog-logic.js";
 import { getAnimeTitleLang, onThemeChange } from "../core/theme.js";
-import { openEditAnimeModal } from "./admin-modals.js";
 import { createFavoriteButton } from "../components/auth-dialog.js";
 import { createPlaylistAddButton } from "../components/playlist-picker.js";
 import { createTvVideoButton } from "../components/tv-video-modal.js";
@@ -769,7 +768,10 @@ export function mountCatalogView(container) {
                       class: "btn subtle sm icon-only",
                       title: "Редагувати аніме",
                       "aria-label": "Редагувати аніме",
-                      onclick: () => openEditAnimeModal(anime, () => renderListOnly()),
+                      onclick: async () => {
+                        const { openEditAnimeModal } = await import("./admin-modals.js");
+                        openEditAnimeModal(anime, () => renderListOnly());
+                      },
                     },
                     icon("edit", "sm"),
                   )
@@ -1086,6 +1088,7 @@ export function mountCatalogView(container) {
     return renderAnimesList({ sortOnly });
   };
 
+  const debouncedSearchRender = debounce(() => renderListOnly(), 120);
   const searchInput = h("input", {
     type: "search",
     class: "textbox",
@@ -1096,7 +1099,7 @@ export function mountCatalogView(container) {
       if (!filterText && window.location.search) {
         syncUrl();
       }
-      renderListOnly();
+      debouncedSearchRender();
     },
   });
 

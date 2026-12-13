@@ -117,11 +117,11 @@
   --mica-tint: light-dark(oklch(0.93 0.035 var(--hue)), oklch(0.32 0.06 var(--hue)));
   --layer: light-dark(rgb(255 255 255 / 0.5), rgb(58 58 58 / 0.3));
   --layer-alt: light-dark(#ffffff, rgb(255 255 255 / 0.0538));
-  --card: light-dark(rgb(255 255 255 / 0.7), oklch(0.27 0.022 var(--hue) / 0.62));
-  --card-secondary: light-dark(rgb(246 246 246 / 0.5), oklch(0.33 0.026 var(--hue) / 0.5));
+  --card: light-dark(rgb(255 255 255 / 0.82), oklch(0.25 0.02 var(--hue) / 0.82));
+  --card-secondary: light-dark(rgb(246 246 246 / 0.65), oklch(0.31 0.024 var(--hue) / 0.65));
   --card-stroke: light-dark(rgb(0 0 0 / 0.0578), rgb(255 255 255 / 0.11));
   --card-stroke-inner: light-dark(rgb(255 255 255 / 0.6), rgb(255 255 255 / 0.08));
-  --card-glass-shadow: light-dark(0 8px 24px rgb(0 0 0 / 0.06), 0 16px 40px rgb(0 0 0 / 0.38));
+  --card-glass-shadow: light-dark(0 4px 14px rgb(0 0 0 / 0.05), 0 8px 24px rgb(0 0 0 / 0.30));
   --r-glass: 16px;
   --surface-stroke: light-dark(rgb(117 117 117 / 0.32), rgb(255 255 255 / 0.12));
   --divider: light-dark(rgb(0 0 0 / 0.0803), rgb(255 255 255 / 0.0837));

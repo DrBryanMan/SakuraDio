@@ -1099,3 +1099,432 @@ export function openRenameFileModal(file, onSaved = null) {
     ],
   });
 }
+
+export function openOstAlbumModal({ anime, onSaved = null }) {
+  if (!anime?.id) return;
+
+  const defaultQuery = `${anime.title || anime.displayTitle || ""} Original Soundtrack`.trim();
+  const state = {
+    query: defaultQuery,
+    albums: [],
+    loadingAlbums: false,
+    albumsError: null,
+    activeAlbum: null,
+    tracks: [],
+    loadingTracks: false,
+    tracksError: null,
+    trackFilter: "",
+    selectedKeys: new Set(),
+    importing: false,
+  };
+
+  let dlg;
+  let searchSeq = 0;
+  let albumSeq = 0;
+
+  const getTrackKey = (tr, idx) => tr.videoId || `idx:${idx}:${tr.title}`;
+
+  const queryInput = h("input", {
+    type: "search",
+    class: "textbox",
+    value: defaultQuery,
+    placeholder: "Назва аніме або OST-альбому…",
+    "aria-label": "Пошук OST-альбомів на YouTube Music",
+  });
+  const searchBtn = h(
+    "button",
+    { type: "submit", class: "btn accent" },
+    icon("search", "sm"),
+    "Знайти",
+  );
+  const albumsHost = h("div", { class: "ost-album-list" });
+  const tracksHost = h("div", { class: "ost-album-tracks-wrap" });
+
+  const importBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn accent",
+      disabled: true,
+      onclick: () => submitImport(),
+    },
+    icon("musicPlus", "sm"),
+    "Імпортувати обрані",
+  );
+
+  const syncImportBtn = () => {
+    const count = state.selectedKeys.size;
+    importBtn.disabled = state.importing || count === 0;
+    importBtn.replaceChildren(
+      icon("musicPlus", "sm"),
+      state.importing
+        ? "Імпорт…"
+        : count > 0
+        ? `Імпортувати обрані (${count})`
+        : "Імпортувати обрані",
+    );
+  };
+
+  const renderAlbums = () => {
+    if (state.loadingAlbums) {
+      albumsHost.replaceChildren(h("div", { class: "ost-album-empty" }, "Пошук OST-альбомів на YouTube Music…"));
+      return;
+    }
+    if (state.albumsError) {
+      albumsHost.replaceChildren(h("div", { class: "ost-album-empty is-err" }, state.albumsError));
+      return;
+    }
+    if (!state.albums.length) {
+      albumsHost.replaceChildren(
+        h("div", { class: "ost-album-empty" }, "Альбоми не знайдені. Спробуйте змінити пошуковий запит."),
+      );
+      return;
+    }
+    albumsHost.replaceChildren(
+      ...state.albums.map((alb) => {
+        const isActive = state.activeAlbum?.browseId === alb.browseId;
+        const meta = [alb.artistDisplay, alb.year].filter(Boolean).join(" · ") || "YouTube Music";
+        return h(
+          "button",
+          {
+            type: "button",
+            class: `ost-album-card${isActive ? " is-active" : ""}`,
+            onclick: () => loadAlbumTracks(alb),
+          },
+          alb.thumbnail
+            ? h("img", { class: "ost-album-thumb", src: alb.thumbnail, alt: "", loading: "lazy" })
+            : h("div", { class: "ost-album-thumb is-ph" }, icon("music", "sm")),
+          h(
+            "div",
+            { class: "ost-album-card-meta" },
+            h("strong", { title: alb.title }, alb.title),
+            h("small", { title: meta }, meta),
+          ),
+        );
+      }),
+    );
+  };
+
+  const renderTracks = () => {
+    if (!state.activeAlbum) {
+      tracksHost.replaceChildren(
+        h("div", { class: "ost-album-empty" }, "Оберіть OST-альбом вище, щоб переглянути треклист і вибрати треки."),
+      );
+      syncImportBtn();
+      return;
+    }
+    if (state.loadingTracks) {
+      tracksHost.replaceChildren(
+        h("div", { class: "ost-album-empty" }, `Завантаження треклисту «${state.activeAlbum.title}»…`),
+      );
+      syncImportBtn();
+      return;
+    }
+    if (state.tracksError) {
+      tracksHost.replaceChildren(h("div", { class: "ost-album-empty is-err" }, state.tracksError));
+      syncImportBtn();
+      return;
+    }
+    if (!state.tracks.length) {
+      tracksHost.replaceChildren(h("div", { class: "ost-album-empty" }, "У цьому альбомі не знайдено треків."));
+      syncImportBtn();
+      return;
+    }
+
+    const filterInput = h("input", {
+      type: "search",
+      class: "textbox sm ost-album-filter",
+      value: state.trackFilter,
+      placeholder: "Фільтр треків у альбомі…",
+      "aria-label": "Фільтр треків у альбомі",
+      oninput: (e) => {
+        state.trackFilter = e.target.value;
+        renderTracksListOnly();
+      },
+    });
+
+    const listEl = h("div", { class: "ost-album-tracks" });
+
+    const renderTracksListOnly = () => {
+      const fNeedle = state.trackFilter.trim().toLowerCase();
+      const filtered = state.tracks
+        .map((tr, idx) => ({ tr, idx, key: getTrackKey(tr, idx) }))
+        .filter(({ tr }) => {
+          if (!fNeedle) return true;
+          return (
+            (tr.title || "").toLowerCase().includes(fNeedle) ||
+            (tr.artistDisplay || "").toLowerCase().includes(fNeedle)
+          );
+        });
+
+      if (!filtered.length) {
+        listEl.replaceChildren(h("div", { class: "ost-album-empty" }, "За фільтром треків не знайдено."));
+        return;
+      }
+
+      listEl.replaceChildren(
+        ...filtered.map(({ tr, key }) => {
+          const checked = state.selectedKeys.has(key);
+          const isExisting = Boolean(tr.alreadyExists);
+          const isBanned = Boolean(tr.isBanned);
+          const checkbox = h("input", {
+            type: "checkbox",
+            checked,
+            disabled: isExisting,
+            onchange: () => {
+              if (checkbox.checked) state.selectedKeys.add(key);
+              else state.selectedKeys.delete(key);
+              rowEl.classList.toggle("is-selected", checkbox.checked);
+              syncImportBtn();
+            },
+          });
+          const rowEl = h(
+            "label",
+            { class: `ost-album-track-row${checked ? " is-selected" : ""}${isExisting ? " is-existing" : ""}` },
+            checkbox,
+            h("span", { class: "ost-album-track-num" }, String(tr.trackNumber || "")),
+            h(
+              "div",
+              { class: "ost-album-track-main" },
+              h(
+                "div",
+                { class: "ost-album-track-title" },
+                h("strong", { title: tr.title }, tr.title),
+                isExisting ? h("span", { class: "badge success" }, "Вже є") : null,
+                isBanned ? h("span", { class: "badge caution" }, "Забанено") : null,
+              ),
+              h("small", { title: tr.artistDisplay || "" }, tr.artistDisplay || "Композитор не вказаний"),
+            ),
+            tr.duration ? h("span", { class: "ost-album-track-dur" }, fmtDuration(tr.duration)) : null,
+            tr.url
+              ? h(
+                  "a",
+                  {
+                    href: tr.url,
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                    class: "btn subtle icon-only sm",
+                    title: "Відкрити на YouTube Music",
+                    "aria-label": "Відкрити на YouTube Music",
+                    onclick: (ev) => ev.stopPropagation(),
+                  },
+                  icon("open", "sm"),
+                )
+              : null,
+          );
+          return rowEl;
+        }),
+      );
+    };
+
+    const selectNewBtn = h(
+      "button",
+      {
+        type: "button",
+        class: "btn sm",
+        onclick: () => {
+          const fNeedle = state.trackFilter.trim().toLowerCase();
+          state.tracks.forEach((tr, idx) => {
+            if (tr.alreadyExists) return;
+            if (
+              fNeedle &&
+              !(tr.title || "").toLowerCase().includes(fNeedle) &&
+              !(tr.artistDisplay || "").toLowerCase().includes(fNeedle)
+            ) {
+              return;
+            }
+            state.selectedKeys.add(getTrackKey(tr, idx));
+          });
+          renderTracksListOnly();
+          syncImportBtn();
+        },
+      },
+      "Вибрати нові",
+    );
+    const clearSelBtn = h(
+      "button",
+      {
+        type: "button",
+        class: "btn sm subtle",
+        onclick: () => {
+          state.selectedKeys.clear();
+          renderTracksListOnly();
+          syncImportBtn();
+        },
+      },
+      "Зняти всі",
+    );
+
+    renderTracksListOnly();
+    tracksHost.replaceChildren(
+      h(
+        "div",
+        { class: "ost-album-tracks-head" },
+        h(
+          "div",
+          { class: "ost-album-tracks-head-title" },
+          h("strong", { title: state.activeAlbum.title }, state.activeAlbum.title),
+          h("span", { class: "badge" }, `${state.tracks.length} треків`),
+        ),
+        h("div", { class: "ost-album-tracks-tools" }, filterInput, selectNewBtn, clearSelBtn),
+      ),
+      listEl,
+    );
+    syncImportBtn();
+  };
+
+  const runSearch = async (rawQ) => {
+    const q = (rawQ ?? queryInput.value).trim();
+    if (!q) return;
+    state.query = q;
+    queryInput.value = q;
+    const seq = ++searchSeq;
+    state.loadingAlbums = true;
+    state.albumsError = null;
+    searchBtn.disabled = true;
+    renderAlbums();
+    try {
+      const qs = new URLSearchParams({ q, animeId: anime.id, limit: "8" });
+      const res = await apiRequest(`/api/admin/ost-albums/search?${qs.toString()}`);
+      if (seq !== searchSeq) return;
+      state.albums = Array.isArray(res?.items) ? res.items : [];
+      state.loadingAlbums = false;
+      renderAlbums();
+      if (state.albums.length && !state.activeAlbum) {
+        loadAlbumTracks(state.albums[0]);
+      }
+    } catch (err) {
+      if (seq !== searchSeq) return;
+      state.loadingAlbums = false;
+      state.albumsError = err.message || "Не вдалося виконати пошук OST-альбомів";
+      renderAlbums();
+    } finally {
+      if (seq === searchSeq) searchBtn.disabled = false;
+    }
+  };
+
+  const loadAlbumTracks = async (alb) => {
+    if (!alb?.browseId) return;
+    const seq = ++albumSeq;
+    state.activeAlbum = alb;
+    state.loadingTracks = true;
+    state.tracksError = null;
+    state.tracks = [];
+    state.trackFilter = "";
+    state.selectedKeys.clear();
+    renderAlbums();
+    renderTracks();
+    try {
+      const qs = new URLSearchParams({ animeId: anime.id });
+      const res = await apiRequest(`/api/admin/ost-albums/${encodeURIComponent(alb.browseId)}?${qs.toString()}`);
+      if (seq !== albumSeq) return;
+      if (res?.album) state.activeAlbum = res.album;
+      state.tracks = Array.isArray(res?.tracks) ? res.tracks : [];
+      state.loadingTracks = false;
+      renderTracks();
+    } catch (err) {
+      if (seq !== albumSeq) return;
+      state.loadingTracks = false;
+      state.tracksError = err.message || "Не вдалося завантажити треклист альбому";
+      renderTracks();
+    }
+  };
+
+  const submitImport = async () => {
+    if (state.importing || state.selectedKeys.size === 0) return;
+    const picked = state.tracks
+      .map((tr, idx) => ({ tr, key: getTrackKey(tr, idx) }))
+      .filter(({ key }) => state.selectedKeys.has(key))
+      .map(({ tr }) => ({
+        title: tr.title,
+        artists: Array.isArray(tr.artists) ? tr.artists : [],
+        videoId: tr.videoId || null,
+        duration: tr.duration || null,
+        album: tr.album || state.activeAlbum?.title || null,
+      }));
+    if (!picked.length) return;
+
+    state.importing = true;
+    syncImportBtn();
+    try {
+      const res = await apiRequest(`/api/animes/${encodeURIComponent(anime.id)}/import-ost-tracks`, {
+        method: "POST",
+        body: {
+          album: state.activeAlbum?.title || null,
+          tracks: picked,
+        },
+      });
+      showToast(
+        `OST імпортовано: +${res.tracksAdded} нових${res.tracksUpdated ? `, оновлено ${res.tracksUpdated}` : ""}`,
+        "ok",
+      );
+      await fetchCatalog();
+      if (typeof onSaved === "function") onSaved();
+      dlg.close("imported");
+    } catch (err) {
+      showToast(err.message || "Не вдалося імпортувати OST-треки", "err");
+      state.importing = false;
+      syncImportBtn();
+    }
+  };
+
+  const quickQueries = [
+    { label: "EN OST", query: `${anime.title} Original Soundtrack` },
+  ];
+  if (anime.titleJa && anime.titleJa !== anime.title) {
+    quickQueries.push({ label: "JP OST", query: `${anime.titleJa} オリジナルサウンドトラック` });
+  }
+
+  const searchForm = h(
+    "form",
+    {
+      class: "ost-album-search-bar",
+      onsubmit: (e) => {
+        e.preventDefault();
+        runSearch();
+      },
+    },
+    queryInput,
+    searchBtn,
+  );
+
+  dlg = openFluentDialog({
+    title: "Пошук OST-альбомів (YouTube Music)",
+    subtitle: anime.displayTitle || anime.title,
+    wide: true,
+    body: [
+      h(
+        "div",
+        { class: "ost-album-picker" },
+        searchForm,
+        quickQueries.length > 1
+          ? h(
+              "div",
+              { class: "ost-album-quick-row" },
+              h("span", { class: "t-caption text-2" }, "Швидкий запит:"),
+              ...quickQueries.map((qq) =>
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn sm subtle",
+                    onclick: () => runSearch(qq.query),
+                  },
+                  qq.label,
+                ),
+              ),
+            )
+          : null,
+        albumsHost,
+        tracksHost,
+      ),
+    ],
+    footer: [
+      h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, t.common.close),
+      importBtn,
+    ],
+  });
+
+  renderTracks();
+  runSearch(defaultQuery);
+}

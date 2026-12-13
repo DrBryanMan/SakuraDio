@@ -468,6 +468,7 @@
 
 /* ── Main Scrollable Frame ─────────────────────────────────────────── */
 .frame {
+  --frame-bottom-pad: 124px;
   grid-area: frame;
   overflow-y: auto;
   overflow-x: hidden;
@@ -476,12 +477,12 @@
   border-left: 1px solid var(--card-stroke);
   border-top-left-radius: var(--r-overlay);
   scroll-behavior: smooth;
-  scroll-padding-bottom: 124px;
+  scroll-padding-bottom: var(--frame-bottom-pad);
 }
 .page {
   max-width: 1320px;
   margin: 0 auto;
-  padding: 20px 36px 20px; /* room for floating player bar + queue dock */
+  padding: 20px 36px var(--frame-bottom-pad); /* room for floating player bar + queue dock */
   display: grid;
   gap: 22px;
 }
@@ -583,11 +584,9 @@
   border: 1px solid color-mix(in oklch, var(--accent) 26%, var(--surface-stroke));
   border-bottom: 0;
   background: light-dark(
-    color-mix(in oklch, var(--accent) 7%, rgba(248, 248, 248, 0.84)),
-    color-mix(in oklch, var(--accent) 12%, rgba(30, 30, 35, 0.86))
+    color-mix(in oklch, var(--accent) 7%, rgba(248, 248, 248, 0.94)),
+    color-mix(in oklch, var(--accent) 12%, rgba(30, 30, 35, 0.94))
   );
-  backdrop-filter: blur(18px) saturate(1.5);
-  -webkit-backdrop-filter: blur(18px) saturate(1.5);
   box-shadow:
     0 -2px 10px light-dark(rgb(0 0 0 / 0.05), rgb(0 0 0 / 0.28)),
     inset 0 1px 0 color-mix(in oklch, var(--accent) 34%, transparent);
@@ -632,12 +631,10 @@
   border-radius: 999px;
   border: 1px solid color-mix(in oklch, var(--accent) 26%, var(--surface-stroke));
   background: light-dark(
-    color-mix(in oklch, var(--accent) 5%, rgba(252, 252, 254, 0.72)),
-    color-mix(in oklch, var(--accent) 10%, rgba(30, 30, 34, 0.68))
+    color-mix(in oklch, var(--accent) 5%, rgba(252, 252, 254, 0.92)),
+    color-mix(in oklch, var(--accent) 10%, rgba(30, 30, 34, 0.92))
   );
-  opacity: 0.62;
-  backdrop-filter: blur(20px) saturate(1.5);
-  -webkit-backdrop-filter: blur(20px) saturate(1.5);
+  opacity: 0.72;
   box-shadow:
     0 3px 10px light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.28)),
     inset 0 1px 0 light-dark(rgb(255 255 255 / 0.65), rgb(255 255 255 / 0.08));
@@ -663,11 +660,11 @@
 @keyframes fp-queue-pulse {
   0%, 100% {
     opacity: 1;
-    box-shadow: 0 0 0 2px color-mix(in oklch, var(--accent) 22%, transparent);
+    transform: scale(1);
   }
   50% {
-    opacity: 0.65;
-    box-shadow: 0 0 0 5px color-mix(in oklch, var(--accent) 12%, transparent);
+    opacity: 0.55;
+    transform: scale(1.22);
   }
 }
 
@@ -907,8 +904,8 @@
 
 .fp-queue-sheet {
   background: light-dark(rgba(252, 252, 254, 0.97), rgba(26, 26, 30, 0.96));
-  backdrop-filter: blur(28px) saturate(1.8);
-  -webkit-backdrop-filter: blur(28px) saturate(1.8);
+  backdrop-filter: blur(12px) saturate(1.4);
+  -webkit-backdrop-filter: blur(12px) saturate(1.4);
   border: 1px solid var(--surface-stroke);
   border-radius: 10px;
   box-shadow:
@@ -1032,9 +1029,9 @@
   position: relative;
   z-index: 2;
   pointer-events: auto;
-  background: light-dark(rgba(248, 248, 248, 0.90), rgba(26, 26, 28, 0.90));
-  backdrop-filter: blur(28px) saturate(1.8);
-  -webkit-backdrop-filter: blur(28px) saturate(1.8);
+  background: light-dark(rgba(248, 248, 248, 0.92), rgba(26, 26, 28, 0.92));
+  backdrop-filter: blur(12px) saturate(1.4);
+  -webkit-backdrop-filter: blur(12px) saturate(1.4);
   border: 1px solid var(--surface-stroke);
   border-radius: 10px;
   box-shadow: var(--shadow-dialog-2), var(--shadow-flyout);
@@ -1081,9 +1078,11 @@
 }
 .fp-progress-fill {
   height: 100%;
-  width: 0%;
+  width: 100%;
   background: var(--accent);
-  transition: width 350ms linear;
+  transform-origin: left center;
+  transform: scaleX(var(--fp-progress, 0));
+  transition: transform 250ms linear;
 }
 
 .fp-track {
@@ -1340,10 +1339,7 @@
 
 /* ── Docked Full-Width Bottom Player Mode (up to sidebar) ──────────── */
 :root[data-player-layout="docked"] .frame {
-  scroll-padding-bottom: 112px;
-}
-:root[data-player-layout="docked"] .page {
-  padding-bottom: 112px;
+  --frame-bottom-pad: 112px;
 }
 :root[data-player-layout="docked"] .floating-player {
   left: var(--nav-w);
@@ -1543,12 +1539,12 @@
   }
 
   .frame {
+    --frame-bottom-pad: calc(176px + env(safe-area-inset-bottom, 0px));
     border-left: none;
     border-top-left-radius: 0;
-    scroll-padding-bottom: calc(176px + env(safe-area-inset-bottom, 0px));
   }
   .page {
-    padding: 16px 12px calc(176px + env(safe-area-inset-bottom, 0px));
+    padding: 16px 12px var(--frame-bottom-pad);
     gap: 16px;
   }
   .page-head { gap: 10px; }
@@ -1570,10 +1566,7 @@
     gap: 10px;
   }
   :root[data-player-layout="docked"] .frame {
-    scroll-padding-bottom: calc(168px + env(safe-area-inset-bottom, 0px));
-  }
-  :root[data-player-layout="docked"] .page {
-    padding-bottom: calc(168px + env(safe-area-inset-bottom, 0px));
+    --frame-bottom-pad: calc(168px + env(safe-area-inset-bottom, 0px));
   }
   :root[data-player-layout="docked"] .floating-player,
   :root[data-player-layout="docked"] .app[data-nav="compact"] ~ .floating-player {

@@ -100,9 +100,21 @@ export function mountPlayerVisualizer({ barEl, surfaceEl, centerSlot, bgSlot, cr
   let lastTs = performance.now();
   let coverCenterX = 36;
   let coverRadius = 23;
+  let cachedThumb = null;
+  let lastDrawTs = 0;
+
+  const isLitePerf = () => document.documentElement.dataset.perf === "lite";
+  const getTargetDpr = () => (isLitePerf() ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+
+  const getThumbEl = () => {
+    if (!cachedThumb || !cachedThumb.isConnected) {
+      cachedThumb = surfaceEl?.querySelector?.(".fp-thumb") || null;
+    }
+    return cachedThumb;
+  };
 
   const measureCoverAnchor = () => {
-    const thumb = surfaceEl?.querySelector?.(".fp-thumb");
+    const thumb = getThumbEl();
     if (!thumb || !surfaceEl) return;
     const sRect = surfaceEl.getBoundingClientRect();
     const tRect = thumb.getBoundingClientRect();
@@ -112,21 +124,26 @@ export function mountPlayerVisualizer({ barEl, surfaceEl, centerSlot, bgSlot, cr
     }
   };
 
+  const syncCanvasBufferSize = (target) => {
+    const dpr = getTargetDpr();
+    target.dpr = dpr;
+    const bw = Math.max(1, Math.round(target.w * dpr));
+    const bh = Math.max(1, Math.round(target.h * dpr));
+    if (target.canvas.width !== bw || target.canvas.height !== bh) {
+      target.canvas.width = bw;
+      target.canvas.height = bh;
+    }
+  };
+
   const resizeObserver = new ResizeObserver((entries) => {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const active = getActiveTarget();
     for (const entry of entries) {
       const target = slotByCanvas.get(entry.target);
       if (!target) continue;
-      const w = entry.contentRect.width;
-      const h = entry.contentRect.height;
-      target.w = w;
-      target.h = h;
-      target.dpr = dpr;
-      const bw = Math.max(1, Math.round(w * dpr));
-      const bh = Math.max(1, Math.round(h * dpr));
-      if (target.canvas.width !== bw || target.canvas.height !== bh) {
-        target.canvas.width = bw;
-        target.canvas.height = bh;
+      target.w = entry.contentRect.width;
+      target.h = entry.contentRect.height;
+      if (target === active) {
+        syncCanvasBufferSize(target);
       }
       if (target === slots.bg && config.placement === "cover-halo") {
         measureCoverAnchor();
@@ -152,15 +169,19 @@ export function mountPlayerVisualizer({ barEl, surfaceEl, centerSlot, bgSlot, cr
   const clearInactiveCanvases = () => {
     const active = getActiveTarget();
     for (const s of Object.values(slots)) {
-      if (s !== active && s.ctx && s.w > 0 && s.h > 0) {
-        s.ctx.setTransform(s.dpr, 0, 0, s.dpr, 0, 0);
-        s.ctx.clearRect(0, 0, s.w, s.h);
+      if (s !== active) {
+        if (s.canvas.width !== 0 || s.canvas.height !== 0) {
+          s.canvas.width = 0;
+          s.canvas.height = 0;
+        }
+      } else if (s.w > 0 && s.h > 0) {
+        syncCanvasBufferSize(s);
       }
     }
   };
 
   const syncCoverPulse = (active) => {
-    const thumb = surfaceEl?.querySelector?.(".fp-thumb");
+    const thumb = getThumbEl();
     if (!thumb) return;
     if (active && config.placement === "cover-halo" && liveFrame.bass > 0.015) {
       thumb.style.transform = `scale(${(1 + liveFrame.bass * 0.055).toFixed(3)})`;
@@ -171,6 +192,7 @@ export function mountPlayerVisualizer({ barEl, surfaceEl, centerSlot, bgSlot, cr
 
   const drawIdleOrCurrentOnce = (dt = 0.016) => {
     const target = getActiveTarget();
+    if (!target.ctx || target.w <= 0 || target.h <= 0) return;
     const playing = isLiveAudioPlaying();
     drawVisualizerFrame(target.ctx, target.w, target.h, target.dpr, {
       placement: config.placement,
@@ -198,10 +220,15 @@ export function mountPlayerVisualizer({ barEl, surfaceEl, centerSlot, bgSlot, cr
 
   const tick = (ts) => {
     if (document.hidden) {
-      lastTs = ts;
+      rafId = null;
+      return;
+    }
+    // Cap to ~30fps in Lite performance mode to reduce CPU/GPU usage
+    if (isLitePerf() && ts - lastDrawTs < 32) {
       rafId = requestAnimationFrame(tick);
       return;
     }
+    lastDrawTs = ts;
     const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
     lastTs = ts;
 
@@ -217,6 +244,15 @@ export function mountPlayerVisualizer({ barEl, surfaceEl, centerSlot, bgSlot, cr
       syncCoverPulse(false);
     }
   };
+
+  const onVisibilityChange = () => {
+    if (document.hidden) {
+      stopLoop();
+    } else if (isLiveAudioPlaying()) {
+      ensureLoop();
+    }
+  };
+  document.addEventListener("visibilitychange", onVisibilityChange);
 
   const ensureLoop = () => {
     if (rafId === null) {
@@ -271,6 +307,11 @@ export function mountPlayerVisualizer({ barEl, surfaceEl, centerSlot, bgSlot, cr
         if (config.placement === "cover-halo") requestAnimationFrame(measureCoverAnchor);
         return;
       }
+      if (info?.changed === "perfMode") {
+        clearInactiveCanvases();
+        drawIdleOrCurrentOnce();
+        return;
+      }
       requestAnimationFrame(refreshPalette);
     }),
   ];
@@ -283,6 +324,7 @@ export function mountPlayerVisualizer({ barEl, surfaceEl, centerSlot, bgSlot, cr
 
   return () => {
     stopLoop();
+    document.removeEventListener("visibilitychange", onVisibilityChange);
     resizeObserver.disconnect();
     systemSchemeQuery?.removeEventListener?.("change", onSystemScheme);
     unsubs.forEach((fn) => fn());

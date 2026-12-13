@@ -715,6 +715,7 @@ async def upsert_anime_track(
     tv_video_mq: str | None = None,
     tv_audio: str | None = None,
     tv_video_duration: float | None = None,
+    duration: float | None = None,
     sync_title_keys: set[str] | None = None,
     preserve_ytm_if_resolved: bool = False,
     unban_if_matched: bool = False,
@@ -791,18 +792,28 @@ async def upsert_anime_track(
                 matched = exact_slug or same_type or title_candidates[0]
 
         # Fall back to animethemes_slug when titles match fuzzily (e.g. version suffix on same slot)
-        # or when the existing track's title isn't claimed by another incoming theme.
+        # or when the existing track's title isn't claimed by another incoming theme (numbered OP/ED only).
         if matched is None:
+            allow_unmatched_slot_fallback = norm["type"] in {"OP", "ED"} and slug_low not in {"op", "ed", "ost"}
             for tr in existing_tracks:
                 if tr.animethemes_slug and tr.animethemes_slug.strip().lower() == slug_low:
                     tr_canon = canonical_title_key(tr.title)
                     if titles_match_fuzzy(tr_canon, target_canon):
                         matched = tr
                         break
+                    if not allow_unmatched_slot_fallback:
+                        continue
                     if sync_title_keys and tr_canon and tr_canon != target_canon and tr_canon in sync_title_keys:
                         continue
                     matched = tr
                     break
+
+    ytm_vid = extract_video_id(norm["link_youtube_music"])
+    if matched is None and ytm_vid:
+        for tr in existing_tracks:
+            if tr.ytm_video_id and tr.ytm_video_id == ytm_vid:
+                matched = tr
+                break
 
     if matched is None:
         title_norm = normalize_name(cleaned_title)
@@ -814,8 +825,6 @@ async def upsert_anime_track(
             if tr_primary == primary_artist_id or (not tr_primary and not primary_artist_id):
                 matched = tr
                 break
-
-    ytm_vid = extract_video_id(norm["link_youtube_music"])
     clean_tv_hq = sanitize_tv_video_filename(tv_video_hq)
     clean_tv_mq = sanitize_tv_video_filename(tv_video_mq)
     clean_tv_audio = sanitize_tv_audio_filename(tv_audio)
@@ -849,7 +858,7 @@ async def upsert_anime_track(
             tv_audio=clean_tv_audio,
             tv_video_duration=clean_tv_dur,
             audio_file_id=audio_file.id if audio_file else None,
-            duration=normalize_playable_duration(audio_file.duration if audio_file else None),
+            duration=normalize_playable_duration(audio_file.duration if audio_file else duration),
         )
         session.add(track)
         await session.flush()
@@ -884,6 +893,8 @@ async def upsert_anime_track(
         if audio_file is not None:
             track.audio_file_id = audio_file.id
             track.duration = normalize_playable_duration(audio_file.duration)
+        elif duration is not None and (not track.duration or track.duration == 180.0):
+            track.duration = normalize_playable_duration(duration)
         if unban_if_matched and track.is_banned:
             track.is_banned = False
             track.banned_reason = None

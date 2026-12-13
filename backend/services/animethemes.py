@@ -157,10 +157,10 @@ async def _get_json(client: httpx.AsyncClient, path: str, params: dict[str, Any]
 
 
 async def fetch_anime_by_mal_id(mal_id: int) -> dict[str, Any] | None:
-    """Fetch anime OP/ED themes by MAL ID.
+    """Fetch anime OP/ED/Insert (OST) themes by MAL ID.
 
     Priority:
-    1. AnimeThemes.moe (skipped temporarily if recently returning 5xx)
+    1. AnimeThemes.moe + AnisongDB merge (AnimeThemes OP/ED enriched with AnisongDB Insert Songs & TV audio/video)
     2. AnisongDB JSON API + MyAnimeList HTML (concurrent merge for accurate full artist names & links)
     3. Hikka OST (last-resort fallback; Hikka truncates multi-word artists on its backend)
     """
@@ -170,7 +170,10 @@ async def fetch_anime_by_mal_id(mal_id: int) -> dict[str, Any] | None:
         "anime.animethemes.song.artists,anime.animethemes.group,anime.images,anime.resources",
         "anime.animethemes.song.artists,anime.images,anime.resources",
     ]
-    if time.monotonic() >= _animethemes_down_until:
+    anisong_themes: list[dict[str, Any]] | None = None
+
+    async def _fetch_from_animethemes() -> dict[str, Any] | None:
+        global _animethemes_down_until
         async with httpx.AsyncClient(timeout=10.0, headers=HTTP_HEADERS, follow_redirects=True) as client:
             for inc in includes_variants:
                 try:
@@ -209,12 +212,27 @@ async def fetch_anime_by_mal_id(mal_id: int) -> dict[str, Any] | None:
                 except Exception as exc:
                     logger.warning("AnimeThemes MAL %s failed (%s), falling back to AnisongDB/MAL", mal_id, exc)
                     break
+        return None
+
+    if time.monotonic() >= _animethemes_down_until:
+        at_parsed, anisong_themes = await asyncio.gather(
+            _fetch_from_animethemes(),
+            fetch_anisongdb_by_mal_id(mal_id),
+        )
+        if at_parsed is not None and at_parsed.get("themes"):
+            if anisong_themes:
+                at_parsed["themes"] = merge_theme_lists(at_parsed["themes"], anisong_themes, append_missing=True)
+                at_parsed["source"] = "animethemes+anisongdb"
+            return at_parsed
 
     # Primary accurate fallback: AnisongDB + MyAnimeList HTML merged concurrently
-    anisong_themes, mal_themes = await asyncio.gather(
-        fetch_anisongdb_by_mal_id(mal_id),
-        fetch_mal_themes_by_mal_id(mal_id),
-    )
+    if anisong_themes is None:
+        anisong_themes, mal_themes = await asyncio.gather(
+            fetch_anisongdb_by_mal_id(mal_id),
+            fetch_mal_themes_by_mal_id(mal_id),
+        )
+    else:
+        mal_themes = await fetch_mal_themes_by_mal_id(mal_id)
     merged_themes: list[dict[str, Any]] = []
     source = ""
     if anisong_themes and mal_themes:

@@ -1,4 +1,4 @@
-"""Accurate anime OP/ED theme parsers: AnisongDB (JSON API) and MyAnimeList HTML."""
+"""Accurate anime OP/ED/Insert (OST) theme parsers: AnisongDB (JSON API) and MyAnimeList HTML."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ _CACHE_MAX_SIZE = 1500
 _anisongdb_cache: dict[int, tuple[float, list[dict[str, Any]]]] = {}
 _mal_html_cache: dict[int, tuple[float, list[dict[str, Any]]]] = {}
 
-_ANISONGDB_TYPE_RE = re.compile(r"^(Opening|Ending)(?:\s+(\d+))?$", re.IGNORECASE)
+_ANISONGDB_TYPE_RE = re.compile(r"^(Opening|Ending|Insert(?:\s+Song)?)(?:\s+(\d+))?$", re.IGNORECASE)
 _TRAILING_NON_ASCII_PAREN_RE = re.compile(r"\s*[\(（][^()（）]*[^\x00-\x7F][^()（）]*[\)）]?\s*$")
 _LEADING_NON_ASCII_WITH_LATIN_PAREN_RE = re.compile(r"^[^\x00-\x7F].*?[\(（]([A-Za-z0-9][^()（）]+)[\)）]\s*$")
 _ASCII_ALNUM_RE = re.compile(r"[A-Za-z0-9]")
@@ -285,9 +285,15 @@ def parse_anisongdb_songs(songs: list[dict[str, Any]] | None) -> dict[int, list[
         m = _ANISONGDB_TYPE_RE.match(raw_type)
         if not m:
             continue
-        track_type = "OP" if m.group(1).lower() == "opening" else "ED"
+        raw_kind = m.group(1).lower()
+        if raw_kind == "opening":
+            track_type = "OP"
+        elif raw_kind == "ending":
+            track_type = "ED"
+        else:
+            track_type = "OST"
         type_number: int | None = None
-        if m.group(2):
+        if track_type in {"OP", "ED"} and m.group(2):
             try:
                 val = int(m.group(2))
                 type_number = val if val > 0 else None
@@ -306,7 +312,11 @@ def parse_anisongdb_songs(songs: list[dict[str, Any]] | None) -> dict[int, list[
         seen.add(dedupe_key)
 
         artists = _extract_anisongdb_artists(song)
-        slug = f"{track_type}{type_number or ''}"
+        if track_type in {"OP", "ED"}:
+            slug = f"{track_type}{type_number or ''}"
+        else:
+            slug_key = (title_key or title.lower())[:64]
+            slug = f"OST:{slug_key}"
         tv_hq = sanitize_tv_video_filename(song.get("HQ"))
         tv_mq = sanitize_tv_video_filename(song.get("MQ"))
         tv_audio = sanitize_tv_audio_filename(song.get("audio"))
@@ -338,6 +348,19 @@ def parse_anisongdb_songs(songs: list[dict[str, Any]] | None) -> dict[int, list[
         )
 
     for mal_id, items in grouped.items():
+        # Drop Insert Song (OST) entries that duplicate an OP/ED song in the same anime
+        op_ed_keys = {
+            canonical_title_key(it["title"]) or it["title"].lower()
+            for it in items
+            if it["type"] in {"OP", "ED"}
+        }
+        if op_ed_keys:
+            items[:] = [
+                it
+                for it in items
+                if it["type"] in {"OP", "ED"}
+                or (canonical_title_key(it["title"]) or it["title"].lower()) not in op_ed_keys
+            ]
         items.sort(key=_theme_sort_key)
     return grouped
 
@@ -369,7 +392,7 @@ async def fetch_anisongdb_by_mal_ids(
             "mal_ids": chunk,
             "opening_filter": True,
             "ending_filter": True,
-            "insert_filter": False,
+            "insert_filter": True,
         }
         try:
             resp = await http_client.post(ANISONGDB_MAL_IDS_URL, json=payload, headers=HTTP_HEADERS)

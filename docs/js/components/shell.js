@@ -179,6 +179,18 @@ function renderTitleBar() {
         "button",
         {
           type: "button",
+          class: `btn titlebar-chat-btn${store.route === "/share" ? " accent" : ""}`,
+          title: "Віджети для сайтів та зовнішній стрім",
+          "aria-label": "Віджети та стрім",
+          onclick: () => navigate("/share"),
+        },
+        icon("share", "sm"),
+        h("span", { class: "titlebar-chat-label" }, "Віджети"),
+      ),
+      h(
+        "button",
+        {
+          type: "button",
           class: "btn titlebar-chat-btn",
           title: `${t.chat.openModal} (Alt+C)`,
           "aria-label": chatUnread > 0 ? `${t.chat.openModal} (${chatUnread} нових)` : t.chat.openModal,
@@ -1198,101 +1210,130 @@ function updateFloatingPlayerTrack() {
   lastRenderedTrackId = nextTrackId;
 }
 
+let lastControlsVolSig = "";
+let lastControlsPlaySig = "";
+let lastControlsFavSig = "";
+let lastControlsAdminSig = "";
+let lastProgressText = "";
+let lastRadioTitlebarSig = "";
+let lastRadioNavSig = "";
+
 function updateFloatingPlayerControls() {
   const cur = store.radio.current;
   const listening = store.audio.listening;
 
   if (fpVolBtn) {
-    fpVolBtn.replaceChildren(icon(volumeIconName(), "sm"));
-    fpVolBtn.title = store.audio.muted ? "Увімкнути звук" : "Вимкнути звук";
+    const iconName = volumeIconName();
+    const volSig = `${iconName}:${store.audio.muted ? 1 : 0}`;
+    if (volSig !== lastControlsVolSig) {
+      lastControlsVolSig = volSig;
+      fpVolBtn.replaceChildren(icon(iconName, "sm"));
+      fpVolBtn.title = store.audio.muted ? "Увімкнути звук" : "Вимкнути звук";
+    }
   }
   if (fpVolSlider) {
     const val = Math.round((store.audio.muted ? 0 : store.audio.volume) * 100);
-    if (Number(fpVolSlider.value) !== val) fpVolSlider.value = String(val);
-    syncSliderFill(fpVolSlider);
+    if (Number(fpVolSlider.value) !== val) {
+      fpVolSlider.value = String(val);
+      syncSliderFill(fpVolSlider);
+    }
   }
   if (fpPlayBtn) {
-    fpPlayBtn.disabled = !cur;
-    fpPlayBtn.setAttribute("aria-label", listening ? t.radio.stop : t.radio.play);
-    fpPlayBtn.title = listening ? t.radio.stop : t.radio.play;
-    fpPlayBtn.replaceChildren(icon(listening ? "stop" : "play"));
+    const playSig = `${cur ? 1 : 0}:${listening ? 1 : 0}`;
+    if (playSig !== lastControlsPlaySig) {
+      lastControlsPlaySig = playSig;
+      fpPlayBtn.disabled = !cur;
+      fpPlayBtn.setAttribute("aria-label", listening ? t.radio.stop : t.radio.play);
+      fpPlayBtn.title = listening ? t.radio.stop : t.radio.play;
+      fpPlayBtn.replaceChildren(icon(listening ? "stop" : "play"));
+    }
   }
   if (fpFavSlot) {
-    if (cur) {
-      fpFavSlot.replaceChildren(
-        createFavoriteButton(cur, { size: "sm" }),
-        createPlaylistAddButton(cur, { size: "sm" }),
-      );
-    } else {
-      fpFavSlot.replaceChildren();
+    const favSig = cur
+      ? `${cur.id}:${store.session.user?.id || ""}:${store.session.isAdmin ? 1 : 0}:${store.session.favoriteTrackIds?.has(cur.id) ? 1 : 0}:${store.session.playlistTrackIds?.has(cur.id) ? 1 : 0}:${(store.session.myPlaylists || []).length}`
+      : "";
+    if (favSig !== lastControlsFavSig) {
+      lastControlsFavSig = favSig;
+      if (cur) {
+        fpFavSlot.replaceChildren(
+          createFavoriteButton(cur, { size: "sm" }),
+          createPlaylistAddButton(cur, { size: "sm" }),
+        );
+      } else {
+        fpFavSlot.replaceChildren();
+      }
     }
   }
   if (fpAdminSlot) {
-    const toggleBroadcastFromBar = async (pauseNext) => {
-      try {
-        await setBroadcastPausedApi(pauseNext);
-      } catch (err) {
-        showToast(err.message, "err");
-      }
-    };
-    if (store.session.isAdmin && store.radio.broadcastPaused) {
-      fpAdminSlot.replaceChildren(
-        h(
-          "button",
-          {
-            type: "button",
-            class: "btn accent icon-only sm",
-            title: t.radio.resumeBroadcast,
-            "aria-label": t.radio.resumeBroadcast,
-            onclick: () => toggleBroadcastFromBar(false),
-          },
-          icon("radio", "sm"),
-        ),
-      );
-    } else if (store.session.isAdmin && cur) {
-      fpAdminSlot.replaceChildren(
-        h(
-          "button",
-          {
-            type: "button",
-            class: "btn subtle icon-only sm",
-            title: t.radio.changeVersion,
-            "aria-label": t.radio.changeVersion,
-            onclick: () => openYtmVersionModal(cur),
-          },
-          icon("sync", "sm"),
-        ),
-        h(
-          "button",
-          {
-            type: "button",
-            class: "btn subtle icon-only sm",
-            title: t.radio.skipTrack,
-            "aria-label": t.radio.skipTrack,
-            onclick: async () => {
-              try {
-                await apiRequest("/api/admin/radio/skip", { method: "POST" });
-              } catch (err) {
-                showToast(err.message, "err");
-              }
+    const adminSig = `${store.session.isAdmin ? 1 : 0}:${store.radio.broadcastPaused ? 1 : 0}:${cur?.id || ""}`;
+    if (adminSig !== lastControlsAdminSig) {
+      lastControlsAdminSig = adminSig;
+      const toggleBroadcastFromBar = async (pauseNext) => {
+        try {
+          await setBroadcastPausedApi(pauseNext);
+        } catch (err) {
+          showToast(err.message, "err");
+        }
+      };
+      if (store.session.isAdmin && store.radio.broadcastPaused) {
+        fpAdminSlot.replaceChildren(
+          h(
+            "button",
+            {
+              type: "button",
+              class: "btn accent icon-only sm",
+              title: t.radio.resumeBroadcast,
+              "aria-label": t.radio.resumeBroadcast,
+              onclick: () => toggleBroadcastFromBar(false),
             },
-          },
-          icon("skip", "sm"),
-        ),
-        h(
-          "button",
-          {
-            type: "button",
-            class: "btn subtle icon-only sm",
-            title: t.radio.pauseBroadcast,
-            "aria-label": t.radio.pauseBroadcast,
-            onclick: () => toggleBroadcastFromBar(true),
-          },
-          icon("pause", "sm"),
-        ),
-      );
-    } else {
-      fpAdminSlot.replaceChildren();
+            icon("radio", "sm"),
+          ),
+        );
+      } else if (store.session.isAdmin && cur) {
+        fpAdminSlot.replaceChildren(
+          h(
+            "button",
+            {
+              type: "button",
+              class: "btn subtle icon-only sm",
+              title: t.radio.changeVersion,
+              "aria-label": t.radio.changeVersion,
+              onclick: () => openYtmVersionModal(cur),
+            },
+            icon("sync", "sm"),
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "btn subtle icon-only sm",
+              title: t.radio.skipTrack,
+              "aria-label": t.radio.skipTrack,
+              onclick: async () => {
+                try {
+                  await apiRequest("/api/admin/radio/skip", { method: "POST" });
+                } catch (err) {
+                  showToast(err.message, "err");
+                }
+              },
+            },
+            icon("skip", "sm"),
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "btn subtle icon-only sm",
+              title: t.radio.pauseBroadcast,
+              "aria-label": t.radio.pauseBroadcast,
+              onclick: () => toggleBroadcastFromBar(true),
+            },
+            icon("pause", "sm"),
+          ),
+        );
+      } else {
+        fpAdminSlot.replaceChildren();
+      }
     }
   }
 }
@@ -1300,16 +1341,20 @@ function updateFloatingPlayerControls() {
 function updateFloatingPlayerProgress() {
   const cur = store.radio.current;
   if (fpProgressFill) {
-    const pct =
+    const ratio =
       cur && store.audio.duration > 0
-        ? Math.min(100, (store.audio.elapsed / store.audio.duration) * 100)
+        ? Math.max(0, Math.min(1, store.audio.elapsed / store.audio.duration))
         : 0;
-    fpProgressFill.style.width = `${pct}%`;
+    fpProgressFill.style.setProperty("--fp-progress", ratio.toFixed(4));
   }
   if (fpTimeEl) {
-    fpTimeEl.textContent = cur
+    const nextText = cur
       ? `${fmtDuration(store.audio.elapsed)} / ${fmtDuration(store.audio.duration)}`
       : "0:00 / 0:00";
+    if (nextText !== lastProgressText) {
+      lastProgressText = nextText;
+      fpTimeEl.textContent = nextText;
+    }
   }
 }
 
@@ -1326,6 +1371,7 @@ export function initShell() {
 
   subscribe("route", () => {
     closeMobileMoreSheet();
+    renderTitleBar();
     renderNavPane();
   });
   subscribe("session", () => {
@@ -1344,8 +1390,17 @@ export function initShell() {
   subscribe("nick", renderNavPane);
   subscribe("guest", renderNavPane);
   subscribe("radio", () => {
-    renderTitleBar();
-    renderNavPane();
+    const r = store.radio;
+    const tbSig = `${r.current ? 1 : 0}:${r.current?.isRequested ? 1 : 0}:${r.broadcastPaused ? 1 : 0}:${r.activePlaylist?.id || ""}:${r.activePlaylist?.title || ""}`;
+    if (tbSig !== lastRadioTitlebarSig) {
+      lastRadioTitlebarSig = tbSig;
+      renderTitleBar();
+    }
+    const navSig = `${r.queue?.length || 0}:${r.listenersCount || 0}:${r.activePlaylist?.id || ""}`;
+    if (navSig !== lastRadioNavSig) {
+      lastRadioNavSig = navSig;
+      renderNavPane();
+    }
     updateFloatingPlayerTrack();
     updateFloatingPlayerControls();
     updateFloatingPlayerProgress();

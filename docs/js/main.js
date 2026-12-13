@@ -13,21 +13,26 @@ import { initShell } from "./components/shell.js";
 import { openAuthDialog } from "./components/auth-dialog.js";
 import { hikkaIcon } from "./components/hikka-icon.js";
 import { showToast } from "./components/toast.js";
-import { mountRadioView } from "./views/radio.js";
-import { mountCatalogView } from "./views/catalog.js";
-import { mountChatView } from "./views/chat.js";
-import { mountRequestsView } from "./views/requests.js";
-import { mountAdminView } from "./views/admin.js";
-import { mountSettingsView } from "./views/settings.js";
-import { mountVisualizerSettingsView } from "./views/visualizer-settings.js";
-import { mountProfileView } from "./views/profile.js";
-import { mountArtistView } from "./views/artist.js";
-import { mountUsersView } from "./views/users.js";
-import { mountPlaylistsView } from "./views/playlists.js";
-import { mountPlaylistDetailView } from "./views/playlist-detail.js";
-import { mountPremiumView } from "./views/premium.js";
+
+const viewLoaders = {
+  radio: () => import("./views/radio.js").then((m) => m.mountRadioView),
+  catalog: () => import("./views/catalog.js").then((m) => m.mountCatalogView),
+  chat: () => import("./views/chat.js").then((m) => m.mountChatView),
+  requests: () => import("./views/requests.js").then((m) => m.mountRequestsView),
+  admin: () => import("./views/admin.js").then((m) => m.mountAdminView),
+  settings: () => import("./views/settings.js").then((m) => m.mountSettingsView),
+  visualizerSettings: () => import("./views/visualizer-settings.js").then((m) => m.mountVisualizerSettingsView),
+  profile: () => import("./views/profile.js").then((m) => m.mountProfileView),
+  artist: () => import("./views/artist.js").then((m) => m.mountArtistView),
+  users: () => import("./views/users.js").then((m) => m.mountUsersView),
+  playlists: () => import("./views/playlists.js").then((m) => m.mountPlaylistsView),
+  playlistDetail: () => import("./views/playlist-detail.js").then((m) => m.mountPlaylistDetailView),
+  premium: () => import("./views/premium.js").then((m) => m.mountPremiumView),
+  share: () => import("./views/share.js").then((m) => m.mountShareView),
+};
 
 let activeUnmount = null;
+let routeMountSeq = 0;
 
 async function handleHikkaCallbackView(root) {
   const params = new URLSearchParams(window.location.search);
@@ -62,9 +67,11 @@ async function handleHikkaCallbackView(root) {
   }
 }
 
-function mountActiveRoute() {
+async function mountActiveRoute() {
   const root = document.getElementById("view-root");
   if (!root) return;
+
+  const seq = ++routeMountSeq;
 
   if (typeof activeUnmount === "function") {
     try {
@@ -76,64 +83,78 @@ function mountActiveRoute() {
   root.replaceChildren();
   document.getElementById("frame")?.scrollTo(0, 0);
 
-  if (store.route === "/auth/hikka") {
+  const route = store.route;
+  if (route === "/auth/hikka") {
     handleHikkaCallbackView(root);
     return;
   }
-  if (store.route === "/profile") {
-    activeUnmount = mountProfileView(root, null);
-    return;
-  }
-  if (store.route.startsWith("/u/")) {
-    activeUnmount = mountProfileView(root, parseProfileUsername(store.route));
-    return;
-  }
-  if (store.route.startsWith("/artist/")) {
-    activeUnmount = mountArtistView(root, parseArtistId(store.route));
-    return;
-  }
-  if (store.route.startsWith("/playlists/")) {
-    activeUnmount = mountPlaylistDetailView(root, parsePlaylistId(store.route));
-    return;
+
+  let loader;
+  let extraArg;
+  if (route === "/profile") {
+    loader = viewLoaders.profile;
+    extraArg = null;
+  } else if (route.startsWith("/u/")) {
+    loader = viewLoaders.profile;
+    extraArg = parseProfileUsername(route);
+  } else if (route.startsWith("/artist/")) {
+    loader = viewLoaders.artist;
+    extraArg = parseArtistId(route);
+  } else if (route.startsWith("/playlists/")) {
+    loader = viewLoaders.playlistDetail;
+    extraArg = parsePlaylistId(route);
+  } else {
+    switch (route) {
+      case "/catalog":
+      case "/artists":
+        loader = viewLoaders.catalog;
+        break;
+      case "/playlists":
+        loader = viewLoaders.playlists;
+        break;
+      case "/chat":
+        loader = viewLoaders.chat;
+        break;
+      case "/requests":
+        loader = viewLoaders.requests;
+        break;
+      case "/users":
+        loader = viewLoaders.users;
+        break;
+      case "/admin":
+        if (!store.session.isAdmin) {
+          navigate("/", { replace: true });
+          return;
+        }
+        loader = viewLoaders.admin;
+        break;
+      case "/settings":
+        loader = viewLoaders.settings;
+        break;
+      case "/settings/visualizer":
+        loader = viewLoaders.visualizerSettings;
+        break;
+      case "/premium":
+        loader = viewLoaders.premium;
+        break;
+      case "/share":
+        loader = viewLoaders.share;
+        break;
+      case "/":
+      default:
+        loader = viewLoaders.radio;
+        break;
+    }
   }
 
-  switch (store.route) {
-    case "/catalog":
-    case "/artists":
-      activeUnmount = mountCatalogView(root);
-      break;
-    case "/playlists":
-      activeUnmount = mountPlaylistsView(root);
-      break;
-    case "/chat":
-      activeUnmount = mountChatView(root);
-      break;
-    case "/requests":
-      activeUnmount = mountRequestsView(root);
-      break;
-    case "/users":
-      activeUnmount = mountUsersView(root);
-      break;
-    case "/admin":
-      if (!store.session.isAdmin) {
-        navigate("/", { replace: true });
-        return;
-      }
-      activeUnmount = mountAdminView(root);
-      break;
-    case "/settings":
-      activeUnmount = mountSettingsView(root);
-      break;
-    case "/settings/visualizer":
-      activeUnmount = mountVisualizerSettingsView(root);
-      break;
-    case "/premium":
-      activeUnmount = mountPremiumView(root);
-      break;
-    case "/":
-    default:
-      activeUnmount = mountRadioView(root);
-      break;
+  try {
+    const mountFn = await loader();
+    if (seq !== routeMountSeq) return;
+    activeUnmount = extraArg !== undefined ? mountFn(root, extraArg) : mountFn(root);
+  } catch (err) {
+    if (seq !== routeMountSeq) return;
+    console.error("Failed to load view module:", route, err);
+    showToast("Не вдалося завантажити сторінку. Спробуйте оновити.", "err");
   }
 }
 

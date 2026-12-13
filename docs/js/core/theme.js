@@ -4,9 +4,11 @@ const LS_SCHEME = "sakuradio:color-scheme";
 const LS_HUE = "sakuradio:hue";
 const LS_PLAYER_LAYOUT = "sakuradio:player-layout";
 const LS_ANIME_TITLE_LANG = "sakuradio:anime-title-lang";
+const LS_PERF_MODE = "sakuradio:perf-mode";
 
 export const PLAYER_LAYOUTS = Object.freeze(["floating", "docked"]);
 export const ANIME_TITLE_LANGS = Object.freeze(["en", "ja"]);
+export const PERF_MODES = Object.freeze(["standard", "lite"]);
 
 export const ACCENT_PRESETS = [
   { hue: "355", label: "Сакура" },
@@ -24,6 +26,7 @@ function notify(changed = null) {
     hue: getAccentHue(),
     playerLayout: getPlayerLayout(),
     animeTitleLang: getAnimeTitleLang(),
+    perfMode: getPerfMode(),
     changed,
   };
   listeners.forEach((fn) => fn(info));
@@ -86,6 +89,39 @@ export function applyAnimeTitleLang(lang, { silent = false } = {}) {
     }
   } catch {}
   if (!silent && prev !== safe) notify("animeTitleLang");
+  return safe;
+}
+
+export function normalizePerfMode(mode) {
+  return mode === "lite" ? "lite" : "standard";
+}
+
+export function getPerfMode() {
+  try {
+    return normalizePerfMode(localStorage.getItem(LS_PERF_MODE));
+  } catch {
+    return "standard";
+  }
+}
+
+export function applyPerfMode(mode, { silent = false } = {}) {
+  const safe = normalizePerfMode(mode);
+  const prev = getPerfMode();
+  if (typeof document !== "undefined" && document.documentElement) {
+    if (safe === "lite") {
+      document.documentElement.dataset.perf = "lite";
+    } else {
+      delete document.documentElement.dataset.perf;
+    }
+  }
+  try {
+    if (safe === "lite") {
+      localStorage.setItem(LS_PERF_MODE, safe);
+    } else {
+      localStorage.removeItem(LS_PERF_MODE);
+    }
+  } catch {}
+  if (!silent && prev !== safe) notify("perfMode");
   return safe;
 }
 
@@ -153,6 +189,7 @@ export function initThemeSync() {
   applyColorScheme(getColorScheme(), { silent: true });
   applyAccentHue(getAccentHue(), { silent: true });
   applyPlayerLayout(getPlayerLayout(), { silent: true });
+  applyPerfMode(getPerfMode(), { silent: true });
 
   window.addEventListener("storage", (e) => {
     if (e.key === LS_SCHEME) {
@@ -167,6 +204,11 @@ export function initThemeSync() {
       notify("playerLayout");
     } else if (e.key === LS_ANIME_TITLE_LANG) {
       notify("animeTitleLang");
+    } else if (e.key === LS_PERF_MODE) {
+      const next = normalizePerfMode(e.newValue);
+      if (next === "lite") document.documentElement.dataset.perf = "lite";
+      else delete document.documentElement.dataset.perf;
+      notify("perfMode");
     }
   });
 }

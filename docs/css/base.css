@@ -14,7 +14,6 @@ body {
     radial-gradient(1200px 700px at 8% -10%, var(--mica-tint), transparent 70%),
     radial-gradient(900px 600px at 100% 110%, color-mix(in oklch, var(--mica-tint) 70%, transparent), transparent 70%),
     var(--mica-base);
-  background-attachment: fixed;
   -webkit-font-smoothing: antialiased;
   font-optical-sizing: auto;
   overflow: hidden;
@@ -68,4 +67,27 @@ a:hover { text-decoration: underline; }
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* Lite performance mode: disables all GPU backdrop blurs & heavy filters */
+:root[data-perf="lite"] {
+  --card: light-dark(#fbfbfb, #27272b);
+  --card-secondary: light-dark(#f2f2f4, #2f2f35);
+  --flyout-bg: light-dark(#fcfcfc, #2b2b30);
+  --card-glass-shadow: var(--shadow-card);
+}
+:root[data-perf="lite"] *,
+:root[data-perf="lite"] *::before,
+:root[data-perf="lite"] *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+:root[data-perf="lite"] .hero-stage-bg {
+  filter: brightness(0.42) !important;
+  transform: none !important;
+}
+:root[data-perf="lite"] .fp-surface,
+:root[data-perf="lite"] .fp-queue-sheet,
+:root[data-perf="lite"] .mobile-more-sheet {
+  background: var(--solid-bg);
 }

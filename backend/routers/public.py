@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
@@ -171,13 +172,47 @@ async def update_guest_nick_endpoint(
         raise HTTPException(status_code=err.status_code, detail=err.message) from err
 
 
+_catalog_cache_key: tuple[int, int] | None = None
+_catalog_cache_bytes: bytes | None = None
+
+
 @router.get("/catalog")
-async def get_catalog(session: AsyncSession = Depends(get_session)) -> dict:
+async def get_catalog(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    global _catalog_cache_key, _catalog_cache_bytes
+    version = int(radio_engine.catalog_version)
+    etag = f'W/"catalog-{version}"'
+    if version > 0 and request.headers.get("if-none-match") == etag:
+        return Response(
+            status_code=304,
+            headers={"ETag": etag, "Cache-Control": "no-cache"},
+        )
+
+    bind_id = id(session.bind) if session.bind is not None else 0
+    cache_key = (bind_id, version)
+    if version > 0 and _catalog_cache_key == cache_key and _catalog_cache_bytes is not None:
+        return Response(
+            content=_catalog_cache_bytes,
+            media_type="application/json",
+            headers={"ETag": etag, "Cache-Control": "no-cache"},
+        )
+
     data = await load_full_catalog(session)
-    return {
-        "catalogVersion": radio_engine.catalog_version,
+    payload = {
+        "catalogVersion": version,
         **data,
     }
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if version > 0:
+        _catalog_cache_key = cache_key
+        _catalog_cache_bytes = raw
+    return Response(
+        content=raw,
+        media_type="application/json",
+        headers={"ETag": etag, "Cache-Control": "no-cache"},
+    )
 
 
 @router.get("/catalog/animes/{anime_id}/franchise")

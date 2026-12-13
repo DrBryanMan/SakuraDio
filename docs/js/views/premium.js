@@ -102,7 +102,7 @@ export function mountPremiumView(container) {
       }
     } }, "Копіювати") : null;
 
-    container.replaceChildren(h("section", { class: "page premium-page" },
+    container.replaceChildren(h("section", { class: "premium-page" },
       h("header", { class: "premium-hero" },
         h("div", { class: "premium-hero-copy" },
           h("span", { class: "premium-eyebrow" }, icon("star", "sm"), "SAKURADIO PREMIUM"),

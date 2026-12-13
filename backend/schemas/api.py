@@ -148,6 +148,19 @@ class ImportBatchRequest(BaseModel):
     enrichHikka: bool = True
 
 
+class OstAlbumTrackItem(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+    artists: list[str] = Field(default_factory=list, max_length=10)
+    videoId: str | None = Field(default=None, max_length=32)
+    duration: float | None = Field(default=None, ge=1, le=3600)
+    album: str | None = Field(default=None, max_length=200)
+
+
+class ImportOstTracksRequest(BaseModel):
+    album: str | None = Field(default=None, max_length=200)
+    tracks: list[OstAlbumTrackItem] = Field(min_length=1, max_length=80)
+
+
 class CooldownSettingsRequest(BaseModel):
     cooldownSeconds: int | None = Field(default=None, ge=0, le=86400)
     animeCooldownSeconds: int | None = Field(default=None, ge=0, le=86400)

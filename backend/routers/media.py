@@ -34,6 +34,26 @@ TV_VIDEO_HEADERS = {
     "User-Agent": "SakuraDio/2.0 (Anime Online Radio)",
 }
 
+_shared_media_client: httpx.AsyncClient | None = None
+
+
+def _get_shared_media_client() -> httpx.AsyncClient:
+    global _shared_media_client
+    if _shared_media_client is None or _shared_media_client.is_closed:
+        _shared_media_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=12.0, read=30.0, write=30.0, pool=12.0),
+            limits=httpx.Limits(max_connections=40, max_keepalive_connections=16),
+            follow_redirects=True,
+        )
+    return _shared_media_client
+
+
+async def close_media_http_client() -> None:
+    global _shared_media_client
+    if _shared_media_client is not None and not _shared_media_client.is_closed:
+        await _shared_media_client.aclose()
+    _shared_media_client = None
+
 
 def _parse_range_header(range_header: str, file_size: int) -> tuple[int, int] | None:
     match = RANGE_RE.match(range_header.strip())
@@ -123,7 +143,7 @@ async def _proxy_ytm_stream(request: Request, video_id: str, *, kind: str = "aud
         raise HTTPException(status_code=502, detail=f"Не вдалося отримати {label} YouTube Music")
 
     range_header = request.headers.get("range")
-    client = httpx.AsyncClient(timeout=httpx.Timeout(connect=12.0, read=30.0, write=30.0, pool=12.0), follow_redirects=True)
+    client = _get_shared_media_client()
 
     upstream_resp: httpx.Response | None = None
     for attempt in range(2):
@@ -141,19 +161,16 @@ async def _proxy_ytm_stream(request: Request, video_id: str, *, kind: str = "aud
             if resp.status_code >= 400:
                 status_code = resp.status_code
                 await resp.aclose()
-                await client.aclose()
                 raise HTTPException(status_code=502, detail=f"Помилка потоку YTM ({status_code})")
             upstream_resp = resp
             break
         except HTTPException:
             raise
         except Exception as exc:
-            await client.aclose()
             logger.warning("YTM %s stream proxy error for %s: %s", kind, video_id, exc)
             raise HTTPException(status_code=502, detail="Помилка з'єднання з YouTube Music") from exc
 
     if upstream_resp is None:
-        await client.aclose()
         raise HTTPException(status_code=502, detail=f"Не вдалося відкрити {label}")
 
     resp_headers: dict[str, str] = {
@@ -174,7 +191,6 @@ async def _proxy_ytm_stream(request: Request, video_id: str, *, kind: str = "aud
             return
         finally:
             await upstream_resp.aclose()
-            await client.aclose()
 
     return StreamingResponse(
         _body_gen(),

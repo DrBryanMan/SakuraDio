@@ -103,6 +103,17 @@ class Settings:
     log_level: str = field(default_factory=lambda: os.getenv("LOG_LEVEL", "INFO").strip().upper())
     backup_telegram_bot_token: str = field(default_factory=lambda: os.getenv("BACKUP_TELEGRAM_BOT_TOKEN", "").strip())
     backup_telegram_chat_id: str = field(default_factory=lambda: os.getenv("BACKUP_TELEGRAM_CHAT_ID", "").strip())
+    live_stream_enabled: bool = field(default_factory=lambda: _env_bool("LIVE_STREAM_ENABLED", True))
+    ffmpeg_path: str = field(default_factory=lambda: os.getenv("FFMPEG_PATH", "").strip())
+    live_stream_bitrate: int = field(
+        default_factory=lambda: max(96, min(320, _env_int("LIVE_STREAM_BITRATE", 192)))
+    )
+    live_stream_max_listeners: int = field(
+        default_factory=lambda: max(1, min(500, _env_int("LIVE_STREAM_MAX_LISTENERS", 50)))
+    )
+    live_stream_idle_timeout: int = field(
+        default_factory=lambda: max(5, min(300, _env_int("LIVE_STREAM_IDLE_TIMEOUT", 30)))
+    )
 
     @property
     def library_dir(self) -> Path:

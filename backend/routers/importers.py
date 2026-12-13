@@ -20,6 +20,7 @@ from backend.schemas.api import (
     IgnoreTrackRequest,
     ImportBatchRequest,
     ImportMalListRequest,
+    ImportOstTracksRequest,
 )
 from backend.services.animethemes import (
     fetch_anime_by_mal_id,
@@ -41,6 +42,7 @@ from backend.services.catalog import (
     theme_matches_ignored_track,
     track_titles_match,
     unignore_or_unban_track,
+    upsert_anime_track,
     upsert_ignored_anime,
 )
 from backend.services.hikka import (
@@ -51,6 +53,7 @@ from backend.services.hikka import (
 )
 from backend.services.radio import radio_engine
 from backend.services.security import require_admin
+from backend.services.ytm import extract_video_id, ytm_service, ytm_watch_url
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["importers"], dependencies=[Depends(require_admin)])
@@ -217,6 +220,138 @@ async def admin_import_animethemes_batch(
     if results:
         await radio_engine.on_catalog_changed(f"batch animethemes import ({len(results)} animes)")
     return {"ok": True, "imported": results, "errors": errors}
+
+
+# ── Admin YTM OST Album Search & Selective Track Import ──────────────────────
+
+
+@router.get("/admin/ost-albums/search")
+async def admin_search_ost_albums(
+    q: str = Query(default="", max_length=160),
+    animeId: str | None = Query(default=None, max_length=64),
+    limit: int = Query(default=8, ge=1, le=20),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Search YouTube Music for Original Soundtrack (OST) albums for an anime."""
+    query_str = q.strip()
+    if not query_str and animeId:
+        anime = await session.get(Anime, animeId)
+        if anime:
+            query_str = f"{anime.title} Original Soundtrack"
+    if not query_str:
+        return {"query": "", "items": []}
+
+    items = await ytm_service.search_albums(query_str, limit=limit)
+    return {"query": query_str, "items": items}
+
+
+@router.get("/admin/ost-albums/{browse_id}")
+async def admin_get_ost_album_tracks(
+    browse_id: str,
+    animeId: str | None = Query(default=None, max_length=64),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Fetch an OST album's tracklist from YouTube Music, marking tracks already in the anime."""
+    album_data = await ytm_service.get_album_tracks(browse_id)
+    if not album_data:
+        raise HTTPException(status_code=404, detail="OST-альбом не знайдено на YouTube Music")
+
+    db_tracks: list[Track] = []
+    if animeId:
+        db_tracks = (
+            await session.execute(select(Track).where(Track.anime_id == animeId))
+        ).scalars().all()
+
+    by_vid: dict[str, Track] = {tr.ytm_video_id: tr for tr in db_tracks if tr.ytm_video_id}
+    db_canon_list: list[tuple[str, Track]] = [
+        (canon, tr) for tr in db_tracks if (canon := canonical_track_key(tr.title))
+    ]
+
+    annotated_tracks: list[dict[str, Any]] = []
+    for tr in album_data.get("tracks") or []:
+        matched: Track | None = None
+        vid = tr.get("videoId")
+        if vid and vid in by_vid:
+            matched = by_vid[vid]
+        if matched is None:
+            tr_canon = canonical_track_key(tr.get("title"))
+            if tr_canon:
+                for db_canon, db_tr in db_canon_list:
+                    if track_titles_match(None, None, canon_a=db_canon, canon_b=tr_canon):
+                        matched = db_tr
+                        break
+        annotated_tracks.append(
+            {
+                **tr,
+                "alreadyExists": matched is not None and not matched.is_banned,
+                "isBanned": bool(matched.is_banned) if matched is not None else False,
+                "existingTrackId": matched.id if matched is not None else None,
+            }
+        )
+
+    return {
+        "album": {
+            "browseId": album_data["browseId"],
+            "title": album_data["title"],
+            "artists": album_data["artists"],
+            "artistDisplay": album_data["artistDisplay"],
+            "year": album_data["year"],
+            "thumbnail": album_data["thumbnail"],
+            "url": album_data["url"],
+            "trackCount": len(annotated_tracks),
+        },
+        "tracks": annotated_tracks,
+    }
+
+
+@router.post("/animes/{anime_id}/import-ost-tracks")
+async def import_ost_album_tracks(
+    anime_id: str,
+    body: ImportOstTracksRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Import selected OST tracks from a YouTube Music soundtrack album into an anime."""
+    anime = await session.get(Anime, anime_id)
+    if not anime:
+        raise HTTPException(status_code=404, detail="Аніме не знайдено")
+
+    added = 0
+    updated = 0
+    for item in body.tracks:
+        clean_artists = [a.strip() for a in (item.artists or []) if a and a.strip()]
+        primary = clean_artists[0] if clean_artists else None
+        extras = clean_artists[1:] if len(clean_artists) > 1 else []
+        vid = extract_video_id(item.videoId) if item.videoId else None
+        ytm_url = ytm_watch_url(vid) if vid else None
+        album_name = (item.album or body.album or "").strip() or None
+
+        _, was_created = await upsert_anime_track(
+            session,
+            anime_id=anime.id,
+            title=item.title,
+            primary_artist=primary,
+            extra_artists=extras,
+            track_type="OST",
+            album=album_name,
+            link_youtube_music=ytm_url,
+            duration=item.duration,
+            preserve_ytm_if_resolved=False,
+            unban_if_matched=True,
+        )
+        if was_created:
+            added += 1
+        else:
+            updated += 1
+
+    await session.commit()
+    if added or updated:
+        await radio_engine.on_catalog_changed(f"imported OST album tracks for {anime.id}")
+    return {
+        "ok": True,
+        "animeId": anime.id,
+        "tracksAdded": added,
+        "tracksUpdated": updated,
+    }
 
 
 # ── Admin OST Title Overview & Ignore List ───────────────────────────────────

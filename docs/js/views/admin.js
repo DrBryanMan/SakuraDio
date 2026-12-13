@@ -33,6 +33,7 @@ import {
   openEditAnimeModal,
   openEditArtistModal,
   openLinkTracksModal,
+  openOstAlbumModal,
   openRenameFileModal,
   openTrackFormModal,
 } from "./admin-modals.js";
@@ -1114,7 +1115,7 @@ export function mountAdminView(container) {
                   {
                     type: "button",
                     class: "btn sm",
-                    title: "Допарсити OP/ED з AnimeThemes / Hikka",
+                    title: "Допарсити OP/ED та Insert Songs (OST) з AnimeThemes / AnisongDB",
                     onclick: async (e) => {
                       const btn = e.currentTarget;
                       btn.disabled = true;
@@ -1136,6 +1137,24 @@ export function mountAdminView(container) {
                   },
                   icon("refresh", "sm"),
                   "AnimeThemes",
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn sm",
+                    title: "Знайти OST-альбоми на YouTube Music і вибрати треки для імпорту",
+                    onclick: () =>
+                      openOstAlbumModal({
+                        anime,
+                        onSaved: () => {
+                          expandedAdminAnimes.add(anime.id);
+                          renderAnimesList();
+                        },
+                      }),
+                  },
+                  icon("music", "sm"),
+                  "OST-альбоми",
                 ),
                 h(
                   "button",

@@ -19,10 +19,12 @@ import {
   applyAccentHue,
   applyAnimeTitleLang,
   applyColorScheme,
+  applyPerfMode,
   applyPlayerLayout,
   getAccentHue,
   getAnimeTitleLang,
   getColorScheme,
+  getPerfMode,
   getPlayerLayout,
   onThemeChange,
 } from "../core/theme.js";
@@ -49,6 +51,7 @@ export function mountSettingsView(container) {
     const scheme = getColorScheme();
     const activeHue = getAccentHue();
     const playerLayout = getPlayerLayout();
+    const perfMode = getPerfMode();
     const animeTitleLang = getAnimeTitleLang();
     const canCustomizeVisualizer = hasPremiumAccess();
     const vizCfg = getVisualizerConfig();
@@ -939,6 +942,44 @@ export function mountSettingsView(container) {
                         role: "radio",
                         "aria-checked": String(playerLayout === opt.id),
                         onclick: () => applyPlayerLayout(opt.id),
+                      },
+                      opt.label,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            h(
+              "div",
+              { class: "setting" },
+              icon("settings"),
+              h(
+                "div",
+                { class: "setting-text" },
+                h("strong", null, "Режим продуктивності"),
+                h(
+                  "small",
+                  null,
+                  "«Економія» вимикає всі блюри та обмежує візуалізатор до 30 FPS — рекомендовано для слабких ПК і ноутбуків.",
+                ),
+              ),
+              h(
+                "div",
+                { class: "setting-control" },
+                h(
+                  "div",
+                  { class: "segmented", role: "radiogroup", "aria-label": "Режим продуктивності" },
+                  ...[
+                    { id: "standard", label: "Стандарт" },
+                    { id: "lite", label: "Економія" },
+                  ].map((opt) =>
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        role: "radio",
+                        "aria-checked": String(perfMode === opt.id),
+                        onclick: () => applyPerfMode(opt.id),
                       },
                       opt.label,
                     ),
