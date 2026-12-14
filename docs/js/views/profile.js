@@ -3,7 +3,7 @@
 import { createPosterEl, fmtRelativeTime, h, icon } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
 import { mediaUrl } from "../core/config.js";
-import { getServerNowMs, store, subscribe } from "../core/store.js";
+import { getBlossomTierMeta, getServerNowMs, store, subscribe } from "../core/store.js";
 import { apiRequest, fetchSession, logoutAccount } from "../core/api.js";
 import {
   getTrackAnimeOriginalTitle,
@@ -20,8 +20,20 @@ import {
 import { renderAnimeLink, renderAnimeTrackCards, renderMetaLinks, tickCooldownBadges } from "../components/anime-cards.js";
 import { hikkaIcon } from "../components/hikka-icon.js";
 import { openPlaylistFormDialog } from "../components/playlist-picker.js";
+import {
+  renderAchievementsComingSoon,
+  renderAchievementsSection,
+} from "../components/achievement-card.js";
 import { showToast } from "../components/toast.js";
-import { createPlaylistCardEl } from "./playlists.js";
+import {
+  createPlaylistCardEl,
+  LS_PLAYLISTS_VIEW_MODE,
+} from "./playlists.js";
+import {
+  createViewModeSwitcher,
+  loadViewMode,
+  saveViewMode,
+} from "../components/view-mode-switcher.js";
 
 function typeChipClass(type) {
   if (type === "OP") return "type-chip op";
@@ -179,6 +191,7 @@ function openEditProfileDialog(user, onSaved) {
 
 export function mountProfileView(container, routeUsername = null) {
   let activeTab = "overview"; // overview | favorites | playlists | achievements
+  let achievementsFilter = "all"; // all | unlocked | in_progress | locked
   let topStatsTab = "tracks"; // tracks | animes
   let recentActivityTab = "orders"; // orders | votes
   let favFilter = "";
@@ -495,9 +508,8 @@ export function mountProfileView(container, routeUsername = null) {
 
     const ownUser = store.session.user && profileData.user?.id === store.session.user.id;
     const signedUser = store.session.user;
-    const tierNames = { sakura: "Sakura", peony: "Peony", lotus: "Lotus" };
     const expiresAt = Number(signedUser?.premiumExpiresAt || 0);
-    const activeTier = expiresAt > getServerNowMs() ? tierNames[signedUser?.premiumTier] : null;
+    const activeTierMeta = expiresAt > getServerNowMs() ? getBlossomTierMeta(signedUser?.premiumTier) : null;
     const adminAccess = Boolean(store.session.isAdmin || signedUser?.isAdmin || signedUser?.role === "admin");
     const rewardsCards = ownUser
       ? h("div", { class: "profile-rewards-grid" }, h("section", { class: "card profile-blossom-card" },
@@ -505,10 +517,10 @@ export function mountProfileView(container, routeUsername = null) {
           h("div", { class: "profile-blossom-copy" }, h("h2", null, "Пелюстки"), h("p", null, "Запрошуйте друзів і отримуйте пелюстки разом."), h("button", { type: "button", class: "btn sm", onclick: () => navigate("/premium") }, "Запросити друзів")),
           h("div", { class: "profile-blossom-balance" }, h("strong", null, String(signedUser.blossomBalance ?? 0)), h("span", null, "доступно"))),
         h("section", { class: "card profile-blossom-card profile-premium-card" },
-          h("div", { class: "profile-blossom-icon profile-premium-icon", "aria-hidden": "true" }, icon("star")),
-          h("div", { class: "profile-blossom-copy" }, h("h2", null, activeTier ? `Premium · ${activeTier}` : "Premium"),
-            h("p", null, activeTier ? `Активний до ${new Date(expiresAt).toLocaleDateString("uk-UA")}` : adminAccess ? "Доступ адміністратора активний" : "Активуйте Premium за пелюстки та відкрийте нові можливості."),
-            h("button", { type: "button", class: "btn sm", onclick: () => navigate("/premium") }, activeTier || adminAccess ? "Про Premium" : "Переглянути Premium"))))
+          h("div", { class: "profile-blossom-icon profile-premium-icon", "aria-hidden": "true" }, activeTierMeta ? activeTierMeta.icon : icon("star")),
+          h("div", { class: "profile-blossom-copy" }, h("h2", null, activeTierMeta ? `Blossom · ${activeTierMeta.name}` : "Blossom"),
+            h("p", null, activeTierMeta ? `Активний до ${new Date(expiresAt).toLocaleDateString("uk-UA")}` : adminAccess ? "Доступ адміністратора активний" : "Розквітни на повну — активуйте Blossom за пелюстки."),
+            h("button", { type: "button", class: "btn sm", onclick: () => navigate("/premium") }, activeTierMeta || adminAccess ? "Про Blossom" : "Переглянути Blossom"))))
       : null;
     return h("div", { class: "profile-tab-stack" }, rewardsCards, activeBanner, overviewContent);
   };
@@ -698,11 +710,40 @@ export function mountProfileView(container, routeUsername = null) {
           : null,
       ),
       pls.length
-        ? h(
-            "div",
-            { class: "pl-grid" },
-            ...pls.map((pl) => createPlaylistCardEl(pl, { onChanged: () => fetchProfile({ silent: true }) })),
-          )
+        ? (() => {
+            let plViewMode = loadViewMode(LS_PLAYLISTS_VIEW_MODE, "compact");
+            const gridHost = h("div");
+            const renderProfilePlaylistsGrid = () => {
+              gridHost.replaceChildren(
+                h(
+                  "div",
+                  { class: `pl-grid is-view-${plViewMode}` },
+                  ...pls.map((pl) =>
+                    createPlaylistCardEl(pl, {
+                      viewMode: plViewMode,
+                      onChanged: () => fetchProfile({ silent: true }),
+                    }),
+                  ),
+                ),
+              );
+            };
+            const switcher = createViewModeSwitcher({
+              value: plViewMode,
+              ariaLabel: "Вигляд плейлистів",
+              onChange: (nextMode) => {
+                plViewMode = nextMode;
+                saveViewMode(LS_PLAYLISTS_VIEW_MODE, nextMode);
+                renderProfilePlaylistsGrid();
+              },
+            });
+            renderProfilePlaylistsGrid();
+            return h(
+              "div",
+              { class: "profile-pl-wrap" },
+              h("div", { class: "profile-pl-bar" }, switcher.el),
+              gridHost,
+            );
+          })()
         : h(
             "div",
             { class: "empty", style: { padding: "40px 20px" } },
@@ -718,22 +759,18 @@ export function mountProfileView(container, routeUsername = null) {
     );
   };
 
-  const renderAchievementsTab = () =>
-    h(
-      "section",
-      { class: "card" },
-      h(
-        "div",
-        { class: "empty", style: { padding: "48px 20px" } },
-        icon("trophy"),
-        h("h2", { style: { font: "var(--t-subtitle)", color: "var(--text-1)" } }, "Досягнення — незабаром"),
-        h(
-          "p",
-          { style: { maxWidth: "420px" } },
-          "Скоро тут з'являться бейджі та нагороди за прослуховування етеру, замовлення треків, підтримку черги та активність у SakuraDio.",
-        ),
-      ),
-    );
+  const renderAchievementsTab = () => {
+    const achievements = Array.isArray(profileData?.achievements) ? profileData.achievements : [];
+    if (achievements.length > 0) {
+      return renderAchievementsSection(achievements, {
+        initialFilter: achievementsFilter,
+        onFilterChange: (next) => {
+          achievementsFilter = next;
+        },
+      });
+    }
+    return renderAchievementsComingSoon();
+  };
 
   const render = () => {
     favListHost = null;
@@ -885,11 +922,12 @@ export function mountProfileView(container, routeUsername = null) {
       ),
     );
 
+    const achievementsCount = Number(stats.achievementsCount ?? 0);
     const tabs = [
       { id: "overview", label: "Огляд", count: null },
       { id: "favorites", label: "Обране", count: (profileData.favorites || []).length },
       { id: "playlists", label: "Плейлисти", count: (profileData.playlists || []).length },
-      { id: "achievements", label: "Досягнення", count: null },
+      { id: "achievements", label: "Досягнення", count: achievementsCount > 0 ? achievementsCount : null },
     ];
 
     const bodyContent =
@@ -918,6 +956,12 @@ export function mountProfileView(container, routeUsername = null) {
               { class: "profile-name-row" },
               h("h1", null, user.username),
               user.isAdmin ? h("span", { class: "badge accent" }, icon("shield", "sm"), "Адмін") : h("span", { class: "badge" }, "Учасник"),
+              (() => {
+                const tm = getBlossomTierMeta(user.premiumTier);
+                return tm
+                  ? h("span", { class: "badge accent blossom-tier-badge", title: `Blossom · ${tm.name}` }, tm.label)
+                  : null;
+              })(),
               user.hasHikka
                 ? h(
                     "a",

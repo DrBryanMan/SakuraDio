@@ -74,11 +74,13 @@ export function fmtDuration(sec) {
 }
 
 export function fmtRelativeTime(tsMs, nowMs = Date.now()) {
-  const diffSec = Math.max(0, Math.floor((nowMs - Number(tsMs || 0)) / 1000));
+  const parsed = typeof tsMs === "string" && !/^\d+$/.test(tsMs.trim()) ? Date.parse(tsMs) : Number(tsMs || 0);
+  if (!Number.isFinite(parsed) || parsed <= 0) return "";
+  const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1000));
   if (diffSec < 60) return t.common.justNow;
   const mins = Math.floor(diffSec / 60);
   if (mins < 60) return t.common.minutesAgo(mins);
-  const dt = new Date(Number(tsMs || 0));
+  const dt = new Date(parsed);
   return `${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")}`;
 }
 

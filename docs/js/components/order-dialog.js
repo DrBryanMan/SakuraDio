@@ -14,6 +14,10 @@ import { openAuthDialog } from "./auth-dialog.js";
 export function checkCanOrderOrToast(track) {
   const avail = getTrackAvailability(track, store.radio, getServerNowMs());
   if (avail.canOrder) return true;
+  if (avail.status === "nightBlocked") {
+    showToast(avail.nightMessage || "🌙 Люди вже сплять — розбудиш! Обери щось спокійніше.", "info", 5200);
+    return false;
+  }
   const errMap = {
     playing: t.availability.errPlaying,
     queued: t.availability.errQueued,
@@ -47,12 +51,43 @@ export async function chooseQueueVote(track, { support = false } = {}) {
 
 export function quickOrderTrack(track) {
   if (!checkCanOrderOrToast(track)) return;
-  const currentNick = getDisplayNick().trim();
-  if (!currentNick || currentNick === t.common.anonymous) {
-    openOrderDialog(track);
+  const avail = getTrackAvailability(track, store.radio, getServerNowMs());
+  const proceed = () => {
+    const currentNick = getDisplayNick().trim();
+    if (!currentNick || currentNick === t.common.anonymous) {
+      openOrderDialog(track);
+      return;
+    }
+    chooseQueueVote(track);
+  };
+  if (avail.nightWarn) {
+    const isMorning = avail.nightPhase === "transition_end";
+    let dlg;
+    dlg = openFluentDialog({
+      title: isMorning ? "🌅 Ранковий будильник?" : "🌙 Нічний етер уже почався",
+      subtitle: `${track.title} — ${track.artistDisplay || ""}`,
+      body: [
+        h("div", { class: "infobar caution" }, h("div", { class: "infobar-text" }, avail.nightMessage)),
+      ],
+      footer: [
+        h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, isMorning ? "Обрати спокійніший" : "Обрати інший"),
+        h(
+          "button",
+          {
+            type: "button",
+            class: "btn accent",
+            onclick: () => {
+              dlg.close("confirm");
+              proceed();
+            },
+          },
+          isMorning ? "Розбудити всіх ⚡" : "Все одно замовити ⚡",
+        ),
+      ],
+    });
     return;
   }
-  chooseQueueVote(track);
+  proceed();
 }
 
 export async function openOrderDialog(track) {
@@ -123,12 +158,18 @@ export async function openOrderDialog(track) {
     dlg.close("submit");
   };
 
+  const avail = getTrackAvailability(track, store.radio, getServerNowMs());
+  const nightWarnBanner = avail.nightWarn
+    ? h("div", { class: "infobar caution" }, h("div", { class: "infobar-text" }, avail.nightMessage))
+    : null;
+
   const form = h(
     "form",
     {
       style: { display: "grid", gap: "14px" },
       onsubmit: submit,
     },
+    nightWarnBanner,
     signedInUser
       ? h("div", { class: "infobar accent" }, h("div", { class: "infobar-text" }, `Замовлення від імені учасника @${signedInUser.username}`))
       : h("div", { class: "field" }, h("label", null, "Ваш нік (до 30 символів)"), nickInput),

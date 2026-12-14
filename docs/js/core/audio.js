@@ -1,7 +1,14 @@
 /** Synchronized server-time dual-deck radio audio player with smooth crossfade & shared Web Audio API graph. */
 
 import { mediaUrl } from "./config.js";
-import { emit, store, subscribe } from "./store.js";
+import {
+  emit,
+  getCurrentPersonalTrack,
+  hasPersonalStreamAccess,
+  isPersonalStreamActive,
+  store,
+  subscribe,
+} from "./store.js";
 import { t } from "../i18n/uk.js";
 import { showToast } from "../components/toast.js";
 import {
@@ -10,6 +17,16 @@ import {
   evaluateTransitionTick,
   resolveUpcomingTrack,
 } from "./audio-transition-logic.js";
+import {
+  buildPersonalQueueFromPlaylist,
+  buildPersonalQueueFromTrack,
+  cycleRepeatMode,
+  normalizePersonalTrack,
+  promoteTrackToFrontOfPersonalQueue,
+  removePersonalTrackAt,
+  resolveNextPersonalIndex,
+  resolvePrevPersonalIndex,
+} from "./personal-player-logic.js";
 
 const LS_DEFAULT_VOL = "sakuradio:default-volume";
 const LS_LEGACY_VOL = "sakuradio:volume";
@@ -549,6 +566,7 @@ async function loadAndSyncCurrentTrack({ isRetry = false, fadeInSec = 0 } = {}) 
 }
 
 function handleTransitionTick() {
+  if (isPersonalStreamActive()) return;
   if (!store.audio.listening || store.audio.loading || !store.radio.current) return;
   if (activeDeck.el.paused) return;
 
@@ -578,7 +596,588 @@ function handleTransitionTick() {
   }
 }
 
+function syncPersonalProgressFromDeck() {
+  const tr = getCurrentPersonalTrack();
+  if (!tr) {
+    store.personal.elapsed = 0;
+    store.personal.duration = 0;
+    store.audio.elapsed = 0;
+    store.audio.duration = 0;
+    return;
+  }
+  const el = activeDeck.el;
+  const deckDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+  const dur = deckDur || Number(tr.duration || 0);
+  const curTime =
+    activeDeck.trackId === tr.id && Number.isFinite(el.currentTime) && el.currentTime >= 0
+      ? el.currentTime
+      : Number(store.personal.elapsed || 0);
+  store.personal.duration = dur;
+  store.personal.elapsed = dur > 0 ? Math.min(dur, curTime) : curTime;
+  store.audio.duration = store.personal.duration;
+  store.audio.elapsed = store.personal.elapsed;
+}
+
+async function loadAndPlayPersonalTrack(track, { startAt = 0, autoplay = true, fadeInSec = 0.15 } = {}) {
+  if (!track || !track.audioUrl) return;
+  clearPendingLoad();
+  activeStreamKey = `personal:${track.id}`;
+  retryCount = 0;
+  const gen = ++loadGeneration;
+
+  store.personal.loading = autoplay;
+  store.personal.playing = autoplay;
+  store.personal.elapsed = startAt;
+  store.personal.duration = Number(track.duration || 0);
+  store.audio.loading = autoplay;
+  store.audio.listening = autoplay;
+  store.audio.elapsed = startAt;
+  store.audio.duration = store.personal.duration;
+  emit("personal");
+  emit("audio");
+  emit("progress");
+
+  ensureAudioGraph();
+  applyAudioVolume();
+
+  // Fast-path replay (e.g. repeat-one) without re-fetching audio over the network
+  if (activeDeck.trackId === track.id && activeDeck.el.readyState >= 1 && activeDeck.el.getAttribute("src")) {
+    try {
+      activeDeck.el.currentTime = startAt;
+      if (autoplay) {
+        if (audioCtx && audioCtx.state === "suspended") {
+          await audioCtx.resume().catch(() => {});
+        }
+        setDeckFade(activeDeck, 1, 0.08);
+        await activeDeck.el.play();
+      }
+      store.personal.loading = false;
+      store.personal.playing = autoplay;
+      store.audio.loading = false;
+      store.audio.listening = autoplay;
+      syncPersonalProgressFromDeck();
+      emit("personal");
+      emit("audio");
+      emit("progress");
+      return;
+    } catch {
+      // Fall through to full reload if instant replay fails
+    }
+  }
+
+  if (!activeDeck.el.paused && activeDeck.trackId && activeDeck.trackId !== track.id) {
+    const oldDeck = activeDeck;
+    activeDeck = standbyDeck;
+    standbyDeck = oldDeck;
+    fadeOutAndStopDeck(oldDeck, QUICK_FADE_SEC);
+  } else {
+    resetDeck(standbyDeck);
+  }
+
+  const deck = activeDeck;
+  clearTimeout(deck.fadeOutTimer);
+  deck.fadeOutTimer = null;
+  clearDeckPreload(deck);
+  deck.trackId = track.id;
+  deck.ready = false;
+  deck.crossfading = false;
+
+  const srcUrl = buildTrackAudioUrl(track);
+  let started = false;
+
+  const onReady = async () => {
+    if (started || gen !== loadGeneration || !isPersonalStreamActive()) return;
+    started = true;
+    clearPendingLoad();
+    deck.ready = true;
+    try {
+      if (startAt > 0.2) {
+        deck.el.currentTime = startAt;
+      }
+    } catch {}
+
+    if (!autoplay) {
+      store.personal.loading = false;
+      store.audio.loading = false;
+      syncPersonalProgressFromDeck();
+      emit("personal");
+      emit("audio");
+      emit("progress");
+      return;
+    }
+
+    if (audioCtx && audioCtx.state === "suspended") {
+      try {
+        await audioCtx.resume();
+      } catch {}
+    }
+
+    const useFade = fadeInSec > 0.02;
+    setDeckFade(deck, useFade ? 0 : 1, 0);
+    try {
+      await deck.el.play();
+      if (gen !== loadGeneration || !isPersonalStreamActive()) return;
+      setDeckFade(deck, 1, useFade ? fadeInSec : 0);
+      store.personal.loading = false;
+      store.personal.playing = true;
+      store.audio.loading = false;
+      store.audio.listening = true;
+      syncPersonalProgressFromDeck();
+      emit("personal");
+      emit("audio");
+      emit("progress");
+    } catch (err) {
+      if (gen !== loadGeneration || !isPersonalStreamActive()) return;
+      if (err?.name === "AbortError") return;
+      store.personal.loading = false;
+      store.personal.playing = false;
+      store.audio.loading = false;
+      store.audio.listening = false;
+      emit("personal");
+      emit("audio");
+      if (err?.name === "NotAllowedError") {
+        showToast("Браузер заблокував автозапуск — натисніть Play ще раз.", "err");
+      } else {
+        showToast(t.radio.audioLoadError, "err");
+      }
+    }
+  };
+
+  const onError = () => {
+    if (gen !== loadGeneration || !isPersonalStreamActive()) return;
+    clearPendingLoad();
+    store.personal.loading = false;
+    store.personal.playing = false;
+    store.audio.loading = false;
+    store.audio.listening = false;
+    emit("personal");
+    emit("audio");
+    showToast(`Не вдалося завантажити «${track.title}»`, "err");
+  };
+
+  deck.el.addEventListener("loadedmetadata", onReady, { once: true });
+  deck.el.addEventListener("canplay", onReady, { once: true });
+  deck.el.addEventListener("error", onError, { once: true });
+  activeCleanup = () => {
+    deck.el.removeEventListener("loadedmetadata", onReady);
+    deck.el.removeEventListener("canplay", onReady);
+    deck.el.removeEventListener("error", onError);
+  };
+
+  try {
+    deck.el.pause();
+  } catch {}
+  deck.el.src = srcUrl;
+  deck.el.load();
+}
+
+const LS_ACTIVE_STREAM = "sakuradio:active-stream";
+
+function loadSavedStreamId() {
+  try {
+    return localStorage.getItem(LS_ACTIVE_STREAM) === "personal" ? "personal" : "live";
+  } catch {
+    return "live";
+  }
+}
+
+function saveStreamId(streamId) {
+  try {
+    localStorage.setItem(LS_ACTIVE_STREAM, streamId === "personal" ? "personal" : "live");
+  } catch {}
+}
+
+export function switchStream(streamId, { persist = true } = {}) {
+  const nextId = streamId === "personal" ? "personal" : "live";
+  if (nextId === "personal" && !hasPersonalStreamAccess()) {
+    return false;
+  }
+  if (persist) saveStreamId(nextId);
+  if (store.stream.activeId === nextId) return true;
+
+  const wasPlaying = store.audio.listening;
+  loadGeneration += 1;
+  clearPendingLoad();
+  activeStreamKey = "";
+  retryCount = 0;
+
+  if (nextId === "personal") {
+    resetDeck(deckA);
+    resetDeck(deckB);
+    store.stream.activeId = "personal";
+    store.audio.listening = false;
+    store.audio.loading = false;
+    store.personal.playing = false;
+    store.personal.loading = false;
+    syncPersonalProgressFromDeck();
+    emit("stream");
+    emit("personal");
+    emit("audio");
+    emit("progress");
+    return true;
+  }
+
+  // Switching back to live broadcast
+  resetDeck(deckA);
+  resetDeck(deckB);
+  store.stream.activeId = "live";
+  store.personal.playing = false;
+  store.personal.loading = false;
+  store.audio.listening = false;
+  store.audio.loading = false;
+  const cur = store.radio.current;
+  store.audio.duration = Number(cur?.duration || 0);
+  store.audio.elapsed = computeLiveElapsedSec();
+  emit("stream");
+  emit("personal");
+  emit("audio");
+  emit("progress");
+
+  if (wasPlaying && cur) {
+    startListening();
+  }
+  return true;
+}
+
+export function playPersonalTrack(track, { contextTracks = null, source = null } = {}) {
+  if (!hasPersonalStreamAccess()) {
+    showToast("Особистий потік доступний на рівні Blossom Lotus 🪷", "info");
+    return false;
+  }
+  const hasContext = Array.isArray(contextTracks) && contextTracks.length > 0;
+  const built = hasContext
+    ? buildPersonalQueueFromTrack(track, contextTracks)
+    : promoteTrackToFrontOfPersonalQueue(store.personal.tracks, track);
+  if (!built.tracks.length || built.currentIndex < 0) {
+    showToast("Для цього треку немає доступного аудіо", "err");
+    return false;
+  }
+  if (!isPersonalStreamActive()) {
+    switchStream("personal");
+  }
+  store.personal.tracks = built.tracks;
+  store.personal.currentIndex = built.currentIndex;
+  store.personal.source =
+    source ||
+    (built.tracks.length > 1
+      ? { type: "queue", id: null, title: "Особиста черга" }
+      : { type: "track", id: built.tracks[0].id, title: built.tracks[0].title });
+  loadAndPlayPersonalTrack(built.tracks[built.currentIndex]);
+  return true;
+}
+
+export function playPersonalPlaylist(playlist, { shuffle = false, startTrackId = null } = {}) {
+  if (!hasPersonalStreamAccess()) {
+    showToast("Особистий потік доступний на рівні Blossom Lotus 🪷", "info");
+    return false;
+  }
+  const built = buildPersonalQueueFromPlaylist(playlist, { shuffle, startTrackId });
+  if (!built.tracks.length) {
+    showToast("У цьому плейлисті немає доступних для відтворення треків", "info");
+    return false;
+  }
+  if (!isPersonalStreamActive()) {
+    switchStream("personal");
+  }
+  store.personal.tracks = built.tracks;
+  store.personal.currentIndex = built.currentIndex;
+  store.personal.shuffle = Boolean(shuffle);
+  store.personal.source = {
+    type: "playlist",
+    id: playlist?.id || null,
+    title: playlist?.title || "Плейлист",
+  };
+  loadAndPlayPersonalTrack(built.tracks[built.currentIndex]);
+  return true;
+}
+
+export function appendToPersonalQueue(track) {
+  if (!hasPersonalStreamAccess()) {
+    showToast("Особистий потік доступний на рівні Blossom Lotus 🪷", "info");
+    return false;
+  }
+  const norm = normalizePersonalTrack(track);
+  if (!norm) {
+    showToast("Для цього треку немає доступного аудіо", "err");
+    return false;
+  }
+  if (!store.personal.tracks.length) {
+    store.personal.tracks = [norm];
+    store.personal.currentIndex = 0;
+    store.personal.source = { type: "queue", id: null, title: "Особиста черга" };
+    emit("personal");
+    showToast(`Додано в чергу особистого потоку: «${norm.title}»`, "ok");
+    return true;
+  }
+  if (store.personal.tracks.some((tr) => tr.id === norm.id)) {
+    showToast(`«${norm.title}» вже є в черзі особистого потоку`, "info");
+    return false;
+  }
+  store.personal.tracks = [...store.personal.tracks, norm];
+  emit("personal");
+  showToast(`Додано в чергу особистого потоку: «${norm.title}»`, "ok");
+  return true;
+}
+
+export async function togglePersonalPlayPause() {
+  if (!isPersonalStreamActive()) return;
+  const tr = getCurrentPersonalTrack();
+  if (!tr) return;
+
+  if (store.personal.playing && !activeDeck.el.paused) {
+    try {
+      activeDeck.el.pause();
+    } catch {}
+    store.personal.playing = false;
+    store.personal.loading = false;
+    store.audio.listening = false;
+    store.audio.loading = false;
+    syncPersonalProgressFromDeck();
+    emit("personal");
+    emit("audio");
+    emit("progress");
+    return;
+  }
+
+  ensureAudioGraph();
+  if (activeDeck.trackId === tr.id && activeDeck.el.getAttribute("src")) {
+    if (audioCtx && audioCtx.state === "suspended") {
+      try {
+        await audioCtx.resume();
+      } catch {}
+    }
+    setDeckFade(activeDeck, 1, 0.1);
+    try {
+      await activeDeck.el.play();
+      store.personal.playing = true;
+      store.personal.loading = false;
+      store.audio.listening = true;
+      store.audio.loading = false;
+      emit("personal");
+      emit("audio");
+    } catch {
+      loadAndPlayPersonalTrack(tr, { startAt: store.personal.elapsed || 0 });
+    }
+    return;
+  }
+  loadAndPlayPersonalTrack(tr, { startAt: store.personal.elapsed || 0 });
+}
+
+export function personalNext({ manual = true } = {}) {
+  if (!isPersonalStreamActive()) return;
+  const nextIdx = resolveNextPersonalIndex(store.personal.tracks, store.personal.currentIndex, {
+    shuffle: store.personal.shuffle,
+    repeat: store.personal.repeat,
+    manual,
+  });
+  if (nextIdx < 0) {
+    store.personal.playing = false;
+    store.personal.loading = false;
+    store.audio.listening = false;
+    store.audio.loading = false;
+    emit("personal");
+    emit("audio");
+    return;
+  }
+  store.personal.currentIndex = nextIdx;
+  loadAndPlayPersonalTrack(store.personal.tracks[nextIdx]);
+}
+
+export function personalPrev() {
+  if (!isPersonalStreamActive()) return;
+  if (store.personal.elapsed > 3 && activeDeck.el.getAttribute("src")) {
+    seekPersonal(0);
+    return;
+  }
+  const prevIdx = resolvePrevPersonalIndex(store.personal.tracks, store.personal.currentIndex, {
+    repeat: store.personal.repeat,
+  });
+  if (prevIdx < 0) return;
+  store.personal.currentIndex = prevIdx;
+  loadAndPlayPersonalTrack(store.personal.tracks[prevIdx]);
+}
+
+export function seekPersonal(seconds) {
+  if (!isPersonalStreamActive()) return;
+  const tr = getCurrentPersonalTrack();
+  if (!tr) return;
+  const dur = store.personal.duration || Number(tr.duration || 0);
+  const clamped = Math.max(0, dur > 0 ? Math.min(dur, Number(seconds) || 0) : Math.max(0, Number(seconds) || 0));
+  if (activeDeck.trackId === tr.id && activeDeck.el.readyState >= 1) {
+    try {
+      activeDeck.el.currentTime = clamped;
+    } catch {}
+  }
+  store.personal.elapsed = clamped;
+  store.audio.elapsed = clamped;
+  emit("progress");
+}
+
+/**
+ * Attach pointer click & drag scrubbing to a seekable progress bar element.
+ * Returns `{ isScrubbing: () => boolean, destroy: () => void }`.
+ */
+export function attachSeekScrub(barEl, { canSeek, getDuration, onPreview, onCommit, onCancel } = {}) {
+  let activePointerId = null;
+  let lastRatio = 0;
+  let activeDur = 0;
+  let cachedRect = null;
+
+  const ratioFromClientX = (clientX) => {
+    const rect = cachedRect || barEl.getBoundingClientRect();
+    if (rect.width <= 0) return lastRatio;
+    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  };
+
+  const finish = (commit) => {
+    if (activePointerId === null) return;
+    const pid = activePointerId;
+    activePointerId = null;
+    cachedRect = null;
+    barEl.classList.remove("is-scrubbing");
+    try {
+      if (barEl.hasPointerCapture(pid)) barEl.releasePointerCapture(pid);
+    } catch {}
+    if (commit) {
+      onCommit?.(lastRatio, activeDur);
+    } else {
+      onCancel?.();
+    }
+  };
+
+  const onPointerDown = (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    if (!canSeek?.()) return;
+    const dur = Number(getDuration?.() || 0);
+    if (dur <= 0) return;
+    e.preventDefault();
+    activePointerId = e.pointerId;
+    activeDur = dur;
+    cachedRect = barEl.getBoundingClientRect();
+    lastRatio = ratioFromClientX(e.clientX);
+    barEl.classList.add("is-scrubbing");
+    try {
+      barEl.setPointerCapture(e.pointerId);
+    } catch {}
+    onPreview?.(lastRatio, activeDur);
+  };
+
+  const onPointerMove = (e) => {
+    if (activePointerId === null || e.pointerId !== activePointerId) return;
+    lastRatio = ratioFromClientX(e.clientX);
+    onPreview?.(lastRatio, activeDur);
+  };
+
+  const onPointerUp = (e) => {
+    if (activePointerId === null || e.pointerId !== activePointerId) return;
+    lastRatio = ratioFromClientX(e.clientX);
+    finish(true);
+  };
+
+  const onPointerCancel = (e) => {
+    if (activePointerId === null || e.pointerId !== activePointerId) return;
+    finish(false);
+  };
+
+  const onLostCapture = (e) => {
+    if (activePointerId === null || e.pointerId !== activePointerId) return;
+    finish(false);
+  };
+
+  barEl.addEventListener("pointerdown", onPointerDown);
+  barEl.addEventListener("pointermove", onPointerMove);
+  barEl.addEventListener("pointerup", onPointerUp);
+  barEl.addEventListener("pointercancel", onPointerCancel);
+  barEl.addEventListener("lostpointercapture", onLostCapture);
+
+  return {
+    isScrubbing: () => activePointerId !== null,
+    destroy: () => {
+      finish(false);
+      barEl.removeEventListener("pointerdown", onPointerDown);
+      barEl.removeEventListener("pointermove", onPointerMove);
+      barEl.removeEventListener("pointerup", onPointerUp);
+      barEl.removeEventListener("pointercancel", onPointerCancel);
+      barEl.removeEventListener("lostpointercapture", onLostCapture);
+    },
+  };
+}
+
+export function jumpToPersonalIndex(index) {
+  if (!isPersonalStreamActive()) return;
+  if (index < 0 || index >= store.personal.tracks.length) return;
+  store.personal.currentIndex = index;
+  loadAndPlayPersonalTrack(store.personal.tracks[index]);
+}
+
+export function removeFromPersonalQueue(index) {
+  const { tracks, currentIndex, removedCurrent } = removePersonalTrackAt(
+    store.personal.tracks,
+    store.personal.currentIndex,
+    index,
+  );
+  store.personal.tracks = tracks;
+  store.personal.currentIndex = currentIndex;
+  if (!tracks.length) {
+    store.personal.source = null;
+    if (isPersonalStreamActive()) {
+      loadGeneration += 1;
+      clearPendingLoad();
+      resetDeck(deckA);
+      resetDeck(deckB);
+      store.personal.playing = false;
+      store.personal.loading = false;
+      store.audio.listening = false;
+      store.audio.loading = false;
+      syncPersonalProgressFromDeck();
+      emit("audio");
+      emit("progress");
+    }
+    emit("personal");
+    return;
+  }
+  if (removedCurrent && isPersonalStreamActive()) {
+    loadAndPlayPersonalTrack(tracks[currentIndex], { autoplay: store.personal.playing });
+    return;
+  }
+  emit("personal");
+}
+
+export function clearPersonalQueue() {
+  store.personal.tracks = [];
+  store.personal.currentIndex = -1;
+  store.personal.source = null;
+  if (isPersonalStreamActive()) {
+    loadGeneration += 1;
+    clearPendingLoad();
+    resetDeck(deckA);
+    resetDeck(deckB);
+    store.personal.playing = false;
+    store.personal.loading = false;
+    store.audio.listening = false;
+    store.audio.loading = false;
+    syncPersonalProgressFromDeck();
+    emit("audio");
+    emit("progress");
+  }
+  emit("personal");
+}
+
+export function togglePersonalShuffle() {
+  store.personal.shuffle = !store.personal.shuffle;
+  emit("personal");
+}
+
+export function cyclePersonalRepeat() {
+  store.personal.repeat = cycleRepeatMode(store.personal.repeat);
+  emit("personal");
+}
+
 export function startListening() {
+  if (isPersonalStreamActive()) {
+    togglePersonalPlayPause();
+    return;
+  }
   if (!store.radio.current) return;
   ensureAudioGraph(); // Must run inside click gesture to unlock AudioContext immediately
   store.audio.listening = true;
@@ -591,14 +1190,21 @@ export function stopListening() {
   clearPendingLoad();
   store.audio.listening = false;
   store.audio.loading = false;
+  store.personal.playing = false;
+  store.personal.loading = false;
   activeStreamKey = "";
   retryCount = 0;
   resetDeck(deckA);
   resetDeck(deckB);
   emit("audio");
+  if (isPersonalStreamActive()) emit("personal");
 }
 
 export function toggleListening() {
+  if (isPersonalStreamActive()) {
+    togglePersonalPlayPause();
+    return;
+  }
   if (store.audio.listening) {
     stopListening();
   } else {
@@ -627,21 +1233,27 @@ export function initAudioPlayer() {
   store.audio.muted = false;
   applyAudioVolume();
 
-  // Mid-track network error recovery while actively listening
+  // Mid-track network error recovery & personal stream track-ended auto-advance
   for (const deck of [deckA, deckB]) {
     deck.el.addEventListener("error", () => {
+      if (isPersonalStreamActive()) return;
       if (deck !== activeDeck || !store.audio.listening || activeCleanup) return;
       scheduleStreamRetry(activeStreamKey);
+    });
+    deck.el.addEventListener("ended", () => {
+      if (!isPersonalStreamActive() || deck !== activeDeck) return;
+      personalNext({ manual: false });
     });
   }
 
   // If browser resumes from background tab & AudioContext paused, keep it alive
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && store.audio.listening && store.radio.current) {
+    if (document.visibilityState === "visible" && store.audio.listening) {
       if (audioCtx && audioCtx.state === "suspended") {
         audioCtx.resume().catch(() => {});
       }
-      if (activeDeck.el.paused && !store.audio.loading) {
+      if (isPersonalStreamActive()) return;
+      if (store.radio.current && activeDeck.el.paused && !store.audio.loading) {
         const curKey = buildStreamKey(store.radio.current);
         if (curKey !== activeStreamKey) {
           loadAndSyncCurrentTrack({ fadeInSec: QUICK_FADE_SEC });
@@ -656,7 +1268,26 @@ export function initAudioPlayer() {
     }
   });
 
+  let restoredSavedStream = false;
+
+  const syncSavedStreamWithSession = () => {
+    if (isPersonalStreamActive() && !hasPersonalStreamAccess()) {
+      switchStream("live", { persist: false });
+      return;
+    }
+    if (!restoredSavedStream && loadSavedStreamId() === "personal" && hasPersonalStreamAccess()) {
+      restoredSavedStream = true;
+      if (!isPersonalStreamActive()) {
+        switchStream("personal", { persist: false });
+      }
+    }
+  };
+
+  subscribe("session", syncSavedStreamWithSession);
+  syncSavedStreamWithSession();
+
   subscribe("radio", () => {
+    if (isPersonalStreamActive()) return;
     const cur = store.radio.current;
     store.audio.duration = Number(cur?.duration || 0);
     store.audio.elapsed = computeLiveElapsedSec();
@@ -685,6 +1316,11 @@ export function initAudioPlayer() {
 
   clearInterval(progressInterval);
   progressInterval = setInterval(() => {
+    if (isPersonalStreamActive()) {
+      syncPersonalProgressFromDeck();
+      emit("progress");
+      return;
+    }
     const cur = store.radio.current;
     store.audio.duration = Number(cur?.duration || 0);
     store.audio.elapsed = computeLiveElapsedSec();

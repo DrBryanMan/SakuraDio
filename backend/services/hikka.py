@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import html
 import logging
 import re
@@ -32,6 +33,15 @@ HIKKA_SORT_MAP: dict[str, list[str]] = {
 }
 VALID_HIKKA_SEASONS = {"winter", "spring", "summer", "fall"}
 VALID_HIKKA_MEDIA_TYPES = {"tv", "movie", "ova", "ona", "special", "music"}
+VALID_HIKKA_WATCH_STATUSES = {"completed", "watching", "planned", "on_hold", "dropped"}
+
+
+class HikkaAuthError(Exception):
+    """Raised when a user's Hikka OAuth token is invalid, expired, or lacks required scopes."""
+
+
+class HikkaApiError(Exception):
+    """Raised when Hikka API fails with a non-auth HTTP or network error."""
 
 _DETAIL_CACHE_TTL_SEC = 15 * 60.0
 _DETAIL_CACHE_MAX_SIZE = 1200
@@ -313,20 +323,38 @@ async def fetch_hikka_anime_detail(
         norm["mediaType"] = (data.get("media_type") or "").strip().lower() or None
         raw_status = str(data.get("status") or "").strip().lower()
         norm["status"] = raw_status or None
-        raw_ep = data.get("episodes_total") or data.get("episodes_released")
+        raw_ep_total = data.get("episodes_total")
+        raw_ep_released = data.get("episodes_released")
         try:
-            norm["episodes"] = int(raw_ep) if raw_ep is not None and int(raw_ep) > 0 else None
+            norm["episodesTotal"] = int(raw_ep_total) if raw_ep_total is not None and int(raw_ep_total) > 0 else None
         except (TypeError, ValueError):
-            norm["episodes"] = None
+            norm["episodesTotal"] = None
+        try:
+            norm["episodesReleased"] = (
+                int(raw_ep_released) if raw_ep_released is not None and int(raw_ep_released) > 0 else None
+            )
+        except (TypeError, ValueError):
+            norm["episodesReleased"] = None
+        norm["episodes"] = norm["episodesTotal"] or norm["episodesReleased"]
         raw_score = data.get("score")
         try:
             fscore = float(raw_score) if raw_score is not None else 0.0
             norm["score"] = round(fscore, 2) if fscore > 0 else None
         except (TypeError, ValueError):
             norm["score"] = None
+        raw_scored_by = data.get("scored_by")
+        try:
+            iscored = int(raw_scored_by) if raw_scored_by is not None else 0
+            norm["scoredBy"] = iscored if iscored > 0 else None
+        except (TypeError, ValueError):
+            norm["scoredBy"] = None
+        norm["rating"] = str(data.get("rating") or "").strip().lower() or None
+        norm["synopsisUa"] = _clean_person_bio(data.get("synopsis_ua"), max_len=1400)
+        norm["synopsisEn"] = _clean_person_bio(data.get("synopsis_en"), max_len=1400)
         norm["studio"] = _extract_hikka_studio(data.get("companies"))
         norm["genres"] = _extract_hikka_genres(data.get("genres"))
         norm["hasFranchise"] = data.get("has_franchise") if isinstance(data.get("has_franchise"), bool) else None
+        norm["hikkaUrl"] = f"https://hikka.io/anime/{slug}"
         norm["source"] = "hikka"
         _cache_set_detail(slug, norm)
         return _copy_detail_payload(norm)
@@ -778,3 +806,206 @@ async def fetch_hikka_franchise(
         }
         _cache_set_franchise(cache_key, payload)
         return _copy_franchise_payload(payload)
+
+
+def _timestamp_to_iso(raw_ts: Any) -> str | None:
+    if raw_ts is None:
+        return None
+    if isinstance(raw_ts, str):
+        cleaned = raw_ts.strip()
+        return cleaned or None
+    try:
+        ts_val = int(raw_ts)
+        if ts_val <= 0:
+            return None
+        return datetime.fromtimestamp(ts_val, tz=timezone.utc).isoformat()
+    except (TypeError, ValueError, OSError, OverflowError):
+        return None
+
+
+def normalize_hikka_watch_entry(raw: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a Hikka WatchResponse into SakuraDio watch-entry fields."""
+    status_val = str(raw.get("status") or "").strip().lower()
+    anime_raw = raw.get("anime")
+    anime_brief = normalize_hikka_anime(anime_raw) if isinstance(anime_raw, dict) else None
+    try:
+        episodes = max(0, int(raw.get("episodes") or 0))
+    except (TypeError, ValueError):
+        episodes = 0
+    try:
+        score = max(0, min(10, int(raw.get("score") or 0)))
+    except (TypeError, ValueError):
+        score = 0
+    try:
+        rewatches = max(0, int(raw.get("rewatches") or 0))
+    except (TypeError, ValueError):
+        rewatches = 0
+
+    return {
+        "reference": str(raw.get("reference") or "").strip() or None,
+        "status": status_val if status_val in VALID_HIKKA_WATCH_STATUSES else None,
+        "episodes": episodes,
+        "score": score,
+        "rewatches": rewatches,
+        "note": raw.get("note") if isinstance(raw.get("note"), str) else None,
+        "startDate": raw.get("start_date"),
+        "endDate": raw.get("end_date"),
+        "created": raw.get("created"),
+        "updated": raw.get("updated"),
+        "anime": anime_brief,
+    }
+
+
+async def fetch_hikka_watch_entry(
+    slug: str,
+    access_token: str,
+    *,
+    client: httpx.AsyncClient | None = None,
+) -> dict[str, Any] | None:
+    """Fetch the authenticated user's Hikka watch entry for an anime slug. Returns None if not in list."""
+    cleaned_slug = (slug or "").strip()
+    if not cleaned_slug or not access_token:
+        return None
+    url = f"{HIKKA_BASE_URL}/watch/{cleaned_slug}"
+    headers = {**HTTP_HEADERS, "auth": access_token}
+    try:
+        if client is not None:
+            resp = await client.get(url, headers=headers)
+        else:
+            async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as own_client:
+                resp = await own_client.get(url, headers=headers)
+    except Exception as exc:
+        logger.warning("Hikka GET /watch/%s network error: %s", cleaned_slug, exc)
+        raise HikkaApiError("Помилка з'єднання з сервером Hikka") from exc
+
+    if resp.status_code == 404:
+        return None
+    if resp.status_code in (401, 403):
+        raise HikkaAuthError(f"Hikka auth rejected ({resp.status_code})")
+    if resp.status_code != 200:
+        logger.warning("Hikka GET /watch/%s failed (%s): %s", cleaned_slug, resp.status_code, resp.text[:200])
+        raise HikkaApiError(f"Hikka повернула помилку ({resp.status_code})")
+
+    data = resp.json()
+    if not isinstance(data, dict):
+        return None
+    return normalize_hikka_watch_entry(data)
+
+
+async def upsert_hikka_watch_entry(
+    slug: str,
+    access_token: str,
+    *,
+    status: str,
+    existing_entry: dict[str, Any] | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """Create or update an anime entry in the authenticated user's Hikka watchlist, preserving existing progress."""
+    cleaned_slug = (slug or "").strip()
+    norm_status = (status or "").strip().lower()
+    if not cleaned_slug:
+        raise HikkaApiError("Не вказано Hikka slug тайтлу")
+    if norm_status not in VALID_HIKKA_WATCH_STATUSES:
+        raise HikkaApiError("Некоректний статус перегляду Hikka")
+
+    body: dict[str, Any] = {"status": norm_status}
+    if existing_entry:
+        body["episodes"] = max(0, int(existing_entry.get("episodes") or 0))
+        body["rewatches"] = max(0, int(existing_entry.get("rewatches") or 0))
+        body["score"] = max(0, min(10, int(existing_entry.get("score") or 0)))
+        if existing_entry.get("note") is not None:
+            body["note"] = str(existing_entry["note"])[:2048]
+        start_iso = _timestamp_to_iso(existing_entry.get("startDate"))
+        if start_iso:
+            body["start_date"] = start_iso
+        # Clear stale end_date when resuming to 'watching', preserve for other statuses
+        if norm_status != "watching":
+            end_iso = _timestamp_to_iso(existing_entry.get("endDate"))
+            if end_iso:
+                body["end_date"] = end_iso
+
+    url = f"{HIKKA_BASE_URL}/watch/{cleaned_slug}"
+    headers = {**HTTP_HEADERS, "auth": access_token}
+    try:
+        if client is not None:
+            resp = await client.put(url, json=body, headers=headers)
+        else:
+            async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as own_client:
+                resp = await own_client.put(url, json=body, headers=headers)
+    except Exception as exc:
+        logger.warning("Hikka PUT /watch/%s network error: %s", cleaned_slug, exc)
+        raise HikkaApiError("Помилка з'єднання з сервером Hikka") from exc
+
+    if resp.status_code in (401, 403):
+        raise HikkaAuthError(f"Hikka auth rejected ({resp.status_code})")
+    if resp.status_code not in (200, 201):
+        logger.warning("Hikka PUT /watch/%s failed (%s): %s", cleaned_slug, resp.status_code, resp.text[:250])
+        raise HikkaApiError(f"Не вдалося оновити список Hikka ({resp.status_code})")
+
+    data = resp.json()
+    if not isinstance(data, dict):
+        return {"status": norm_status}
+    return normalize_hikka_watch_entry(data)
+
+
+async def fetch_hikka_user_watchlist(
+    username: str,
+    *,
+    access_token: str | None = None,
+    watch_status: str | None = None,
+    page: int = 1,
+    size: int = 50,
+    client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """Fetch paginated anime watchlist entries for a Hikka username via POST /watch/{username}/list."""
+    cleaned_user = (username or "").strip().lstrip("@")
+    if not cleaned_user:
+        raise HikkaApiError("Не вказано ім'я користувача Hikka")
+
+    safe_page = max(1, int(page or 1))
+    safe_size = max(1, min(int(size or 50), 100))
+    body: dict[str, Any] = {}
+    if watch_status:
+        norm_ws = watch_status.strip().lower()
+        if norm_ws not in VALID_HIKKA_WATCH_STATUSES:
+            raise HikkaApiError("Некоректний фільтр статусу списку Hikka")
+        body["watch_status"] = norm_ws
+
+    url = f"{HIKKA_BASE_URL}/watch/{cleaned_user}/list"
+    headers = dict(HTTP_HEADERS)
+    if access_token:
+        headers["auth"] = access_token
+
+    try:
+        if client is not None:
+            resp = await client.post(url, params={"page": str(safe_page), "size": str(safe_size)}, json=body, headers=headers)
+        else:
+            async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as own_client:
+                resp = await own_client.post(
+                    url, params={"page": str(safe_page), "size": str(safe_size)}, json=body, headers=headers
+                )
+    except Exception as exc:
+        logger.warning("Hikka POST /watch/%s/list network error: %s", cleaned_user, exc)
+        raise HikkaApiError("Помилка з'єднання з сервером Hikka") from exc
+
+    if resp.status_code in (401, 403):
+        raise HikkaAuthError(f"Hikka auth rejected ({resp.status_code})")
+    if resp.status_code == 404:
+        return {"items": [], "page": safe_page, "total": 0, "totalPages": 1, "hasNext": False}
+    if resp.status_code != 200:
+        logger.warning("Hikka POST /watch/%s/list failed (%s): %s", cleaned_user, resp.status_code, resp.text[:250])
+        raise HikkaApiError(f"Не вдалося отримати список Hikka ({resp.status_code})")
+
+    data = resp.json()
+    raw_list = [x for x in (data.get("list") or []) if isinstance(x, dict)]
+    pagination = data.get("pagination") or {}
+    items = [normalize_hikka_watch_entry(item) for item in raw_list]
+    total = int(pagination.get("total") or len(items))
+    total_pages = max(1, int(pagination.get("pages") or 1))
+    return {
+        "items": items,
+        "page": safe_page,
+        "total": total,
+        "totalPages": total_pages,
+        "hasNext": safe_page < total_pages,
+    }

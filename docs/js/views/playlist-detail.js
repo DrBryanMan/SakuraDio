@@ -18,13 +18,15 @@ import {
   moveArrayItem,
   pickRandomAvailablePlaylistTrack,
 } from "../core/playlist-logic.js";
-import { getServerNowMs, isPlaylistLiked, store, subscribe } from "../core/store.js";
+import { getServerNowMs, hasPersonalStreamAccess, isPlaylistLiked, store, subscribe } from "../core/store.js";
+import { playPersonalPlaylist } from "../core/audio.js";
 import { navigate, playlistRoute } from "../core/router.js";
 import { createFavoriteButton, createUserMentionEl, openAuthDialog } from "../components/auth-dialog.js";
 import { openConfirmDialog } from "../components/dialog.js";
 import { openOrderDialog, quickOrderTrack } from "../components/order-dialog.js";
 import {
   availabilityReason,
+  createPersonalTrackActions,
   renderAnimeTrackCards,
   renderMetaLinks,
   renderTrackStatusBadge,
@@ -181,6 +183,7 @@ export function mountPlaylistDetailView(container, playlistId) {
       h(
         "div",
         { class: "row-actions catalog-track-actions" },
+        ...createPersonalTrackActions(tr, { size: "sm" }),
         h(
           "button",
           {
@@ -495,15 +498,43 @@ export function mountPlaylistDetailView(container, playlistId) {
           h(
             "div",
             { class: "pl-hero-actions" },
+            hasPersonalStreamAccess()
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn accent",
+                    disabled: !tracks.length,
+                    title: "Слухати плейлист в особистому потоці без черг (Blossom Lotus 🪷)",
+                    onclick: () => playPersonalPlaylist(playlist, { shuffle: false }),
+                  },
+                  icon("headphones", "sm"),
+                  "🪷 Слухати плейлист",
+                )
+              : null,
+            hasPersonalStreamAccess()
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn",
+                    disabled: !tracks.length,
+                    title: "Запустити плейлист у перемішаному порядку в особистому потоці",
+                    onclick: () => playPersonalPlaylist(playlist, { shuffle: true }),
+                  },
+                  icon("shuffle", "sm"),
+                  "Перемішати",
+                )
+              : null,
             h(
               "button",
               {
                 type: "button",
-                class: "btn accent",
+                class: hasPersonalStreamAccess() ? "btn" : "btn accent",
                 disabled: !tracks.length,
                 onclick: handleOrderRandom,
               },
-              icon("shuffle", "sm"),
+              icon("musicPlus", "sm"),
               "Замовити випадковий",
             ),
             likeBtn,

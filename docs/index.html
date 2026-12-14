@@ -37,6 +37,28 @@
         if (perfMode === "lite") {
           document.documentElement.dataset.perf = "lite";
         }
+        var holidayMode = localStorage.getItem("sakuradio:holiday-mode");
+        if (holidayMode !== "off") {
+          document.documentElement.dataset.holiday = "on";
+        }
+        var holidayGarland = localStorage.getItem("sakuradio:holiday-garland");
+        document.documentElement.dataset.holidayGarland =
+          holidayGarland === "pine" || holidayGarland === "aurora" || holidayGarland === "icicles"
+            ? holidayGarland
+            : "drops";
+        var holidayTimer = localStorage.getItem("sakuradio:holiday-timer-style");
+        document.documentElement.dataset.holidayTimer =
+          holidayTimer === "classic" || holidayTimer === "divergence" ? holidayTimer : "bridge";
+        var holidayTimerCfgRaw = localStorage.getItem("sakuradio:holiday-timer-config");
+        if (
+          holidayTimerCfgRaw &&
+          holidayTimerCfgRaw.indexOf('"enabled":false') !== -1 &&
+          holidayTimerCfgRaw.indexOf('"autoSchedule":false') !== -1
+        ) {
+          document.documentElement.dataset.holidayTimerEnabled = "off";
+        } else {
+          document.documentElement.dataset.holidayTimerEnabled = "on";
+        }
         var pendingPath = sessionStorage.getItem("sakuradio:spa-redirect");
         if (pendingPath) {
           sessionStorage.removeItem("sakuradio:spa-redirect");
@@ -57,6 +79,7 @@
         premium: 1,
         settings: 1,
         share: 1,
+        partners: 1,
         profile: 1,
         u: 1,
         auth: 1,
@@ -90,7 +113,7 @@
       fontPreload.href = base + "/assets/fonts/montserrat-cyrillic-300-800.woff2";
       head.appendChild(fontPreload);
 
-      var cssFiles = ["tokens.css", "base.css", "controls.css", "shell.css", "views.css"];
+      var cssFiles = ["tokens.css", "base.css", "controls.css", "shell.css", "views.css", "holiday.css"];
       for (var j = 0; j < cssFiles.length; j++) {
         var link = document.createElement("link");
         link.rel = "stylesheet";

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import delete, desc, func, select
@@ -258,11 +258,36 @@ async def get_state_stats_summary(session: AsyncSession) -> dict[str, Any]:
         )
     ).all()
 
+    registered_users_count = int(
+        (await session.execute(select(func.count(User.id)))).scalar() or 0
+    )
+
+    week_ago = utcnow() - timedelta(days=7)
+    top_listen_row = (
+        await session.execute(
+            select(ListenLog.user_id, func.count(ListenLog.id).label("cnt"))
+            .where(ListenLog.listened_at >= week_ago)
+            .group_by(ListenLog.user_id)
+            .order_by(desc("cnt"))
+            .limit(1)
+        )
+    ).first()
+    if top_listen_row is None:
+        top_listen_row = (
+            await session.execute(
+                select(ListenLog.user_id, func.count(ListenLog.id).label("cnt"))
+                .group_by(ListenLog.user_id)
+                .order_by(desc("cnt"))
+                .limit(1)
+            )
+        ).first()
+
     user_ids = {
         uid
         for uid in [
             *(r.user_id for r in recent_req_rows),
             *(p.requested_by_user_id for p in recent_play_rows),
+            top_listen_row[0] if top_listen_row else None,
         ]
         if uid
     }
@@ -270,6 +295,15 @@ async def get_state_stats_summary(session: AsyncSession) -> dict[str, Any]:
     if user_ids:
         u_rows = (await session.execute(select(User).where(User.id.in_(user_ids)))).scalars().all()
         users_by_id = {u.id: u for u in u_rows}
+
+    top_listener = None
+    if top_listen_row and top_listen_row[0] in users_by_id:
+        tl_user = users_by_id[top_listen_row[0]]
+        top_listener = {
+            "username": tl_user.username,
+            "avatar": tl_user.avatar,
+            "tracksListened": int(top_listen_row[1] or 0),
+        }
 
     return {
         "recentRequests": [
@@ -317,6 +351,8 @@ async def get_state_stats_summary(session: AsyncSession) -> dict[str, Any]:
         ],
         "trackRequestCounts": {str(tid): int(cnt) for tid, cnt in counts_rows if tid},
         "trackPlayCounts": {str(tid): int(cnt) for tid, cnt in play_counts_rows if tid},
+        "registeredUsersCount": registered_users_count,
+        "topListener": top_listener,
     }
 
 

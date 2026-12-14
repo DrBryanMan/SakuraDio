@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -108,6 +108,8 @@ class TrackUpsertRequest(BaseModel):
     linkSpotify: str | None = Field(default=None, max_length=500)
     audioFileId: str | None = None
     animeId: str | None = None
+    mood: str | None = Field(default=None, max_length=20)
+    moodLocked: bool | None = None
 
 
 class TrackBindFileRequest(BaseModel):
@@ -172,6 +174,20 @@ class CooldownSettingsRequest(BaseModel):
     animeCooldownSeconds: int | None = Field(default=None, ge=0, le=86400)
 
 
+class NightModeSettingsRequest(BaseModel):
+    enabled: bool | None = None
+    startHour: int | None = Field(default=None, ge=0, le=23)
+    endHour: int | None = Field(default=None, ge=0, le=23)
+    transitionMinutes: int | None = Field(default=None, ge=0, le=180)
+    policy: str | None = Field(default=None, max_length=32)
+    timezone: str | None = Field(default=None, max_length=64)
+
+
+class MoodAnalyzeBatchRequest(BaseModel):
+    force: bool = False
+    limit: int = Field(default=500, ge=1, le=2000)
+
+
 class TrackCooldownRequest(BaseModel):
     remainingSeconds: int = Field(ge=0, le=86400)
 
@@ -231,3 +247,28 @@ class ActivePlaylistRequest(BaseModel):
 
 class TrackBanRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=200)
+
+
+class BetaBlossomRequest(BaseModel):
+    enabled: bool
+
+
+class HolidayTimerStyleRequest(BaseModel):
+    enabled: bool | None = None
+    style: Literal["bridge", "classic", "divergence"] | None = None
+    preset: Literal["new_year", "christmas", "st_nicholas", "spring_sakura", "halloween", "custom"] | None = None
+    targetAt: int | None = Field(default=None, ge=946_684_800_000, le=4_102_444_800_000)
+    targetLabel: str | None = Field(default=None, max_length=32)
+    celebrationText: str | None = Field(default=None, max_length=48)
+    autoSchedule: bool | None = None
+    autoLeadDays: int | None = Field(default=None, ge=1, le=30)
+    autoPresets: list[Literal["new_year", "christmas", "st_nicholas", "spring_sakura", "halloween"]] | None = None
+
+
+class HikkaWatchlistSettingsRequest(BaseModel):
+    mode: str = Field(min_length=1, max_length=16)
+
+
+class HikkaWatchlistUpdateRequest(BaseModel):
+    status: str = Field(default="planned", min_length=1, max_length=16)
+    watchlistMode: str | None = Field(default=None, max_length=16)

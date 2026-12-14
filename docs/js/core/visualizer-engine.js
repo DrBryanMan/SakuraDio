@@ -16,6 +16,19 @@ export const DEFAULT_VISUALIZER_CONFIG = Object.freeze({
   intensity: 0.9,
 });
 
+export const SEASONAL_VISUALIZER_STYLES = Object.freeze(new Set(["winterSakura", "garlandLights", "frostAurora"]));
+export const TIER1_VISUALIZER_STYLES = Object.freeze(new Set(["bars", "horizon", "prisms"]));
+
+export function getVisualizerStyleTier(styleId) {
+  if (SEASONAL_VISUALIZER_STYLES.has(styleId)) return 0;
+  return TIER1_VISUALIZER_STYLES.has(styleId) ? 1 : 2;
+}
+
+export function canUseVisualizerStyle(styleId, tierRank) {
+  const rank = typeof tierRank === "boolean" ? (tierRank ? 2 : 0) : Number(tierRank || 0);
+  return rank >= getVisualizerStyleTier(styleId);
+}
+
 export const VISUALIZER_PLACEMENTS = Object.freeze([
   {
     id: "center",
@@ -172,6 +185,30 @@ export const VISUALIZER_STYLES = Object.freeze([
     desc: "Частотні зірки, з'єднані делікатною світловою сіткою та мерехтінням",
     tech: "Triangulated Star Mesh",
   },
+  {
+    id: "winterSakura",
+    name: "Зимова Сакура",
+    tag: "Сезонний",
+    desc: "Кришталеві сніжинки й пелюстки сакури кружляють у такт басу над морозною хвилею",
+    tech: "Snow + Petals FFT",
+    seasonal: true,
+  },
+  {
+    id: "garlandLights",
+    name: "Святкова гірлянда",
+    tag: "Сезонний",
+    desc: "Нитка світлових крапель-вогників, де кожна лампочка спалахує в ритм своєї частоти",
+    tech: "Audio-Reactive Bulbs",
+    seasonal: true,
+  },
+  {
+    id: "frostAurora",
+    name: "Північне сяйво",
+    tag: "Сезонний",
+    desc: "Переливчасті зимові штори аврори з крижаними іскрами на високих нотах",
+    tech: "Iridescent Aurora FFT",
+    seasonal: true,
+  },
 ]);
 
 export const VISUALIZER_CURATED_PRESETS = Object.freeze([
@@ -271,6 +308,30 @@ export const VISUALIZER_CURATED_PRESETS = Object.freeze([
     style: "pills",
     tag: "Апгрейд стандарту",
   },
+  {
+    id: "curated-winter-sakura",
+    title: "Зимова Сакура (Сезонний)",
+    subtitle: "Сніжинки та рожеві пелюстки кружляють у плеєрі — безкоштовно на свята",
+    placement: "center",
+    style: "winterSakura",
+    tag: "❄️ Сезонний",
+  },
+  {
+    id: "curated-garland-lights",
+    title: "Святкова гірлянда (Сезонний)",
+    subtitle: "Вогники гірлянди переливаються й гойдаються синхронно з частотами треку",
+    placement: "center",
+    style: "garlandLights",
+    tag: "❄️ Сезонний",
+  },
+  {
+    id: "curated-frost-aurora",
+    title: "Північне сяйво (Сезонний)",
+    subtitle: "М'які стрічки зимової аврори та кришталеві іскри на високих частотах",
+    placement: "backdrop",
+    style: "frostAurora",
+    tag: "❄️ Сезонний",
+  },
 ]);
 
 export const PREVIEW_MOODS = Object.freeze([
@@ -321,9 +382,19 @@ export function getVisualizerConfig() {
   }
 }
 
-export function getEffectiveVisualizerConfig(hasPremium) {
-  if (!hasPremium) return { ...DEFAULT_VISUALIZER_CONFIG };
-  return getVisualizerConfig();
+export function getEffectiveVisualizerConfig(access) {
+  const rank = typeof access === "boolean" ? (access ? 2 : 0) : Number(access || 0);
+  const cfg = getVisualizerConfig();
+  if (rank < 1) {
+    if (SEASONAL_VISUALIZER_STYLES.has(cfg.style)) {
+      return { ...DEFAULT_VISUALIZER_CONFIG, style: cfg.style, intensity: cfg.intensity };
+    }
+    return { ...DEFAULT_VISUALIZER_CONFIG };
+  }
+  if (!canUseVisualizerStyle(cfg.style, rank)) {
+    return { ...cfg, style: DEFAULT_VISUALIZER_CONFIG.style };
+  }
+  return cfg;
 }
 
 function emitVisualizerChange(cfg) {
@@ -648,6 +719,7 @@ export function buildVisualizerPalette(hueDeg, isLight) {
 
 const particlePools = new WeakMap();
 const sakuraPools = new WeakMap();
+const winterPools = new WeakMap();
 const vuStates = new WeakMap();
 const pulseStates = new WeakMap();
 
@@ -711,6 +783,73 @@ function getPulseState(keyObj) {
   }
   return st;
 }
+
+function getWinterParticles(keyObj) {
+  if (!keyObj) return [];
+  let arr = winterPools.get(keyObj);
+  if (!arr) {
+    arr = Array.from({ length: 26 }, (_, i) => ({
+      x: (i + Math.random()) / 26,
+      y: Math.random(),
+      vx: 0.03 + Math.random() * 0.055,
+      vy: 0.07 + Math.random() * 0.12,
+      size: 2.2 + Math.random() * 2.8,
+      angle: Math.random() * Math.PI * 2,
+      spin: (Math.random() - 0.5) * 1.9,
+      phase: Math.random() * Math.PI * 2,
+      isPetal: i % 5 < 2,
+    }));
+    winterPools.set(keyObj, arr);
+  }
+  return arr;
+}
+
+const SQRT3_HALF = 0.8660254037844386;
+
+function drawSnowflakeCrystal(ctx, x, y, r, angle) {
+  const c0 = Math.cos(angle) * r;
+  const s0 = Math.sin(angle) * r;
+  const c1 = 0.5 * c0 - SQRT3_HALF * s0;
+  const s1 = SQRT3_HALF * c0 + 0.5 * s0;
+  const c2 = -0.5 * c0 - SQRT3_HALF * s0;
+  const s2 = SQRT3_HALF * c0 - 0.5 * s0;
+  ctx.beginPath();
+  ctx.moveTo(x - c0, y - s0);
+  ctx.lineTo(x + c0, y + s0);
+  ctx.moveTo(x - c1, y - s1);
+  ctx.lineTo(x + c1, y + s1);
+  ctx.moveTo(x - c2, y - s2);
+  ctx.lineTo(x + c2, y + s2);
+  ctx.stroke();
+}
+
+function drawFourPointSparkle(ctx, x, y, r) {
+  const inner = r * 0.28;
+  ctx.beginPath();
+  ctx.moveTo(x, y - r);
+  ctx.quadraticCurveTo(x + inner, y - inner, x + r, y);
+  ctx.quadraticCurveTo(x + inner, y + inner, x, y + r);
+  ctx.quadraticCurveTo(x - inner, y + inner, x - r, y);
+  ctx.quadraticCurveTo(x - inner, y - inner, x, y - r);
+  ctx.closePath();
+  ctx.fill();
+}
+
+const GARLAND_BULB_RGB_DARK = [
+  "rgb(255,224,138)", // warm champagne gold
+  "rgb(255,146,199)", // winter sakura
+  "rgb(147,221,255)", // frost crystal
+  "rgb(255,196,128)", // soft amber
+];
+const GARLAND_BULB_RGB_LIGHT = [
+  "rgb(208,132,0)",   // rich gold
+  "rgb(214,58,128)",  // deep sakura
+  "rgb(14,132,199)",  // crisp frost blue
+  "rgb(217,108,22)",  // warm amber
+];
+const GARLAND_BX = new Float32Array(24);
+const GARLAND_BY = new Float32Array(24);
+const GARLAND_VAL = new Float32Array(24);
 
 function drawPetalShape(ctx, x, y, size, angle) {
   ctx.save();
@@ -1031,6 +1170,99 @@ function drawCoverHalo(ctx, w, h, style, pal, alpha, isIdle, frame, cx, baseR, d
     return;
   }
 
+  if (style === "winterSakura") {
+    const items = getWinterParticles(canvas);
+    const wind = 0.65 + frame.bass * 1.65 + frame.beatPulse * 1.25;
+    const petalCol = pal.bright(1);
+    const snowCol = pal.isLight ? "rgb(14,132,199)" : "rgb(224,245,255)";
+    ctx.lineWidth = 1.1;
+    ctx.strokeStyle = snowCol;
+    ctx.fillStyle = petalCol;
+    for (let i = 0; i < Math.min(16, items.length); i++) {
+      const p = items[i];
+      p.x = (p.x + (0.12 + p.vx * 0.7) * dt * wind) % 1;
+      p.phase += (0.55 + p.vx * 2.1) * dt;
+      p.angle += p.spin * dt * (0.85 + wind * 0.4);
+      const dist = baseR + 4 + p.x * 26;
+      const px = cx + Math.cos(p.phase) * dist;
+      const py = cy + Math.sin(p.phase) * dist;
+      const fade = Math.sin(p.x * Math.PI);
+      if (p.isPetal) {
+        ctx.globalAlpha = Math.min(1, alpha * fade);
+        drawPetalShape(ctx, px, py, p.size * 0.75, p.angle);
+      } else {
+        ctx.globalAlpha = Math.min(1, alpha * fade * (pal.isLight ? 0.9 : 0.95));
+        drawSnowflakeCrystal(ctx, px, py, p.size * 0.85, p.angle);
+      }
+    }
+    ctx.globalAlpha = 1;
+    return;
+  }
+
+  if (style === "garlandLights") {
+    const bulbs = 12;
+    const r = baseR + 9;
+    const rgbCols = pal.isLight ? GARLAND_BULB_RGB_LIGHT : GARLAND_BULB_RGB_DARK;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.strokeStyle = pal.isLight ? "rgb(100,116,139)" : "rgb(226,232,240)";
+    ctx.globalAlpha = alpha * (pal.isLight ? 0.35 : 0.3);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    for (let i = 0; i < bulbs; i++) {
+      const a = (i / bulbs) * Math.PI * 2 + frame.time * 0.25;
+      const val = sampleArray(frame.bins, (i % 6) / 6);
+      const bx = cx + Math.cos(a) * (r + val * 5);
+      const by = cy + Math.sin(a) * (r + val * 5);
+      const col = rgbCols[i % rgbCols.length];
+      const haloR = 5.5 + val * 7 + frame.beatPulse * 2.5;
+      ctx.fillStyle = col;
+      // Outer + inner concentric glow (zero createRadialGradient allocations per frame)
+      ctx.globalAlpha = Math.min(1, alpha * (0.14 + val * 0.16));
+      ctx.beginPath();
+      ctx.arc(bx, by, haloR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = Math.min(1, alpha * (0.34 + val * 0.28));
+      ctx.beginPath();
+      ctx.arc(bx, by, haloR * 0.52, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = Math.min(1, alpha * 1.15);
+      ctx.beginPath();
+      ctx.arc(bx, by, 1.8 + val * 1.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    return;
+  }
+
+  if (style === "frostAurora") {
+    const ribbons = 3;
+    const pts = 32;
+    for (let k = 0; k < ribbons; k++) {
+      ctx.beginPath();
+      for (let i = 0; i <= pts; i++) {
+        const u = i / pts;
+        const a = u * Math.PI * 2 + frame.time * (0.35 + k * 0.14);
+        const val = sampleArray(frame.bins, Math.abs(u * 2 - 1) * 0.85);
+        const rr = baseR + 5 + k * 4.5 + val * (10 + k * 3) + Math.sin(u * Math.PI * 6 + frame.time * 2 + k) * 2.5;
+        const x = cx + Math.cos(a) * rr;
+        const y = cy + Math.sin(a) * rr;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+      ctx.strokeStyle =
+        k === 0
+          ? pal.bright(alpha * 0.78)
+          : k === 1
+          ? (pal.isLight ? `rgba(14,132,199,${(alpha * 0.6).toFixed(3)})` : `rgba(125,211,252,${(alpha * 0.65).toFixed(3)})`)
+          : (pal.isLight ? `rgba(208,132,0,${(alpha * 0.5).toFixed(3)})` : `rgba(253,230,138,${(alpha * 0.52).toFixed(3)})`);
+      ctx.lineWidth = 2 - k * 0.35;
+      ctx.stroke();
+    }
+    return;
+  }
+
   const spokes = style === "led" ? 20 : style === "dots" ? 24 : 32;
   if (style === "silk" || style === "horizon" || style === "oscilloscope") {
     ctx.beginPath();
@@ -1226,6 +1458,79 @@ function drawProgressEdge(ctx, w, h, style, pal, alpha, isIdle, frame, progress0
       ctx.fillStyle = pal.bright(alpha * 0.9);
       ctx.fill();
     }
+  } else if (style === "winterSakura") {
+    const items = getWinterParticles(canvas);
+    const wind = 0.7 + frame.bass * 1.5;
+    ctx.fillStyle = pal.bright(1);
+    ctx.strokeStyle = pal.isLight ? "rgb(14,132,199)" : "rgb(224,245,255)";
+    ctx.lineWidth = 1;
+    for (let i = 0; i < Math.min(18, items.length); i++) {
+      const p = items[i];
+      p.x = (p.x + p.vx * dt * wind) % 1;
+      p.phase += 1.8 * dt;
+      p.angle += p.spin * dt;
+      const px = p.x * splitX;
+      const py = 3 + ((p.y + Math.sin(p.phase) * 0.14 + 1) % 1) * Math.max(1, h - 6);
+      if (p.isPetal) {
+        ctx.globalAlpha = Math.min(1, alpha * 0.9);
+        drawPetalShape(ctx, px, py, p.size * 0.72, p.angle);
+      } else {
+        ctx.globalAlpha = Math.min(1, alpha * (pal.isLight ? 0.85 : 0.9));
+        drawSnowflakeCrystal(ctx, px, py, p.size * 0.8, p.angle);
+      }
+    }
+    ctx.globalAlpha = 1;
+  } else if (style === "garlandLights") {
+    const rgbCols = pal.isLight ? GARLAND_BULB_RGB_LIGHT : GARLAND_BULB_RGB_DARK;
+    const count = Math.max(8, Math.floor(splitX / 24));
+    ctx.beginPath();
+    for (let i = 0; i <= count * 2; i++) {
+      const u = i / (count * 2);
+      const x = u * splitX;
+      const y = 3.5 + Math.abs(Math.sin(u * Math.PI * Math.max(2, Math.round(count / 4)))) * 4.5;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = pal.isLight ? "rgb(100,116,139)" : "rgb(226,232,240)";
+    ctx.globalAlpha = alpha * (pal.isLight ? 0.42 : 0.35);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    for (let i = 0; i < count; i++) {
+      const u = (i + 0.5) / count;
+      const val = sampleArray(frame.bins, u * 0.9);
+      const x = u * splitX;
+      const y = Math.min(Math.max(2, h - 2), 4 + val * Math.max(2, h - 8));
+      ctx.fillStyle = rgbCols[i % rgbCols.length];
+      ctx.globalAlpha = Math.min(1, alpha * (0.25 + val * 0.35));
+      ctx.beginPath();
+      ctx.arc(x, y, 3.8 + val * 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = Math.min(1, alpha * 1.1);
+      ctx.beginPath();
+      ctx.arc(x, y, 1.5 + val * 1.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  } else if (style === "frostAurora") {
+    const aurG = ctx.createLinearGradient(0, 0, splitX, 0);
+    aurG.addColorStop(0, pal.primary(alpha * 0.72));
+    aurG.addColorStop(0.5, pal.isLight ? `rgba(14,132,199,${(alpha * 0.65).toFixed(3)})` : `rgba(125,211,252,${(alpha * 0.72).toFixed(3)})`);
+    aurG.addColorStop(1, pal.isLight ? `rgba(208,132,0,${(alpha * 0.72).toFixed(3)})` : `rgba(253,230,138,${(alpha * 0.78).toFixed(3)})`);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    const pts = 32;
+    for (let i = 0; i <= pts; i++) {
+      const u = i / pts;
+      const val = sampleArray(frame.bins, u * 0.88);
+      const y = 3 + val * (h - 5) + Math.sin(u * Math.PI * 5 + frame.time * 2.4) * 2;
+      ctx.lineTo(u * splitX, Math.max(2, Math.min(h - 1, y)));
+    }
+    ctx.lineTo(splitX, 0);
+    ctx.closePath();
+    ctx.fillStyle = aurG;
+    ctx.fill();
+    ctx.fillStyle = pal.isLight ? `rgba(208,132,0,${alpha.toFixed(3)})` : `rgba(255,255,255,${Math.min(1, alpha * 1.1).toFixed(3)})`;
+    drawFourPointSparkle(ctx, Math.max(3, splitX - 2), 4 + frame.high * 4, 2.8 + frame.beatPulse * 1.8);
   } else if (style === "aura") {
     const auraG = ctx.createLinearGradient(0, 0, 0, h);
     auraG.addColorStop(0, pal.primary(alpha * (0.45 + frame.bass * 0.45)));
@@ -1961,6 +2266,225 @@ export function drawVisualizerFrame(
         ctx.fillStyle = val > 0.62 && !palette.isLight ? "#ffffff" : palette.bright(Math.min(1, clampedAlpha * 1.1));
         ctx.fill();
       }
+      break;
+    }
+
+    case "winterSakura": {
+      // Soft frost-to-sakura undulating horizon ribbon along the base
+      const pts = 36;
+      const waveH = h * (placement === "backdrop" ? 0.56 : 0.66);
+      ctx.beginPath();
+      ctx.moveTo(padX, h);
+      for (let i = 0; i <= pts; i++) {
+        const u = i / pts;
+        const val = sampleArray(frame.bins, u * 0.88);
+        const y = h - Math.max(3, val * waveH + Math.sin(u * Math.PI * 4 + frame.time * 1.9) * 2.5);
+        ctx.lineTo(padX + u * drawW, y);
+      }
+      ctx.lineTo(padX + drawW, h);
+      ctx.closePath();
+      const baseG = ctx.createLinearGradient(0, h - waveH, 0, h);
+      baseG.addColorStop(0, palette.isLight ? `rgba(14,132,199,${(clampedAlpha * 0.34).toFixed(3)})` : `rgba(186,230,253,${(clampedAlpha * 0.42).toFixed(3)})`);
+      baseG.addColorStop(0.55, palette.primary(clampedAlpha * 0.26));
+      baseG.addColorStop(1, palette.primary(0.03));
+      ctx.fillStyle = baseG;
+      ctx.fill();
+
+      // Swirling snow crystals + pink sakura petals accelerated by bass & beats
+      const items = getWinterParticles(canvas);
+      const wind = 0.6 + frame.bass * 1.65 + frame.beatPulse * 1.35;
+      const petalBright = palette.bright(1);
+      const petalPrimary = palette.primary(1);
+      const snowStroke = palette.isLight ? "rgb(14,132,199)" : "rgb(232,247,255)";
+      ctx.strokeStyle = snowStroke;
+      ctx.lineWidth = 1.05;
+      for (let i = 0; i < items.length; i++) {
+        const p = items[i];
+        p.x += p.vx * dt * wind;
+        p.y += p.vy * dt * (0.65 + frame.mid * 0.9);
+        p.phase += (1.1 + frame.mid * 1.6) * dt;
+        p.angle += p.spin * dt * (0.75 + frame.bass * 0.85);
+        if (p.x > 1.05) p.x = -0.05;
+        if (p.y > 1.08) {
+          p.y = -0.06;
+          p.x = Math.random();
+        }
+        const px = padX + p.x * drawW;
+        const py = p.y * h + Math.sin(p.phase) * 3;
+        const energy = sampleArray(frame.bins, Math.min(1, Math.max(0, p.x)) * 0.9);
+        const sc = (0.78 + energy * 0.48) * (isCompact ? 0.82 : 1);
+        const pAlpha = Math.min(1, clampedAlpha * (0.55 + energy * 0.55));
+        if (p.isPetal) {
+          ctx.fillStyle = i % 2 === 0 ? petalBright : petalPrimary;
+          ctx.globalAlpha = i % 2 === 0 ? pAlpha : pAlpha * 0.92;
+          drawPetalShape(ctx, px, py, p.size * 1.05 * sc, p.angle);
+        } else {
+          ctx.globalAlpha = pAlpha;
+          drawSnowflakeCrystal(ctx, px, py, p.size * 1.08 * sc, p.angle);
+        }
+      }
+      ctx.globalAlpha = 1;
+      break;
+    }
+
+    case "garlandLights": {
+      const rgbCols = palette.isLight ? GARLAND_BULB_RGB_LIGHT : GARLAND_BULB_RGB_DARK;
+      const bulbCount = Math.max(9, Math.min(19, Math.floor(drawW / 28)));
+      const scallops = Math.max(2, Math.round(bulbCount / 5));
+      const wireTop = Math.max(3, h * 0.14);
+      const wireSag = Math.min(12, h * 0.28);
+
+      const evalWireY = (u) => {
+        const seg = (u * scallops) % 1;
+        return wireTop + Math.sin(seg * Math.PI) * wireSag;
+      };
+
+      // Delicate silky catenary wire
+      ctx.beginPath();
+      const wireSteps = 48;
+      for (let i = 0; i <= wireSteps; i++) {
+        const u = i / wireSteps;
+        const x = padX + u * drawW;
+        const y = evalWireY(u);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = palette.isLight ? "rgb(71,85,105)" : "rgb(226,232,240)";
+      ctx.globalAlpha = clampedAlpha * (palette.isLight ? 0.45 : 0.34);
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+
+      // Precompute bulb positions into reusable typed arrays and batch ALL filaments into 1 stroke() pass
+      const maxDrop = Math.max(7, h * 0.34);
+      ctx.beginPath();
+      for (let i = 0; i < bulbCount; i++) {
+        const u = (i + 0.5) / bulbCount;
+        const val = sampleArray(frame.bins, u * 0.92);
+        const ax = padX + u * drawW;
+        const ay = evalWireY(u);
+        const dropLen = (4 + (i % 3) * 2.2) * (isCompact ? 0.72 : 1) + val * maxDrop * 0.42;
+        const sway = Math.sin(frame.time * 2.3 + i * 0.9) * (1.2 + val * 3.4);
+        const bx = ax + sway;
+        const by = Math.max(2, Math.min(h - 3, ay + dropLen));
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by - 2);
+        GARLAND_BX[i] = bx;
+        GARLAND_BY[i] = by;
+        GARLAND_VAL[i] = val;
+      }
+      ctx.strokeStyle = palette.isLight ? "rgb(100,116,139)" : "rgb(255,244,218)";
+      ctx.globalAlpha = clampedAlpha * (palette.isLight ? 0.42 : 0.36);
+      ctx.lineWidth = 0.85;
+      ctx.stroke();
+
+      // Audio-reactive glow drops using layered translucent discs (zero per-bulb allocations)
+      const haloScale = isCompact ? 0.8 : 1;
+      const coreScale = isCompact ? 0.85 : 1;
+      for (let i = 0; i < bulbCount; i++) {
+        const bx = GARLAND_BX[i];
+        const by = GARLAND_BY[i];
+        const val = GARLAND_VAL[i];
+        const haloR = (6 + val * 11 + frame.beatPulse * 3.5) * haloScale;
+        ctx.fillStyle = rgbCols[i % rgbCols.length];
+
+        ctx.globalAlpha = Math.min(1, clampedAlpha * (0.11 + val * 0.14));
+        ctx.beginPath();
+        ctx.arc(bx, by, haloR, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.globalAlpha = Math.min(1, clampedAlpha * (0.26 + val * 0.24));
+        ctx.beginPath();
+        ctx.arc(bx, by, haloR * 0.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        const coreR = (1.9 + val * 1.45) * coreScale;
+        ctx.globalAlpha = Math.min(1, clampedAlpha * (0.85 + val * 0.35));
+        ctx.beginPath();
+        ctx.arc(bx, by, coreR, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (!palette.isLight && val > 0.35) {
+          ctx.fillStyle = "#ffffff";
+          ctx.globalAlpha = Math.min(1, 0.55 + val * 0.4);
+          ctx.beginPath();
+          ctx.arc(bx - coreR * 0.28, by - coreR * 0.28, coreR * 0.36, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.globalAlpha = 1;
+      break;
+    }
+
+    case "frostAurora": {
+      const ribbons = Math.max(18, Math.min(34, Math.floor(drawW / 16)));
+      const rw = drawW / ribbons;
+      const isL = palette.isLight;
+
+      // 3 shared vertical aurora gradients instead of 34 per-ribbon gradients/frame (~11x fewer allocations)
+      const makeCurtainGrad = (topCol, midCol) => {
+        const g = ctx.createLinearGradient(0, 0, 0, h);
+        g.addColorStop(0, topCol);
+        g.addColorStop(0.48, midCol);
+        g.addColorStop(1, palette.primary(0.02));
+        return g;
+      };
+      const curtainGrads = [
+        makeCurtainGrad(
+          isL ? "rgba(14,132,199,0.14)" : "rgba(125,211,252,0.18)",
+          palette.primary(0.85),
+        ),
+        makeCurtainGrad(
+          isL ? "rgba(208,132,0,0.14)" : "rgba(253,230,138,0.18)",
+          isL ? "rgba(14,132,199,0.78)" : "rgba(103,232,249,0.82)",
+        ),
+        makeCurtainGrad(
+          isL ? "rgba(208,132,0,0.14)" : "rgba(253,230,138,0.18)",
+          palette.primary(0.82),
+        ),
+      ];
+
+      // Vertical iridescent Northern Lights curtains driven by FFT + wave phase
+      for (let i = 0; i < ribbons; i++) {
+        const u = i / Math.max(1, ribbons - 1);
+        const val = sampleArray(frame.bins, u * 0.9);
+        const drift = Math.sin(u * Math.PI * 3.5 + frame.time * 1.4) * 0.5 + 0.5;
+        const rh = Math.max(h * 0.24, (0.28 + val * 0.68 + drift * 0.14) * h);
+        const x = padX + i * rw;
+        const topY = bottomAnchored ? h - rh : (h - rh) * 0.5;
+
+        ctx.fillStyle = curtainGrads[i % 2 === 1 ? 1 : i % 3 === 0 ? 0 : 2];
+        ctx.globalAlpha = Math.min(1, clampedAlpha * (0.36 + val * 0.52));
+        ctx.fillRect(x - rw * 0.35, topY, rw * 1.7, rh);
+      }
+      ctx.globalAlpha = 1;
+
+      // Luminous shimmering aurora crest + high-frequency frost star glints
+      ctx.beginPath();
+      const crestPts = 40;
+      for (let i = 0; i <= crestPts; i++) {
+        const u = i / crestPts;
+        const val = sampleArray(frame.bins, u * 0.9);
+        const x = padX + u * drawW;
+        const y = h - Math.max(4, (0.22 + val * 0.62) * h) + Math.sin(u * Math.PI * 4 + frame.time * 1.8) * 3;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = isL ? "rgb(14,132,199)" : "rgb(224,247,255)";
+      ctx.globalAlpha = clampedAlpha * (isL ? 0.65 : 0.78);
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      ctx.fillStyle = isL ? "rgb(208,132,0)" : "rgb(255,248,220)";
+      ctx.globalAlpha = Math.min(1, clampedAlpha * (isL ? 0.95 : 1.1));
+      for (let i = 1; i < ribbons; i += 3) {
+        const u = i / ribbons;
+        const val = sampleArray(frame.bins, u * 0.9);
+        if (val < 0.38) continue;
+        const sx = padX + u * drawW;
+        const sy = Math.max(4, h - (0.26 + val * 0.62) * h);
+        drawFourPointSparkle(ctx, sx, sy, 2.2 + val * 2.6 + frame.beatPulse * 1.2);
+      }
+      ctx.globalAlpha = 1;
       break;
     }
   }

@@ -142,6 +142,9 @@ async def session_info(
     res: dict = {
         "isAdmin": is_admin,
         "isPremium": is_premium,
+        "betaFreeBlossom": radio_engine.beta_free_blossom,
+        "holidayTimerStyle": radio_engine.holiday_timer_style,
+        "holidayTimer": radio_engine.get_holiday_timer_config(),
         "authMode": mode if payload else "none",
         "csrfToken": csrf_token,
         "requiresUsername": bool(settings.admin_username),

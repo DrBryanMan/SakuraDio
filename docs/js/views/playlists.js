@@ -1,60 +1,75 @@
 /** Playlists Directory view (/playlists): Official, Community, My, and Liked playlists + Active Broadcast banner. */
 
 import { debounce, h, icon } from "../core/dom.js";
-import { fetchPlaylistsApi, togglePlaylistLikeApi } from "../core/api.js";
+import { fetchPlaylistDetailApi, fetchPlaylistsApi, togglePlaylistLikeApi } from "../core/api.js";
+import { playPersonalPlaylist } from "../core/audio.js";
 import { formatTotalDuration } from "../core/playlist-logic.js";
-import { isPlaylistLiked, store, subscribe } from "../core/store.js";
+import { hasPersonalStreamAccess, isPlaylistLiked, store, subscribe } from "../core/store.js";
 import { navigate, playlistRoute, routeHref } from "../core/router.js";
 import { createUserMentionEl, openAuthDialog } from "../components/auth-dialog.js";
 import {
   createPlaylistCoverEl,
   openPlaylistFormDialog,
 } from "../components/playlist-picker.js";
+import {
+  createViewModeSwitcher,
+  loadViewMode,
+  saveViewMode,
+} from "../components/view-mode-switcher.js";
 import { showToast } from "../components/toast.js";
+
+export const LS_PLAYLISTS_VIEW_MODE = "sakuradio:playlists-view-mode";
 
 /**
  * Reusable Fluent Playlist Card (shared by /playlists and /profile).
+ * Supports 3 view modes: "compact" (Variant A), "list" (Variant C), "cards" (Variant V4).
  */
-export function createPlaylistCardEl(pl, { onChanged = null } = {}) {
+export function createPlaylistCardEl(pl, { onChanged = null, viewMode = "compact" } = {}) {
+  const mode = viewMode === "list" || viewMode === "cards" ? viewMode : "compact";
   const isParticipant = Boolean(store.session.user);
   const liked = isParticipant && (isPlaylistLiked(pl.id) || Boolean(pl.isLiked));
   const likesCount = Number(pl.likesCount || 0);
   const isActiveLive = Boolean(pl.isActiveBroadcast || store.radio.activePlaylist?.id === pl.id);
+  const tracksCount = Number(pl.tracksCount || 0);
+  const durationText = formatTotalDuration(pl.totalDuration);
+  const statsText = `${tracksCount} трек. · ${durationText}`;
 
-  const likeBtn = h(
-    "button",
-    {
-      type: "button",
-      class: `btn subtle sm pl-like-btn${liked ? " is-liked" : ""}${!isParticipant ? " is-guest" : ""}`,
-      "aria-pressed": String(liked),
-      title: !isParticipant
-        ? "Увійдіть, щоб вподобати плейлист"
-        : liked
-        ? "Прибрати вподобання"
-        : "Вподобати плейлист",
-      onclick: async (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (!store.session.user) {
-          openAuthDialog({
-            initialTab: "login",
-            reason: "Увійдіть у профіль учасника, щоб вподобувати й зберігати плейлисти.",
-          });
-          return;
-        }
-        try {
-          const res = await togglePlaylistLikeApi(pl.id);
-          pl.isLiked = Boolean(res?.isLiked);
-          if (typeof res?.likesCount === "number") pl.likesCount = res.likesCount;
-          if (typeof onChanged === "function") onChanged();
-        } catch (err) {
-          showToast(err.message || "Не вдалося оновити вподобання", "err");
-        }
-      },
-    },
-    icon(liked ? "heartFilled" : "heart", "sm"),
-    h("span", { class: "num" }, String(likesCount)),
-  );
+  const likeBtn = pl.isPublic
+    ? h(
+        "button",
+        {
+          type: "button",
+          class: `btn subtle sm pl-like-btn${liked ? " is-liked" : ""}${!isParticipant ? " is-guest" : ""}`,
+          "aria-pressed": String(liked),
+          title: !isParticipant
+            ? "Увійдіть, щоб вподобати плейлист"
+            : liked
+            ? "Прибрати вподобання"
+            : "Вподобати плейлист",
+          onclick: async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!store.session.user) {
+              openAuthDialog({
+                initialTab: "login",
+                reason: "Увійдіть у профіль учасника, щоб вподобувати й зберігати плейлисти.",
+              });
+              return;
+            }
+            try {
+              const res = await togglePlaylistLikeApi(pl.id);
+              pl.isLiked = Boolean(res?.isLiked);
+              if (typeof res?.likesCount === "number") pl.likesCount = res.likesCount;
+              if (typeof onChanged === "function") onChanged();
+            } catch (err) {
+              showToast(err.message || "Не вдалося оновити вподобання", "err");
+            }
+          },
+        },
+        icon(liked ? "heartFilled" : "heart", "sm"),
+        h("span", { class: "num" }, String(likesCount)),
+      )
+    : null;
 
   const authorEl = pl.ownerUsername
     ? createUserMentionEl(pl.ownerUsername, pl.ownerUsername)
@@ -62,51 +77,203 @@ export function createPlaylistCardEl(pl, { onChanged = null } = {}) {
     ? h("span", { class: "pl-official-author" }, "SakuraDio")
     : null;
 
+  const canPersonalPlay = hasPersonalStreamAccess() && tracksCount > 0;
+  const triggerPersonalPlay = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await fetchPlaylistDetailApi(pl.id);
+      if (res?.item) {
+        playPersonalPlaylist(res.item, { shuffle: false });
+      }
+    } catch (err) {
+      showToast(err.message || "Не вдалося запустити плейлист", "err");
+    } finally {
+      if (btn.isConnected) btn.disabled = false;
+    }
+  };
+
+  const personalPlayBtn = canPersonalPlay
+    ? h(
+        "button",
+        {
+          type: "button",
+          class: "btn subtle sm icon-only personal-play-btn",
+          title: "🪷 Слухати плейлист в особистому потоці (Blossom Lotus)",
+          "aria-label": `Слухати «${pl.title}» в особистому потоці`,
+          onclick: triggerPersonalPlay,
+        },
+        icon("play", "sm"),
+      )
+    : null;
+
+  const openPlaylist = (e) => {
+    e.preventDefault();
+    navigate(playlistRoute(pl.id));
+  };
+
+  const titleLink = h(
+    "a",
+    {
+      href: routeHref(playlistRoute(pl.id)),
+      class: "pl-card-title",
+      title: pl.title,
+      onclick: openPlaylist,
+    },
+    pl.title,
+  );
+
+  const officialBadge = pl.isOfficial
+    ? h("span", { class: "badge accent" }, icon("star", "sm"), "Офіційний")
+    : null;
+  const privateBadge = !pl.isPublic
+    ? h("span", { class: "badge" }, icon("lock", "sm"), "Приватний")
+    : null;
+  const livePill = isActiveLive
+    ? h("span", { class: "live-pill pl-card-live" }, icon("radio", "sm"), "В ЕТЕРІ")
+    : null;
+
+  const cardAttrs = {
+    class: `card pl-card is-view-${mode}${isActiveLive ? " is-live-broadcast" : ""}`,
+    onclick: (e) => {
+      if (e.target instanceof Element && e.target.closest("a, button")) return;
+      navigate(playlistRoute(pl.id));
+    },
+  };
+
+  if (mode === "list") {
+    return h(
+      "article",
+      cardAttrs,
+      h(
+        "a",
+        {
+          href: routeHref(playlistRoute(pl.id)),
+          class: "pl-card-cover-link pl-cover-stack",
+          tabindex: "-1",
+          "aria-hidden": "true",
+          onclick: openPlaylist,
+        },
+        createPlaylistCoverEl(pl, "list-cover"),
+      ),
+      h(
+        "div",
+        { class: "pl-card-body" },
+        h(
+          "div",
+          { class: "pl-card-top" },
+          titleLink,
+          isActiveLive
+            ? h("span", { class: "live-pill pl-card-live-inline" }, icon("radio", "sm"), "В ЕТЕРІ")
+            : null,
+          officialBadge,
+          privateBadge,
+        ),
+        pl.description ? h("p", { class: "pl-card-desc" }, pl.description) : null,
+        h(
+          "div",
+          { class: "pl-card-sub-row" },
+          authorEl ? h("span", { class: "pl-card-author truncate" }, authorEl) : null,
+          h("span", { class: "pl-card-stats-mobile num" }, statsText),
+        ),
+      ),
+      h(
+        "div",
+        { class: "pl-card-list-stats num" },
+        h("strong", null, `${tracksCount} трек.`),
+        h("span", null, durationText),
+      ),
+      h(
+        "div",
+        { class: "pl-card-list-actions" },
+        personalPlayBtn,
+        likeBtn,
+        h("span", { class: "pl-card-chev", "aria-hidden": "true" }, icon("chevronRight", "sm")),
+      ),
+    );
+  }
+
+  if (mode === "cards") {
+    const playFab = canPersonalPlay
+      ? h(
+          "button",
+          {
+            type: "button",
+            class: "pl-card-play-fab",
+            title: "🪷 Слухати плейлист в особистому потоці (Blossom Lotus)",
+            "aria-label": `Слухати «${pl.title}» в особистому потоці`,
+            onclick: triggerPersonalPlay,
+          },
+          icon("play", "sm"),
+        )
+      : h("span", { class: "pl-card-play-fab", "aria-hidden": "true" }, icon("play", "sm"));
+
+    return h(
+      "article",
+      cardAttrs,
+      h(
+        "div",
+        { class: "pl-card-sleeve" },
+        h(
+          "a",
+          {
+            href: routeHref(playlistRoute(pl.id)),
+            class: "pl-card-cover-link",
+            onclick: openPlaylist,
+          },
+          createPlaylistCoverEl(pl, "album-cover"),
+          livePill,
+          playFab,
+        ),
+      ),
+      h(
+        "div",
+        { class: "pl-card-body" },
+        h(
+          "div",
+          { class: "pl-card-eyebrow" },
+          officialBadge,
+          privateBadge,
+          h("span", { class: "pl-card-stats num" }, statsText),
+        ),
+        titleLink,
+        pl.description ? h("p", { class: "pl-card-desc" }, pl.description) : null,
+        h(
+          "div",
+          { class: "pl-card-foot" },
+          authorEl ? h("span", { class: "pl-card-author truncate" }, authorEl) : h("span"),
+          likeBtn,
+        ),
+      ),
+    );
+  }
+
+  // Default: "compact" (Variant A — compact horizontal Fluent tile)
   return h(
     "article",
-    {
-      class: `card pl-card${isActiveLive ? " is-live-broadcast" : ""}`,
-      onclick: (e) => {
-        if (e.target instanceof Element && e.target.closest("a, button")) return;
-        navigate(playlistRoute(pl.id));
-      },
-    },
+    cardAttrs,
     h(
       "a",
       {
         href: routeHref(playlistRoute(pl.id)),
         class: "pl-card-cover-link",
-        onclick: (e) => {
-          e.preventDefault();
-          navigate(playlistRoute(pl.id));
-        },
+        onclick: openPlaylist,
       },
-      createPlaylistCoverEl(pl, "card-cover"),
-      isActiveLive
-        ? h("span", { class: "live-pill pl-card-live" }, icon("radio", "sm"), "В ЕТЕРІ")
-        : null,
+      createPlaylistCoverEl(pl, "compact-cover"),
+      livePill,
     ),
     h(
       "div",
       { class: "pl-card-body" },
       h(
         "div",
-        { class: "pl-card-badges" },
-        pl.isOfficial ? h("span", { class: "badge accent" }, icon("star", "sm"), "Офіційний") : null,
-        !pl.isPublic ? h("span", { class: "badge" }, icon("lock", "sm"), "Приватний") : null,
-      ),
-      h(
-        "a",
-        {
-          href: routeHref(playlistRoute(pl.id)),
-          class: "pl-card-title",
-          title: pl.title,
-          onclick: (e) => {
-            e.preventDefault();
-            navigate(playlistRoute(pl.id));
-          },
-        },
-        pl.title,
+        { class: "pl-card-top" },
+        titleLink,
+        officialBadge || privateBadge
+          ? h("div", { class: "pl-card-badges" }, officialBadge, privateBadge)
+          : null,
       ),
       pl.description ? h("p", { class: "pl-card-desc" }, pl.description) : null,
       h(
@@ -114,15 +281,12 @@ export function createPlaylistCardEl(pl, { onChanged = null } = {}) {
         { class: "pl-card-foot" },
         h(
           "div",
-          { class: "pl-card-meta" },
-          authorEl ? h("span", { class: "pl-card-author truncate" }, authorEl) : null,
-          h(
-            "span",
-            { class: "pl-card-stats num" },
-            `${pl.tracksCount || 0} трек. · ${formatTotalDuration(pl.totalDuration)}`,
-          ),
+          { class: "pl-card-meta truncate" },
+          authorEl ? h("span", { class: "pl-card-author" }, authorEl) : null,
+          authorEl ? h("span", { class: "pl-card-dot", "aria-hidden": "true" }, " · ") : null,
+          h("span", { class: "pl-card-stats num" }, statsText),
         ),
-        pl.isPublic ? likeBtn : null,
+        h("div", { class: "row-actions" }, personalPlayBtn, likeBtn),
       ),
     ),
   );
@@ -131,6 +295,7 @@ export function createPlaylistCardEl(pl, { onChanged = null } = {}) {
 export function mountPlaylistsView(container) {
   let scope = "all"; // all | official | mine | liked
   let sortBy = "updated"; // updated | popular | tracks | title
+  let viewMode = loadViewMode(LS_PLAYLISTS_VIEW_MODE, "compact");
   let filterText = "";
   let items = [];
   let loading = true;
@@ -286,8 +451,8 @@ export function mountPlaylistsView(container) {
     listHost.replaceChildren(
       h(
         "div",
-        { class: "pl-grid" },
-        ...items.map((pl) => createPlaylistCardEl(pl, { onChanged: () => renderGrid() })),
+        { class: `pl-grid is-view-${viewMode}` },
+        ...items.map((pl) => createPlaylistCardEl(pl, { viewMode, onChanged: () => renderGrid() })),
       ),
     );
   };
@@ -344,6 +509,16 @@ export function mountPlaylistsView(container) {
     h("option", { value: "title" }, "За алфавітом"),
   );
 
+  const viewSwitcher = createViewModeSwitcher({
+    value: viewMode,
+    ariaLabel: "Вигляд списку плейлистів",
+    onChange: (nextMode) => {
+      viewMode = nextMode;
+      saveViewMode(LS_PLAYLISTS_VIEW_MODE, nextMode);
+      renderGrid();
+    },
+  });
+
   const createBtn = h(
     "button",
     {
@@ -378,6 +553,7 @@ export function mountPlaylistsView(container) {
           { class: "pl-toolbar-right" },
           h("div", { class: "textbox-wrap pl-search-wrap" }, searchInput, icon("search")),
           sortSelect,
+          viewSwitcher.el,
         ),
       ),
     ),

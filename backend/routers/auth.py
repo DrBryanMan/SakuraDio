@@ -192,12 +192,14 @@ async def hikka_oauth_exchange(
     if cur_payload and cur_payload.get("uid"):
         current_user = await session.get(User, str(cur_payload["uid"]))
         if current_user is not None:
+            was_linked = bool(current_user.hikka_reference)
             user = await link_hikka_to_user(session, current_user, hikka_profile)
             await grant_hikka_bonus(session, user)
             await session.commit()
             logger.info("Linked Hikka '@%s' to user '%s'", user.hikka_username, user.username)
             data = await _issue_user_session(request, response, session, user)
             data["linked"] = True
+            data["reauthorized"] = was_linked
             return data
 
     existing_hikka_user = (await session.execute(

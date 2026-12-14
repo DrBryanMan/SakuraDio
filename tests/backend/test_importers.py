@@ -1318,3 +1318,383 @@ async def test_ost_insert_sync_and_ytm_ost_album_import_flow(test_env, monkeypat
     assert [t["alreadyExists"] for t in r_alb2.json()["tracks"]] == [True, True, True]
 
 
+def test_parse_anisongdb_artist_search_groups_disambiguates_and_filters():
+    from backend.services.theme_sources import parse_anisongdb_artist_search
+
+    raw_songs = [
+        {
+            "animeENName": "Demon Slayer: Kimetsu no Yaiba",
+            "animeJPName": "Kimetsu no Yaiba",
+            "animeVintage": "Spring 2019",
+            "animeType": "TV",
+            "linked_ids": {"myanimelist": 38000, "anilist": 101922},
+            "songType": "Opening 1",
+            "songName": "Gurenge",
+            "songArtist": "LiSA",
+            "isDub": False,
+            "isRebroadcast": False,
+            "HQ": "abc123.webm",
+            "audio": "abc123.mp3",
+            "songLength": 89.5,
+            "artists": [{"id": 4885, "names": ["LiSA"], "groups": None}],
+            "composers": [{"id": 9001, "names": ["Kayoko Kusano"]}],
+        },
+        {
+            "animeENName": "Demon Slayer: Kimetsu no Yaiba",
+            "animeJPName": "Kimetsu no Yaiba",
+            "animeVintage": "Spring 2019",
+            "animeType": "TV",
+            "linked_ids": {"myanimelist": 38000, "anilist": 101922},
+            "songType": "Ending 1",
+            "songName": "from the edge",
+            "songArtist": "FictionJunction feat. LiSA",
+            "isDub": False,
+            "isRebroadcast": False,
+            "artists": [
+                {"id": 100, "names": ["FictionJunction"], "groups": None},
+                {"id": 4885, "names": ["LiSA"], "groups": None},
+            ],
+            "composers": [{"id": 500, "names": ["Yuki Kajiura"]}],
+        },
+        # Dub should be skipped
+        {
+            "animeENName": "Demon Slayer: Kimetsu no Yaiba",
+            "animeVintage": "Spring 2019",
+            "linked_ids": {"myanimelist": 38000},
+            "songType": "Opening 1",
+            "songName": "Gurenge (English Dub)",
+            "songArtist": "LiSA",
+            "isDub": True,
+            "isRebroadcast": False,
+            "artists": [{"id": 4885, "names": ["LiSA"], "groups": None}],
+        },
+        # Different artist with same case-insensitive name
+        {
+            "animeENName": "Legend of the Galactic Heroes",
+            "animeJPName": "Ginga Eiyuu Densetsu",
+            "animeVintage": "Fall 1988",
+            "animeType": "OVA",
+            "linked_ids": {"myanimelist": 820, "anilist": 820},
+            "songType": "Opening 3",
+            "songName": "SEA OF THE STARS",
+            "songArtist": "LISA",
+            "isDub": False,
+            "isRebroadcast": False,
+            "artists": [{"id": 2364, "names": ["LISA", "Debra Zeer"], "groups": [{"id": 2537, "names": ["m-flo"]}]}],
+        },
+        # Missing MAL ID should be skipped
+        {
+            "animeENName": "Unknown Short",
+            "linked_ids": {},
+            "songType": "Insert Song",
+            "songName": "No MAL",
+            "songArtist": "LiSA",
+            "isDub": False,
+            "isRebroadcast": False,
+            "artists": [{"id": 4885, "names": ["LiSA"], "groups": None}],
+        },
+    ]
+
+    all_res = parse_anisongdb_artist_search(raw_songs, query="LiSA")
+    assert len(all_res["items"]) == 2
+    assert all_res["items"][0]["malId"] == 38000
+    assert all_res["items"][0]["year"] == 2019
+    assert all_res["items"][0]["season"] == "Spring"
+    assert all_res["items"][0]["matchedSongsCount"] == 2
+    assert [th["title"] for th in all_res["items"][0]["themes"]] == ["Gurenge", "from the edge"]
+
+    # Both LiSA (4885) and LISA (2364) appear in matchedArtists, FictionJunction does NOT
+    artist_ids = [a["id"] for a in all_res["matchedArtists"]]
+    assert set(artist_ids) == {4885, 2364}
+
+    # Filter strictly by artist_id=4885 -> only Demon Slayer
+    filtered = parse_anisongdb_artist_search(raw_songs, query="LiSA", artist_id=4885)
+    assert [it["malId"] for it in filtered["items"]] == [38000]
+    assert len(filtered["matchedArtists"]) == 2
+
+    # Composer match when include_composer=True and filtered by composer ID
+    comp_res = parse_anisongdb_artist_search(raw_songs, query="Yuki Kajiura", artist_id=500, include_composer=True)
+    assert [a["id"] for a in comp_res["matchedArtists"]] == [500]
+    assert [it["malId"] for it in comp_res["items"]] == [38000]
+
+
+@pytest.mark.asyncio
+async def test_admin_by_artist_endpoint_annotates_existing_ignored_and_covers(test_env, monkeypatch):
+    import backend.routers.importers as importers_mod
+    from backend.db.models import IgnoredAnime
+
+    client = test_env["client"]
+    sf = test_env["session_factory"]
+    login = await client.post("/api/auth/login", json={"password": "secret123"})
+    assert login.status_code == 200
+    headers = {"X-CSRF-Token": login.json()["csrfToken"]}
+
+    async with sf() as s:
+        existing_anime = Anime(
+            mal_id=38000,
+            title="Demon Slayer: Kimetsu no Yaiba",
+            title_ua="Клинок, який знищує демонів",
+            poster="https://cdn.hikka.io/kny.jpg",
+        )
+        s.add(existing_anime)
+        await s.flush()
+        s.add(Track(anime_id=existing_anime.id, title="Gurenge", type="OP", type_number=1))
+        s.add(
+            IgnoredAnime(
+                mal_id=820,
+                title="Legend of the Galactic Heroes",
+                reason="Не підходить",
+                poster="https://cdn.hikka.io/logh.jpg",
+            )
+        )
+        await s.commit()
+
+    async def fake_search_by_artist(query, *, partial_match=False, include_composer=False, artist_id=None):
+        return {
+            "query": query,
+            "source": "anisongdb",
+            "usedPartialFallback": False,
+            "selectedArtistId": artist_id,
+            "matchedArtists": [
+                {"id": 4885, "name": "LiSA", "aliases": ["LiSA"], "animeCount": 3, "songCount": 3, "isExact": True}
+            ],
+            "items": [
+                {
+                    "malId": 38000,
+                    "title": "Demon Slayer: Kimetsu no Yaiba",
+                    "year": 2019,
+                    "season": "Spring",
+                    "poster": None,
+                    "source": "anisongdb",
+                    "themes": [{"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Gurenge", "artists": ["LiSA"]}],
+                    "matchedSongsCount": 1,
+                },
+                {
+                    "malId": 820,
+                    "title": "Legend of the Galactic Heroes",
+                    "year": 1988,
+                    "season": "Fall",
+                    "poster": None,
+                    "source": "anisongdb",
+                    "themes": [{"slug": "OP3", "type": "OP", "typeNumber": 3, "title": "SEA OF THE STARS", "artists": ["LISA"]}],
+                    "matchedSongsCount": 1,
+                },
+                {
+                    "malId": 11757,
+                    "title": "Sword Art Online",
+                    "year": 2012,
+                    "season": "Summer",
+                    "poster": None,
+                    "source": "anisongdb",
+                    "themes": [{"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "crossing field", "artists": ["LiSA"]}],
+                    "matchedSongsCount": 1,
+                },
+            ],
+        }
+
+    cover_calls: list[list[int]] = []
+
+    async def fake_anilist_covers(mal_ids: list[int]):
+        cover_calls.append(list(mal_ids))
+        return {11757: {"poster": "https://s4.anilist.co/sao.jpg", "year": 2012, "season": "Summer", "mediaType": "tv"}}
+
+    monkeypatch.setattr(importers_mod, "search_anime_by_artist", fake_search_by_artist)
+    monkeypatch.setattr(importers_mod, "fetch_anilist_covers_by_mal_ids", fake_anilist_covers)
+
+    resp = await client.get("/api/admin/animethemes/by-artist?q=LiSA", headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["total"] == 3
+    # Only MAL 11757 lacked a local poster, so AniList was queried strictly for [11757]
+    assert cover_calls == [[11757]]
+
+    by_mal = {it["malId"]: it for it in body["items"]}
+    assert by_mal[38000]["alreadyExists"] is True
+    assert by_mal[38000]["existingTracksCount"] == 1
+    assert by_mal[38000]["titleUa"] == "Клинок, який знищує демонів"
+    assert by_mal[38000]["poster"] == "https://cdn.hikka.io/kny.jpg"
+
+    assert by_mal[820]["alreadyExists"] is False
+    assert by_mal[820]["isIgnored"] is True
+    assert by_mal[820]["ignoredReason"] == "Не підходить"
+    assert by_mal[820]["poster"] == "https://cdn.hikka.io/logh.jpg"
+
+    assert by_mal[11757]["alreadyExists"] is False
+    assert by_mal[11757]["isIgnored"] is False
+    assert by_mal[11757]["poster"] == "https://s4.anilist.co/sao.jpg"
+
+
+@pytest.mark.asyncio
+async def test_search_anime_by_artist_falls_back_to_animethemes(monkeypatch):
+    import backend.services.animethemes as at_mod
+
+    async def broken_anisongdb(*args, **kwargs):
+        raise RuntimeError("AnisongDB timeout")
+
+    async def fake_at_artist(query, *, artist_id=None, limit=10):
+        return {
+            "query": query,
+            "source": "animethemes",
+            "usedPartialFallback": False,
+            "selectedArtistId": artist_id,
+            "matchedArtists": [{"id": 7, "name": "YOASOBI", "aliases": ["YOASOBI"], "animeCount": 1, "songCount": 1, "isExact": True}],
+            "items": [{"malId": 52034, "title": "Oshi no Ko", "themes": [], "matchedSongsCount": 0}],
+        }
+
+    monkeypatch.setattr(at_mod, "search_anisongdb_by_artist", broken_anisongdb)
+    monkeypatch.setattr(at_mod, "search_animethemes_by_artist", fake_at_artist)
+
+    res = await at_mod.search_anime_by_artist("YOASOBI")
+    assert res["source"] == "animethemes"
+    assert [it["malId"] for it in res["items"]] == [52034]
+
+
+@pytest.mark.asyncio
+async def test_import_batch_only_artist_themes_vs_full_anime_themes(test_env, monkeypatch):
+    import backend.services.catalog as catalog_mod
+
+    sf = test_env["session_factory"]
+
+    async def fake_hikka(mal_id: int):
+        return None
+
+    async def fake_fetch_full(mal_id: int):
+        return {
+            "malId": mal_id,
+            "title": "Sword Art Online",
+            "themes": [
+                {"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "crossing field", "artists": ["LiSA"]},
+                {"slug": "ED1", "type": "ED", "typeNumber": 1, "title": "Yume Sekai", "artists": ["Haruka Tomatsu"]},
+            ],
+        }
+
+    monkeypatch.setattr(catalog_mod, "fetch_hikka_anime", fake_hikka)
+    monkeypatch.setattr(catalog_mod, "fetch_anime_by_mal_id", fake_fetch_full)
+
+    # Mode 1: only artist's tracks (non-empty themes from anisongdb)
+    entry_only_artist = {
+        "malId": 11757,
+        "title": "Sword Art Online",
+        "source": "anisongdb",
+        "themes": [{"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "crossing field", "artists": ["LiSA"]}],
+    }
+    async with sf() as s:
+        res1 = await import_anime_from_animethemes_entry(s, entry_only_artist, enrich_hikka=False)
+        await s.commit()
+        assert res1["tracksAdded"] == 1
+
+    # Mode 2: full anime themes (themes=[]) pulls the remaining ED1 as well
+    entry_full = {
+        "malId": 11757,
+        "title": "Sword Art Online",
+        "source": "anisongdb",
+        "themes": [],
+    }
+    async with sf() as s:
+        res2 = await import_anime_from_animethemes_entry(s, entry_full, enrich_hikka=False)
+        await s.commit()
+        assert res2["tracksAdded"] == 1
+        tracks = (await s.execute(select(Track))).scalars().all()
+        assert {tr.title for tr in tracks} == {"crossing field", "Yume Sekai"}
+
+
+def test_merge_theme_lists_deduplicates_romanization_translations_and_preserves_missing_slots():
+    from backend.services.theme_sources import merge_theme_lists
+
+    # 1. Ranma 1/2 OVA: same-slot artist match ('Koi da! Panic' vs 'Love! Panic')
+    #    + same-slot romanization variant ('Ballad' vs 'Barado')
+    ranma_primary = [
+        {"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Koi da! Panic", "artists": ["YAWMIN"]},
+        {"slug": "OP2", "type": "OP", "typeNumber": 2, "title": "Boku-tachi wa Kore kara", "artists": ["Ranma½DoCo"]},
+        {"slug": "ED1", "type": "ED", "typeNumber": 1, "title": "Ranma to Akane no Ballad", "artists": ["Kappei Yamaguchi", "Noriko Hidaka"]},
+        {"slug": "ED2", "type": "ED", "typeNumber": 2, "title": "Kiyoku Tadashii Christmas", "artists": ["Ranma½DoCo"]},
+    ]
+    ranma_mal = [
+        {
+            "slug": "OP1",
+            "type": "OP",
+            "typeNumber": 1,
+            "title": "Love! Panic",
+            "artists": ["YAWMIN"],
+            "spotify": "https://open.spotify.com/track/ranmaop1",
+        },
+        {"slug": "OP2", "type": "OP", "typeNumber": 2, "title": "Boku-tachi wa Kore kara", "artists": ["DoCo"]},
+        {
+            "slug": "ED1",
+            "type": "ED",
+            "typeNumber": 1,
+            "title": "Ranma to Akane no Barado",
+            "artists": ["Yamaguchi Kappei & Hiadaka Noriko"],
+            "youtubeMusic": "https://music.youtube.com/watch?v=ranmaed1aaa",
+        },
+        {"slug": "ED2", "type": "ED", "typeNumber": 2, "title": "Kiyoku Tadashii Christmas", "artists": ["DoCo"]},
+    ]
+    ranma_merged = merge_theme_lists(ranma_primary, ranma_mal, append_missing=True)
+    assert [(t["slug"], t["title"]) for t in ranma_merged] == [
+        ("OP1", "Koi da! Panic"),
+        ("OP2", "Boku-tachi wa Kore kara"),
+        ("ED1", "Ranma to Akane no Ballad"),
+        ("ED2", "Kiyoku Tadashii Christmas"),
+    ]
+    assert ranma_merged[0]["spotify"] == "https://open.spotify.com/track/ranmaop1"
+    assert ranma_merged[2]["youtubeMusic"] == "https://music.youtube.com/watch?v=ranmaed1aaa"
+
+    # 2. Maoujou de Oyasumi: same-slot romanization mismatch ('Syalist' vs 'Suya Rhyst')
+    maoujou_merged = merge_theme_lists(
+        [
+            {"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Kaimin! Anmin! Syalist Seikatsu", "artists": ["Inori Minase"]},
+            {"slug": "ED1", "type": "ED", "typeNumber": 1, "title": "Gimmme!", "artists": ["ORESAMA"]},
+        ],
+        [
+            {"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Kaimin! Anmin! Suya Rhyst Seikatsu", "artists": ["Aurora Suya Rhys Kaymin (Inori Minase)"]},
+            {"slug": "ED1", "type": "ED", "typeNumber": 1, "title": "Gimmme!", "artists": ["ORESAMA"]},
+        ],
+        append_missing=True,
+    )
+    assert [(t["slug"], t["title"]) for t in maoujou_merged] == [
+        ("OP1", "Kaimin! Anmin! Syalist Seikatsu"),
+        ("ED1", "Gimmme!"),
+    ]
+
+    # 3. Tokyo Godfathers: single 1-to-1 renamed ED slot ('No.9' by Keiichi Suzuki vs 'Ode to Joy' by Moonriders)
+    tg_merged = merge_theme_lists(
+        [
+            {"slug": "ED1", "type": "ED", "typeNumber": 1, "title": "No.9", "artists": ["Keiichi Suzuki"], "tvAudio": "21f5r8.mp3"},
+            {"slug": "OST:kiyoshikonoyoru", "type": "OST", "typeNumber": None, "title": "Kiyoshi Kono Yoru", "artists": ["Tokyo Godfathers Gasshou-dan"]},
+        ],
+        [
+            {"slug": "ED1", "type": "ED", "typeNumber": 1, "title": "Ode to Joy", "artists": ["Moonriders"], "spotify": "https://open.spotify.com/track/tgno9"},
+        ],
+        append_missing=True,
+    )
+    assert [(t["slug"], t["title"]) for t in tg_merged] == [
+        ("ED1", "No.9"),
+        ("OST:kiyoshikonoyoru", "Kiyoshi Kono Yoru"),
+    ]
+    assert tg_merged[0]["spotify"] == "https://open.spotify.com/track/tgno9"
+    assert tg_merged[0]["tvAudio"] == "21f5r8.mp3"
+
+    # 4. Regression guard (Steins;Gate): primary skipped instrumental ED2 ('Fake Verthandi'),
+    #    shifting 'Another Heaven' into ED2 — must NOT collapse Fake Verthandi into Another Heaven!
+    sg_merged = merge_theme_lists(
+        [
+            {"slug": "ED1", "type": "ED", "typeNumber": 1, "title": "Toki Tsukasadoru Juuni no Meiyaku", "artists": ["Yui Sakakibara"]},
+            {"slug": "ED2", "type": "ED", "typeNumber": 2, "title": "Another Heaven", "artists": ["Kanako Itou"]},
+        ],
+        [
+            {"slug": "ED1", "type": "ED", "typeNumber": 1, "title": "Toki Tsukasadoru Juuni no Meiyaku", "artists": ["Yui Sakakibara"]},
+            {"slug": "ED2", "type": "ED", "typeNumber": 2, "title": "Fake Verthandi", "artists": ["Takeshi Abo"]},
+            {"slug": "ED3", "type": "ED", "typeNumber": 3, "title": "Another Heaven", "artists": ["Kanako Itou"]},
+        ],
+        append_missing=True,
+    )
+    assert [t["title"] for t in sg_merged] == [
+        "Toki Tsukasadoru Juuni no Meiyaku",
+        "Another Heaven",
+        "Fake Verthandi",
+    ]
+    assert len({t["slug"] for t in sg_merged}) == 3
+
+
+
+

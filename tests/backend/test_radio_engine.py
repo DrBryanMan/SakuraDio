@@ -388,3 +388,98 @@ async def test_admin_pause_and_resume_broadcast_keeps_queue_open(test_env):
     assert radio.current is not None
     assert radio.current["id"] == queued_track.id
     assert radio.current["requestedBy"] == "Listener1"
+
+
+@pytest.mark.asyncio
+async def test_transient_ytm_failure_never_poisons_status_and_tv_audio_stays_in_pool(test_env, monkeypatch):
+    from backend.services.catalog import load_track_with_relations
+    from backend.services.ytm import YTMTransientError
+
+    sf = test_env["session_factory"]
+    radio = test_env["radio"]
+    ytm = test_env["ytm"]
+
+    async with sf() as s:
+        anime = Anime(title="JoJo")
+        s.add(anime)
+        await s.flush()
+        t_saved, _ = await upsert_anime_track(
+            s,
+            anime_id=anime.id,
+            title="BROKEN GAMES",
+            primary_artist="FZMZ",
+            link_youtube_music="https://music.youtube.com/watch?v=k6FdQMCiPME",
+            tv_audio="wvadob.mp3",
+            tv_video_duration=87.12,
+            duration=236.0,
+        )
+        t_unsearched, _ = await upsert_anime_track(
+            s,
+            anime_id=anime.id,
+            title="We Are!",
+            primary_artist="Hiroshi Kitadani",
+        )
+        t_tv_only, _ = await upsert_anime_track(
+            s,
+            anime_id=anime.id,
+            title="TV Only Track",
+            primary_artist="Artist",
+            tv_audio="abc123.mp3",
+            tv_video_duration=89.0,
+        )
+        t_tv_only.ytm_status = "not_found"
+        await s.commit()
+
+    # 1. Pool must include ytm_status="not_found" tracks that have tv_audio fallback
+    async with sf() as s:
+        pool = await radio._load_playable_pool(s)
+        pool_ids = {tr.id for tr in pool}
+        assert t_saved.id in pool_ids
+        assert t_unsearched.id in pool_ids
+        assert t_tv_only.id in pool_ids
+
+    # 2. Transient extract_stream_info failure on saved ytm_video_id must NOT mark not_found or overwrite duration
+    orig_extract = ytm.extract_stream_info
+
+    async def _fail_extract(_vid: str, *, force: bool = False):
+        return None
+
+    monkeypatch.setattr(ytm, "extract_stream_info", _fail_extract)
+
+    async with sf() as s:
+        db_saved = await load_track_with_relations(s, t_saved.id)
+        assert db_saved is not None
+        ok, mutated = await radio._ensure_track_playable(s, db_saved)
+        assert ok is False
+        assert mutated is False
+        assert db_saved.ytm_status == "resolved"
+        assert db_saved.duration == 236.0
+
+    # 3. Transient error in resolve_track must NOT mark unsearched track as not_found
+    async def _fail_resolve(**_kwargs):
+        raise YTMTransientError("network down")
+
+    monkeypatch.setattr(ytm, "resolve_track", _fail_resolve)
+
+    async with sf() as s:
+        db_unsearched = await load_track_with_relations(s, t_unsearched.id)
+        assert db_unsearched is not None
+        ok, mutated = await radio._ensure_track_playable(s, db_unsearched)
+        assert ok is False
+        assert mutated is False
+        assert db_unsearched.ytm_status == "unsearched"
+
+    # 4. If all candidates fail transiently while started, play_next schedules a retry timer instead of dying
+    async with sf() as s:
+        db_tv = (await s.execute(select(Track).where(Track.id == t_tv_only.id))).scalar_one()
+        db_tv.tv_audio = None
+        await s.commit()
+
+    radio._started = True
+    await radio.play_next()
+    assert radio.current is None
+    assert radio._timer_task is not None and not radio._timer_task.done()
+    await radio.stop()
+
+    # Restore extract_stream_info cleanly
+    monkeypatch.setattr(ytm, "extract_stream_info", orig_extract)

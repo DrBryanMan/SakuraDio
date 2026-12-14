@@ -404,6 +404,79 @@ export function getAnimeOrderState(animeId, radioState, nowMs = Date.now()) {
 /**
  * Evaluate whether a track can be ordered right now by the current client.
  */
+export const MOOD_META = {
+  calm: { label: "Спокійний", shortLabel: "Спокійний", icon: "🌙", cls: "mood-calm" },
+  balanced: { label: "Помірний", shortLabel: "Помірний", icon: "🌸", cls: "mood-balanced" },
+  energetic: { label: "Енергійний", shortLabel: "Драйв", icon: "⚡", cls: "mood-energetic" },
+  intense: { label: "Хардкор", shortLabel: "Хардкор", icon: "🔥", cls: "mood-intense" },
+};
+
+export const DEEP_NIGHT_JOKES = [
+  "🌙 Тссс… люди вже сплять! Цей трек розбудить половину чату — давай щось спокійніше до {until} 😴",
+  "🛌 Гей, ти розбудиш усіх сусідів по етеру! Вночі хардкор під замком — обери щось м'якше 🌙",
+  "🔇 Занадто гучно для нічного етеру! Слухачі вже вкрилися пледиком — збережи цей бенгер на ранок ✨",
+  "🦉 Навіть нічні сови попросили прикрутити гучність. До {until} граємо лише спокійні треки 🌙",
+  "🌸 Тссс! Сакура вже спить, а цей трек підніме на ноги весь Токіо. Обери щось затишніше до ранку 🌙",
+  "⚔️ Шонен-бійка серед ночі?! Люди сплять — розбудиш! Повертайся з цим треком після {until} 😴",
+  "🎸 Гітари вже відпочивають у чохлах. Вночі в етері лише спокійні вайби, щоб нікого не розбудити 🌙",
+  "🍵 Зараз час для теплого чаю і тихих ендінгів, а не для слему під вікнами. Спробуй щось спокійніше! ✨",
+];
+
+export function formatMoodMeta(mood) {
+  if (!mood) return null;
+  return MOOD_META[String(mood).toLowerCase()] || null;
+}
+
+export function pickDeepNightJoke(seed = "", until = "06:00") {
+  let hash = 0;
+  const str = String(seed || "");
+  for (let i = 0; i < str.length; i++) {
+    hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
+  }
+  const idx = Math.abs(hash + Math.floor(Date.now() / 60000)) % DEEP_NIGHT_JOKES.length;
+  return DEEP_NIGHT_JOKES[idx].replace("{until}", until || "06:00");
+}
+
+export function getTrackNightStatus(track, nightMode) {
+  if (!nightMode?.enabled || !nightMode?.isNight || !track?.mood) {
+    return { status: "ok", phase: nightMode?.phase || "day", message: "" };
+  }
+  const restricted = Array.isArray(nightMode.restrictedMoods)
+    ? nightMode.restrictedMoods
+    : ["energetic", "intense"];
+  if (!restricted.includes(track.mood)) {
+    return { status: "ok", phase: nightMode.phase || "day", message: "" };
+  }
+  const until = nightMode.deepNightUntil || "06:00";
+  if (nightMode.phase === "deep_night") {
+    return {
+      status: "blocked",
+      phase: "deep_night",
+      until,
+      message: pickDeepNightJoke(track.id || track.title || "", until),
+    };
+  }
+  if (nightMode.phase === "transition_start") {
+    return {
+      status: "warn",
+      phase: "transition_start",
+      until,
+      message:
+        "🌙 Починається нічний етер — цей трек досить гучний. Після перехідної години подібні треки будуть заблоковані до ранку. Ти точно хочеш розкачати чат перед сном?",
+    };
+  }
+  if (nightMode.phase === "transition_end") {
+    return {
+      status: "warn",
+      phase: "transition_end",
+      until: nightMode.nightEnd || "07:00",
+      message:
+        "🌅 Етер ще прокидається — дехто ще досипає під спокійну музику, а цей трек доволі гучний. Точно влаштовуємо ранковий будильник?",
+    };
+  }
+  return { status: "ok", phase: nightMode.phase || "day", message: "" };
+}
+
 export function getTrackAvailability(track, radioState, nowMs = Date.now()) {
   if (track?.isBanned) {
     return { status: "banned", canOrder: false, bannedReason: track.bannedReason || "" };
@@ -429,6 +502,25 @@ export function getTrackAvailability(track, radioState, nowMs = Date.now()) {
   const hasActiveVote = queue.some((item) => (item.votes || []).some((v) => v.isMine));
   if (hasActiveVote) {
     return { status: "busy", canOrder: false };
+  }
+  const night = getTrackNightStatus(track, radioState?.nightMode);
+  if (night.status === "blocked") {
+    return {
+      status: "nightBlocked",
+      canOrder: false,
+      nightPhase: night.phase,
+      nightMessage: night.message,
+      nightUntil: night.until,
+    };
+  }
+  if (night.status === "warn") {
+    return {
+      status: "available",
+      canOrder: true,
+      nightWarn: true,
+      nightPhase: night.phase,
+      nightMessage: night.message,
+    };
   }
   return { status: "available", canOrder: true };
 }

@@ -17,6 +17,7 @@ import {
   formatAnimeSeasonLabel,
   formatAnimeStatusLabel,
   formatMediaTypeLabel,
+  formatMoodMeta,
   getAnimeOrderState,
   getAnimeOriginalTitle,
   getTrackAnimeOriginalTitle,
@@ -35,6 +36,7 @@ import { openOrderDialog, quickOrderTrack } from "../components/order-dialog.js"
 import { createSortControl } from "../components/sort-control.js";
 import {
   availabilityReason,
+  createPersonalTrackActions,
   renderAnimeLink,
   renderAnimeOrderBadge,
   renderArtistLinks,
@@ -333,7 +335,11 @@ export function mountCatalogView(container) {
     }
   };
 
-  const renderTrackRow = (track, nowMs, { excludeArtistId = null, mutedTypeChip = false } = {}) => {
+  const renderTrackRow = (
+    track,
+    nowMs,
+    { excludeArtistId = null, mutedTypeChip = false } = {},
+  ) => {
     if (track.isBanned) {
       const subParts = [];
       if (!excludeArtistId && track.artistDisplay) subParts.push(track.artistDisplay);
@@ -346,9 +352,15 @@ export function mountCatalogView(container) {
     }
 
     const avail = getTrackAvailability(track, store.radio, nowMs);
-    const reasonText = availabilityReason(avail.status);
     const isPlaying = avail.status === "playing";
     const isPlayed = avail.status === "cooldown";
+    const isNightBlocked = avail.status === "nightBlocked";
+    const isNightWarn = Boolean(avail.nightWarn);
+    const moodMeta = formatMoodMeta(track.mood);
+    const reasonText =
+      (isNightBlocked || isNightWarn) && avail.nightMessage
+        ? avail.nightMessage
+        : availabilityReason(avail.status);
     const artistLinks = renderArtistLinks(track, { excludeArtistId });
 
     const subBits = [];
@@ -367,11 +379,11 @@ export function mountCatalogView(container) {
       "div",
       {
         class: `list-row catalog-track-row${isPlaying ? " is-current" : ""}${isPlayed ? " is-played-cooldown" : ""}${
-          !avail.canOrder && !isPlaying ? " is-dim" : ""
-        }`,
+          isNightBlocked ? " is-night-blocked" : isNightWarn ? " is-night-warn" : ""
+        }${!avail.canOrder && !isPlaying ? " is-dim" : ""}`,
         onclick: (e) => {
-          if (!avail.canOrder) return;
           if (e.target instanceof Element && e.target.closest("a, button")) return;
+          if (!avail.canOrder && !isNightBlocked) return;
           quickOrderTrack(track);
         },
       },
@@ -386,7 +398,7 @@ export function mountCatalogView(container) {
           {
             type: "button",
             class: "catalog-track-trigger",
-            disabled: !avail.canOrder,
+            disabled: !avail.canOrder && !isNightBlocked,
             title: reasonText,
             onclick: () => quickOrderTrack(track),
           },
@@ -403,12 +415,23 @@ export function mountCatalogView(container) {
       h(
         "div",
         { class: "catalog-track-right" },
+        moodMeta
+          ? h(
+              "span",
+              {
+                class: `badge mood-chip ${moodMeta.cls}`,
+                title: `Настрій: ${moodMeta.label}${track.energy != null ? ` (енергія ${Math.round(track.energy * 100)}%)` : ""}${track.bpm ? ` · ~${Math.round(track.bpm)} BPM` : ""}`,
+              },
+              `${moodMeta.icon} ${moodMeta.shortLabel}`,
+            )
+          : null,
         renderTrackStatusBadge(track, avail, { showAnimeCooldown: false }),
         h("span", { class: "duration" }, fmtDuration(track.duration)),
         renderTrackExternalLinks(track),
         h(
           "div",
           { class: "row-actions catalog-track-actions" },
+          ...createPersonalTrackActions(track, { size: "sm" }),
           createPreviewButton(track, { size: "sm" }),
           createTvVideoButton(track, { size: "sm" }),
           h(
@@ -548,7 +571,11 @@ export function mountCatalogView(container) {
           h(
             "div",
             { class: "catalog-tracks-grid" },
-            ...group.tracks.map((tr) => renderTrackRow(tr, nowMs, { excludeArtistId: artist.id })),
+            ...group.tracks.map((tr) =>
+              renderTrackRow(tr, nowMs, {
+                excludeArtistId: artist.id,
+              }),
+            ),
           ),
         );
       }),
@@ -923,7 +950,7 @@ export function mountCatalogView(container) {
             collapsedFranchiseBtn,
             h("span", { class: "chev", "aria-hidden": "true" }, icon("chevron-down")),
           ),
-          isOpen ? renderAnimeBody(filteredTracks, nowMs, grouped) : null,
+          isOpen ? renderAnimeBody(filteredTracks, nowMs, grouped, anime) : null,
         );
       }),
     );

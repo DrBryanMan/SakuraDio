@@ -355,6 +355,10 @@ def serialize_track(track: Track, anime: Anime | None = None) -> dict[str, Any]:
             else None
         ),
         "duration": normalize_playable_duration(track.duration),
+        "mood": track.mood,
+        "energy": round(float(track.energy), 3) if track.energy is not None else None,
+        "bpm": round(float(track.bpm), 1) if track.bpm is not None else None,
+        "moodLocked": bool(track.mood_locked),
         "isBanned": is_banned,
         "banVisible": bool(track.ban_visible) if is_banned else False,
         "bannedReason": track.banned_reason if is_banned else None,

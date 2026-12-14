@@ -8,9 +8,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.database import get_session
 from backend.db.models import User
-from backend.schemas.api import PromoRedeemRequest
+from backend.schemas.api import (
+    HikkaWatchlistSettingsRequest,
+    HikkaWatchlistUpdateRequest,
+    PromoRedeemRequest,
+)
+from backend.services.hikka_watchlist import (
+    apply_hikka_watchlist_status,
+    handle_favorite_watchlist_check,
+    load_my_hikka_watchlist,
+)
 from backend.services.radio import radio_engine
-from backend.services.security import extract_session, require_user
+from backend.services.security import extract_session, rate_limiter, require_user
 from backend.services.users import (
     add_favorite_track,
     build_user_profile_payload,
@@ -18,6 +27,7 @@ from backend.services.users import (
     get_favorite_tracks,
     get_user_by_username,
     list_users_with_stats,
+    normalize_hikka_watchlist_mode,
     remove_favorite_track,
     serialize_user_brief,
     unlink_hikka_from_user,
@@ -190,6 +200,91 @@ async def unlink_my_hikka(
     )
     presence = radio_engine.get_user_presence(user.id)
     return {"ok": True, "user": serialize_user_brief(user, presence=presence, include_private=True)}
+
+
+@router.get("/me/hikka/watchlist")
+async def get_my_hikka_watchlist(
+    watchStatus: str | None = Query(default=None, max_length=24),
+    page: int = Query(default=1, ge=1, le=500),
+    size: int = Query(default=50, ge=1, le=100),
+    payload: dict = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    user_id = str(payload["uid"])
+    rate_limiter.enforce(f"hikka_wl_list:{user_id}", limit=30, window_seconds=60)
+    user = await session.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="Профіль не знайдено")
+    return await load_my_hikka_watchlist(
+        session,
+        user,
+        watch_status=watchStatus,
+        page=page,
+        size=size,
+    )
+
+
+@router.put("/me/hikka/watchlist/settings")
+async def update_my_hikka_watchlist_settings(
+    body: HikkaWatchlistSettingsRequest,
+    payload: dict = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    user = await session.get(User, str(payload["uid"]))
+    if not user:
+        raise HTTPException(status_code=404, detail="Профіль не знайдено")
+    user.hikka_watchlist_mode = normalize_hikka_watchlist_mode(body.mode)
+    await session.commit()
+    presence = radio_engine.get_user_presence(user.id)
+    return {
+        "ok": True,
+        "mode": user.hikka_watchlist_mode,
+        "user": serialize_user_brief(user, presence=presence, include_private=True),
+    }
+
+
+@router.post("/me/hikka/watchlist/on-favorite/{track_id}")
+async def check_hikka_watchlist_on_favorite(
+    track_id: str,
+    payload: dict = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    user_id = str(payload["uid"])
+    rate_limiter.enforce(f"hikka_wl_check:{user_id}", limit=60, window_seconds=60)
+    user = await session.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="Профіль не знайдено")
+    result = await handle_favorite_watchlist_check(session, user, track_id)
+    await session.commit()
+    if result.get("needsReauth"):
+        presence = radio_engine.get_user_presence(user.id)
+        result["user"] = serialize_user_brief(user, presence=presence, include_private=True)
+    return result
+
+
+@router.put("/me/hikka/watchlist/anime/{slug}")
+async def update_my_hikka_watchlist_anime(
+    slug: str,
+    body: HikkaWatchlistUpdateRequest,
+    payload: dict = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    user_id = str(payload["uid"])
+    rate_limiter.enforce(f"hikka_wl_write:{user_id}", limit=30, window_seconds=60)
+    user = await session.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="Профіль не знайдено")
+    result = await apply_hikka_watchlist_status(
+        session,
+        user,
+        slug,
+        target_status=body.status,
+        watchlist_mode=body.watchlistMode,
+    )
+    await session.commit()
+    presence = radio_engine.get_user_presence(user.id)
+    result["user"] = serialize_user_brief(user, presence=presence, include_private=True)
+    return result
 
 
 @router.get("/me/favorites")

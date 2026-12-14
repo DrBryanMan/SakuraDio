@@ -18,13 +18,21 @@ from sqlalchemy.orm import selectinload
 from backend.config import settings
 from backend.db.models import Anime, ListenLog, PlayLog, QueueItem, RequestLog, Track, TrackArtist, User, UserFavorite, utcnow
 from backend.services.catalog import load_track_with_relations, save_uploaded_image, serialize_track
-from backend.services.security import hash_password, validate_optional_url, verify_password
+from backend.services.security import (
+    decrypt_secret_value,
+    encrypt_secret_value,
+    hash_password,
+    validate_optional_url,
+    verify_password,
+)
 from backend.services.stats import QUEUE_ACTION_EVENTS
 
 logger = logging.getLogger(__name__)
 
 HIKKA_API_BASE = "https://api.hikka.io"
 HIKKA_OAUTH_PAGE = "https://hikka.io/oauth"
+HIKKA_OAUTH_SCOPES = ("read:user-details", "read:watchlist", "update:watchlist")
+VALID_HIKKA_WATCHLIST_MODES = {"always", "ask", "never"}
 USERNAME_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f<>\"'\\/@]")
 LOGIN_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f\s<>\"'\\/]")
 RESERVED_USERNAMES = {"admin", "anonymous", "анонім", "system", "sakuradio", "me", "profile", "users"}
@@ -112,12 +120,78 @@ def hikka_oauth_enabled() -> bool:
 def build_hikka_authorize_url() -> str | None:
     if not hikka_oauth_enabled():
         return None
-    query = urlencode({"reference": settings.hikka_client_reference, "scope": "read:user-details"})
+    query = urlencode({"reference": settings.hikka_client_reference, "scope": ",".join(HIKKA_OAUTH_SCOPES)})
     return f"{HIKKA_OAUTH_PAGE}?{query}"
 
 
+def parse_hikka_scopes(raw: str | list[str] | tuple[str, ...] | None) -> set[str]:
+    if not raw:
+        return set()
+    if isinstance(raw, (list, tuple, set)):
+        return {str(s).strip().lower() for s in raw if str(s or "").strip()}
+    return {part.strip().lower() for part in str(raw).split(",") if part.strip()}
+
+
+def has_hikka_watchlist_scopes(raw_scopes: str | list[str] | tuple[str, ...] | None) -> bool:
+    scopes = parse_hikka_scopes(raw_scopes)
+    if not scopes:
+        return False
+    if "all" in scopes or "watchlist" in scopes:
+        return True
+    return "read:watchlist" in scopes and "update:watchlist" in scopes
+
+
+def get_valid_hikka_watchlist_token(user: User) -> str | None:
+    """Return decrypted Hikka OAuth access token if linked, unexpired, and authorized for watchlist read+write."""
+    if not user.hikka_reference or not user.hikka_access_token_enc:
+        return None
+    if not has_hikka_watchlist_scopes(user.hikka_token_scopes):
+        return None
+    if user.hikka_token_expires_at is not None:
+        exp = user.hikka_token_expires_at
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        if exp.timestamp() <= utcnow().timestamp() + 30:
+            return None
+    return decrypt_secret_value(user.hikka_access_token_enc)
+
+
+def clear_hikka_watchlist_token(user: User) -> None:
+    user.hikka_access_token_enc = None
+    user.hikka_token_expires_at = None
+    user.hikka_token_scopes = None
+
+
+def apply_hikka_oauth_token_to_user(user: User, hikka_profile: dict[str, Any]) -> None:
+    access_token = str(hikka_profile.get("accessToken") or "").strip()
+    if not access_token:
+        return
+    user.hikka_access_token_enc = encrypt_secret_value(access_token)
+    expires_at = hikka_profile.get("tokenExpiresAt")
+    if isinstance(expires_at, datetime):
+        user.hikka_token_expires_at = (
+            expires_at if expires_at.tzinfo is not None else expires_at.replace(tzinfo=timezone.utc)
+        )
+    elif isinstance(expires_at, (int, float)) and expires_at > 0:
+        user.hikka_token_expires_at = datetime.fromtimestamp(float(expires_at), tz=timezone.utc)
+    else:
+        user.hikka_token_expires_at = None
+    scopes = sorted(parse_hikka_scopes(hikka_profile.get("tokenScopes")))
+    user.hikka_token_scopes = ",".join(scopes)[:255] if scopes else None
+
+
+def normalize_hikka_watchlist_mode(raw: str | None) -> str:
+    cleaned = str(raw or "").strip().lower()
+    if cleaned not in VALID_HIKKA_WATCHLIST_MODES:
+        raise HTTPException(
+            status_code=400,
+            detail="Режим синхронізації Hikka має бути: always, ask або never",
+        )
+    return cleaned
+
+
 async def exchange_hikka_oauth_code(request_reference: str) -> dict[str, Any]:
-    """Exchange Hikka OAuth request_reference for access token and fetch /user/me."""
+    """Exchange Hikka OAuth request_reference for access token, fetch /user/me, and inspect granted scopes."""
     if not hikka_oauth_enabled():
         raise HTTPException(
             status_code=503,
@@ -145,6 +219,14 @@ async def exchange_hikka_oauth_code(request_reference: str) -> dict[str, Any]:
             if not secret:
                 raise HTTPException(status_code=502, detail="Hikka не повернула токен доступу")
 
+            raw_exp = tok_data.get("expiration")
+            token_expires_at: datetime | None = None
+            try:
+                if raw_exp is not None and int(raw_exp) > 0:
+                    token_expires_at = datetime.fromtimestamp(int(raw_exp), tz=timezone.utc)
+            except (TypeError, ValueError, OSError, OverflowError):
+                token_expires_at = None
+
             me_resp = await client.get(
                 f"{HIKKA_API_BASE}/user/me",
                 headers={"auth": secret, "Accept": "application/json"},
@@ -153,6 +235,27 @@ async def exchange_hikka_oauth_code(request_reference: str) -> dict[str, Any]:
                 logger.warning("Hikka /user/me failed (%s): %s", me_resp.status_code, me_resp.text[:250])
                 raise HTTPException(status_code=502, detail="Не вдалося отримати профіль користувача з Hikka")
             me = me_resp.json()
+
+            granted_scopes: list[str] = list(HIKKA_OAUTH_SCOPES)
+            try:
+                info_resp = await client.get(
+                    f"{HIKKA_API_BASE}/auth/token/info",
+                    headers={"auth": secret, "Accept": "application/json"},
+                )
+                if info_resp.status_code == 200:
+                    info_data = info_resp.json()
+                    if isinstance(info_data, dict):
+                        if isinstance(info_data.get("scope"), list) and info_data["scope"]:
+                            granted_scopes = [str(s).strip() for s in info_data["scope"] if str(s or "").strip()]
+                        if token_expires_at is None and info_data.get("expiration"):
+                            try:
+                                token_expires_at = datetime.fromtimestamp(
+                                    int(info_data["expiration"]), tz=timezone.utc
+                                )
+                            except (TypeError, ValueError, OSError, OverflowError):
+                                pass
+            except Exception as exc:
+                logger.debug("Hikka /auth/token/info check skipped: %s", exc)
     except HTTPException:
         raise
     except Exception as exc:
@@ -168,6 +271,9 @@ async def exchange_hikka_oauth_code(request_reference: str) -> dict[str, Any]:
         "username": str(me.get("username") or "").strip() or f"hikka_{hikka_ref[:8]}",
         "avatar": validate_optional_url(me.get("avatar"), 1000),
         "cover": validate_optional_url(me.get("cover"), 1000),
+        "accessToken": secret,
+        "tokenExpiresAt": token_expires_at,
+        "tokenScopes": granted_scopes,
     }
 
 
@@ -192,6 +298,10 @@ def serialize_user_brief(user: User, presence: str = "offline", *, include_priva
     }
     if include_private:
         data["login"] = user.login
+        mode = user.hikka_watchlist_mode if user.hikka_watchlist_mode in VALID_HIKKA_WATCHLIST_MODES else "ask"
+        data["hikkaWatchlistMode"] = mode
+        data["hikkaWatchlistReady"] = get_valid_hikka_watchlist_token(user) is not None
+        data["hikkaTokenExpiresAt"] = _dt_to_ms(user.hikka_token_expires_at)
     data.update(premium_payload(user))
     return data
 
@@ -297,6 +407,7 @@ async def upsert_hikka_user(session: AsyncSession, hikka_profile: dict[str, Any]
     user = (await session.execute(select(User).where(User.hikka_reference == h_ref))).scalar_one_or_none()
     if user:
         user.hikka_username = h_name
+        apply_hikka_oauth_token_to_user(user, hikka_profile)
         if not user.avatar and h_avatar:
             user.avatar = h_avatar
         if not user.cover and h_cover:
@@ -327,6 +438,7 @@ async def upsert_hikka_user(session: AsyncSession, hikka_profile: dict[str, Any]
         hikka_username=h_name,
         last_seen_at=utcnow(),
     )
+    apply_hikka_oauth_token_to_user(user, hikka_profile)
     session.add(user)
     await session.flush()
     from backend.services.rewards import ensure_referral_code, grant_hikka_bonus
@@ -351,6 +463,7 @@ async def link_hikka_to_user(session: AsyncSession, user: User, hikka_profile: d
         user.custom_username = user.username
     user.hikka_reference = h_ref
     user.hikka_username = h_name
+    apply_hikka_oauth_token_to_user(user, hikka_profile)
     if not user.avatar and hikka_profile.get("avatar"):
         user.avatar = hikka_profile["avatar"]
     if not user.cover and hikka_profile.get("cover"):
@@ -372,6 +485,7 @@ async def unlink_hikka_from_user(session: AsyncSession, user: User) -> User:
         user.custom_username = user.username
     user.hikka_reference = None
     user.hikka_username = None
+    clear_hikka_watchlist_token(user)
     user.nick_source = "custom"
     await session.flush()
     return user

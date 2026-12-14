@@ -13,6 +13,7 @@ import {
   filterAdminArtists,
   filterAdminUnbound,
   formatCooldownRemaining,
+  formatMoodMeta,
   getAnimeCooldownRemainingSec,
   getAnimeOriginalTitle,
   groupAnimeTracksForAdmin,
@@ -42,7 +43,7 @@ import { mountAdminRewards } from "./admin-rewards.js";
 
 export function mountAdminView(container) {
   let activeTab = "animes"; // animes | overview | artists | unbound | rewards
-  let importerTab = "season"; // season | search | mal-list
+  let importerTab = "season"; // season | search | artist | mal-list
   let unboundData = { files: [], tracksWithoutArtist: [], tracksNotFoundOnYtm: [] };
   let hikkaPreview = null;
   let seasonResult = null;
@@ -50,6 +51,16 @@ export function mountAdminView(container) {
   let atSearchQuery = "";
   let atSearchEnrich = true;
   let atSearchItems = [];
+  let artistParserQuery = "";
+  let artistParserPartial = false;
+  let artistParserIncludeComposer = false;
+  let artistParserArtistId = null;
+  let artistParserEnrichHikka = true;
+  let artistParserOnlyArtistThemes = false;
+  let artistParserLoading = false;
+  let artistParserResult = null;
+  let selectedArtistAnimeIds = new Set();
+  let artistParserReqSeq = 0;
   const expandedAdminAnimes = new Set();
   const expandedAdminArtists = new Set();
   let animeSearchQuery = "";
@@ -75,6 +86,56 @@ export function mountAdminView(container) {
     if (rect.top < 72) {
       el.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
+  };
+
+  const renderTrackMoodBadge = (tr) => {
+    const mm = formatMoodMeta(tr?.mood);
+    if (!mm) return null;
+    return h(
+      "span",
+      {
+        class: `badge mood-chip ${mm.cls}`,
+        title: `Настрій: ${mm.label}${tr.energy != null ? ` (енергія ${Math.round(tr.energy * 100)}%)` : ""}${tr.bpm ? ` · ~${Math.round(tr.bpm)} BPM` : ""}${tr.moodLocked ? " · вручну" : ""}`,
+      },
+      `${mm.icon} ${mm.shortLabel}`,
+    );
+  };
+
+  const createAnalyzeMoodButton = (tr, onDone) => {
+    const btn = h(
+      "button",
+      {
+        type: "button",
+        class: "btn sm",
+        title: "Проаналізувати аудіо треку, щоб визначити настрій (спокійний / драйв / хардкор)",
+        onclick: async () => {
+          btn.disabled = true;
+          btn.textContent = "Аналіз…";
+          try {
+            const res = await apiRequest(`/api/tracks/${encodeURIComponent(tr.id)}/analyze-mood`, {
+              method: "POST",
+            });
+            await fetchCatalog();
+            if (typeof onDone === "function") onDone();
+            const mm = formatMoodMeta(res?.mood);
+            showToast(
+              mm
+                ? `Настрій «${tr.title}»: ${mm.icon} ${mm.label} (${Math.round((res.energy || 0) * 100)}%)`
+                : "Настрій треку визначено!",
+              "ok",
+            );
+          } catch (err) {
+            showToast(err.message || "Не вдалося проаналізувати аудіо треку", "err");
+          } finally {
+            btn.disabled = false;
+            btn.replaceChildren(icon("sync", "sm"), "Настрій");
+          }
+        },
+      },
+      icon("sync", "sm"),
+      "Настрій",
+    );
+    return btn;
   };
 
   const createAdminMetaSyncButton = ({
@@ -390,6 +451,48 @@ export function mountAdminView(container) {
   };
 
   // ── AnimeThemes.moe + Hikka Multi-Mode Importer Card ────────────────────
+  const getArtistParserItemKey = (it) =>
+    String(it.malId || it.animethemesId || it.anilistId || it.title);
+
+  const runArtistParserSearch = async ({
+    query = artistParserQuery,
+    artistId = null,
+    partial = artistParserPartial,
+    includeComposer = artistParserIncludeComposer,
+  } = {}) => {
+    const cleaned = String(query || "").trim();
+    if (!cleaned) return;
+    const seq = ++artistParserReqSeq;
+    artistParserQuery = cleaned;
+    artistParserArtistId = artistId;
+    artistParserLoading = true;
+    renderActiveTab();
+    try {
+      const qs = new URLSearchParams({
+        q: cleaned,
+        partial: String(Boolean(partial)),
+        includeComposer: String(Boolean(includeComposer)),
+      });
+      if (artistId) qs.set("artistId", String(artistId));
+      const res = await apiRequest(`/api/admin/animethemes/by-artist?${qs.toString()}`);
+      if (seq !== artistParserReqSeq) return;
+      artistParserResult = res;
+      selectedArtistAnimeIds = new Set(
+        (artistParserResult.items || [])
+          .filter((it) => !isAnimeInCatalog(it) && !it.isIgnored)
+          .map(getArtistParserItemKey),
+      );
+    } catch (err) {
+      if (seq !== artistParserReqSeq) return;
+      showToast(err.message || "Не вдалося виконати пошук за виконавцем", "err");
+    } finally {
+      if (seq === artistParserReqSeq) {
+        artistParserLoading = false;
+        renderActiveTab();
+      }
+    }
+  };
+
   const renderAnimeThemesImporter = () => {
     const subBody = h("div", { style: { display: "grid", gap: "12px", padding: "0 16px 16px" } });
 
@@ -672,6 +775,365 @@ export function mountAdminView(container) {
           ),
         );
       }
+    } else if (importerTab === "artist") {
+      const qInput = h("input", {
+        type: "search",
+        class: "textbox",
+        value: artistParserQuery,
+        placeholder: "Ім'я виконавця або гурту (напр. LiSA, YOASOBI, Hiroyuki Sawano)…",
+        oninput: (e) => {
+          artistParserQuery = e.target.value;
+        },
+      });
+      const partialCheck = h("input", {
+        type: "checkbox",
+        checked: artistParserPartial,
+        onchange: (e) => {
+          artistParserPartial = e.target.checked;
+        },
+      });
+      const composerCheck = h("input", {
+        type: "checkbox",
+        checked: artistParserIncludeComposer,
+        onchange: (e) => {
+          artistParserIncludeComposer = e.target.checked;
+        },
+      });
+      const enrichCheck = h("input", {
+        type: "checkbox",
+        checked: artistParserEnrichHikka,
+        onchange: (e) => {
+          artistParserEnrichHikka = e.target.checked;
+        },
+      });
+      const searchBtn = h(
+        "button",
+        { type: "submit", class: "btn accent", disabled: artistParserLoading },
+        icon("search", "sm"),
+        artistParserLoading ? "Пошук…" : "Знайти тайтли",
+      );
+
+      subBody.appendChild(
+        h(
+          "form",
+          {
+            style: { display: "grid", gap: "8px" },
+            onsubmit: (e) => {
+              e.preventDefault();
+              runArtistParserSearch({
+                query: qInput.value,
+                artistId: null,
+                partial: partialCheck.checked,
+                includeComposer: composerCheck.checked,
+              });
+            },
+          },
+          h("div", { class: "inline-row" }, qInput, searchBtn),
+          h(
+            "div",
+            { class: "artist-parser-options" },
+            h("label", { class: "check-row" }, partialCheck, "Частковий збіг імені"),
+            h(
+              "label",
+              {
+                class: "check-row",
+                title: "Шукати також аніме, де ця людина вказана композитором пісень (корисно для Sawano, Kajiura тощо)",
+              },
+              composerCheck,
+              "Включати композитора",
+            ),
+            h("label", { class: "check-row" }, enrichCheck, "Підтягувати укр. назви з Hikka"),
+          ),
+        ),
+      );
+
+      if (artistParserResult) {
+        const items = artistParserResult.items || [];
+        const matchedArtists = artistParserResult.matchedArtists || [];
+
+        if (artistParserResult.usedPartialFallback) {
+          subBody.appendChild(
+            h(
+              "p",
+              { class: "field-hint" },
+              `Точного збігу для «${artistParserResult.query}» не знайдено — показано результати за частковим збігом.`,
+            ),
+          );
+        }
+
+        if (matchedArtists.length > 1) {
+          const allActive = artistParserResult.selectedArtistId == null;
+          subBody.appendChild(
+            h(
+              "div",
+              { class: "artist-parser-chips", role: "group", "aria-label": "Уточнити виконавця" },
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: `artist-parser-chip${allActive ? " active" : ""}`,
+                  disabled: artistParserLoading,
+                  onclick: () =>
+                    runArtistParserSearch({
+                      query: artistParserResult.query,
+                      artistId: null,
+                    }),
+                },
+                "Усі",
+              ),
+              ...matchedArtists.slice(0, 14).map((art) => {
+                const isActive = artistParserResult.selectedArtistId === art.id;
+                const aliasHint =
+                  art.aliases && art.aliases.length > 1
+                    ? `${art.name} (${art.aliases.slice(1).join(", ")}) — ${art.animeCount} аніме, ${art.songCount} пісень`
+                    : `${art.name} — ${art.animeCount} аніме, ${art.songCount} пісень`;
+                return h(
+                  "button",
+                  {
+                    type: "button",
+                    class: `artist-parser-chip${isActive ? " active" : ""}`,
+                    title: aliasHint,
+                    disabled: artistParserLoading,
+                    onclick: () =>
+                      runArtistParserSearch({
+                        query: artistParserResult.query,
+                        artistId: art.id,
+                      }),
+                  },
+                  art.name,
+                  h("span", { class: "artist-parser-chip-count" }, `(${art.animeCount})`),
+                );
+              }),
+            ),
+          );
+        }
+
+        if (items.length) {
+          const newCount = items.filter((it) => !isAnimeInCatalog(it) && !it.isIgnored).length;
+          const onlyArtistCheck = h("input", {
+            type: "checkbox",
+            checked: artistParserOnlyArtistThemes,
+            onchange: (e) => {
+              artistParserOnlyArtistThemes = e.target.checked;
+            },
+          });
+
+          const importSelectedBtn = h(
+            "button",
+            {
+              type: "button",
+              class: "btn accent sm",
+              disabled: selectedArtistAnimeIds.size === 0,
+              onclick: async () => {
+                const selectedEntries = items.filter((it) =>
+                  selectedArtistAnimeIds.has(getArtistParserItemKey(it)),
+                );
+                if (!selectedEntries.length) return;
+                const onlyArtist = artistParserOnlyArtistThemes;
+                const enrichHikka = artistParserEnrichHikka;
+                importSelectedBtn.disabled = true;
+
+                const CHUNK_SIZE = 10;
+                let totalImported = 0;
+                let totalTracksAdded = 0;
+                let totalErrors = 0;
+
+                try {
+                  for (let i = 0; i < selectedEntries.length; i += CHUNK_SIZE) {
+                    const chunk = selectedEntries.slice(i, i + CHUNK_SIZE);
+                    importSelectedBtn.textContent = `Імпорт (${Math.min(i + chunk.length, selectedEntries.length)}/${selectedEntries.length})…`;
+                    const payloadEntries = chunk.map((it) =>
+                      onlyArtist ? it : { ...it, themes: [] },
+                    );
+                    const res = await apiRequest("/api/admin/animethemes/import-batch", {
+                      method: "POST",
+                      body: { entries: payloadEntries, enrichHikka },
+                    });
+                    totalImported += res.imported?.length || 0;
+                    totalTracksAdded += (res.imported || []).reduce(
+                      (s, x) => s + (x.tracksAdded || 0),
+                      0,
+                    );
+                    totalErrors += res.errors?.length || 0;
+                    for (const it of chunk) {
+                      it.alreadyExists = true;
+                      selectedArtistAnimeIds.delete(getArtistParserItemKey(it));
+                    }
+                  }
+                  showToast(
+                    `Імпортовано тайтлів: ${totalImported}, нових треків: ${totalTracksAdded}${
+                      totalErrors ? `, помилок: ${totalErrors}` : ""
+                    }`,
+                    totalErrors ? "info" : "ok",
+                    4500,
+                  );
+                  await fetchCatalog();
+                  renderActiveTab();
+                } catch (err) {
+                  showToast(err.message || "Помилка імпорту тайтлів", "err");
+                  importSelectedBtn.disabled = false;
+                  importSelectedBtn.textContent = `Імпортувати обрані (${selectedArtistAnimeIds.size})`;
+                }
+              },
+            },
+            `Імпортувати обрані (${selectedArtistAnimeIds.size})`,
+          );
+
+          subBody.appendChild(
+            h(
+              "div",
+              {
+                style: {
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: "8px",
+                  flexWrap: "wrap",
+                },
+              },
+              h(
+                "div",
+                { class: "artist-parser-options" },
+                h(
+                  "span",
+                  { class: "field-hint" },
+                  `Знайдено: ${items.length} тайтлів · нових: ${newCount}${
+                    artistParserResult.source === "animethemes" ? " (AnimeThemes)" : ""
+                  }`,
+                ),
+                h(
+                  "label",
+                  {
+                    class: "check-row",
+                    title: "Якщо вимкнено — імпортуються всі OP/ED/Insert тайтлу. Якщо увімкнено — лише пісні цього виконавця.",
+                  },
+                  onlyArtistCheck,
+                  "Лише треки цього виконавця",
+                ),
+              ),
+              h(
+                "div",
+                { class: "row-actions" },
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn sm",
+                    onclick: () => {
+                      selectedArtistAnimeIds = new Set(
+                        items
+                          .filter((it) => !isAnimeInCatalog(it) && !it.isIgnored)
+                          .map(getArtistParserItemKey),
+                      );
+                      renderActiveTab();
+                    },
+                  },
+                  "Лише нові",
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn sm",
+                    onclick: () => {
+                      selectedArtistAnimeIds = new Set(items.map(getArtistParserItemKey));
+                      renderActiveTab();
+                    },
+                  },
+                  "Обрати всі",
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn sm",
+                    onclick: () => {
+                      selectedArtistAnimeIds.clear();
+                      renderActiveTab();
+                    },
+                  },
+                  "Зняти всі",
+                ),
+                importSelectedBtn,
+              ),
+            ),
+          );
+
+          subBody.appendChild(
+            h(
+              "div",
+              { class: "season-grid artist-parser-grid" },
+              ...items.map((it) => {
+                const idKey = getArtistParserItemKey(it);
+                const exists = isAnimeInCatalog(it);
+                const cb = h("input", {
+                  type: "checkbox",
+                  checked: selectedArtistAnimeIds.has(idKey),
+                  onchange: () => {
+                    if (cb.checked) selectedArtistAnimeIds.add(idKey);
+                    else selectedArtistAnimeIds.delete(idKey);
+                    renderActiveTab();
+                  },
+                });
+                const songs = it.themes || [];
+                const previewSongs = songs.slice(0, 3);
+                const extraSongs = songs.length - previewSongs.length;
+
+                return h(
+                  "label",
+                  { class: "season-item" },
+                  cb,
+                  createPosterEl(it.poster, it.titleUa || it.title, "thumb poster"),
+                  h(
+                    "div",
+                    { class: "row-main" },
+                    h("strong", { title: it.title }, it.titleUa || it.title),
+                    h(
+                      "div",
+                      { style: { display: "flex", gap: "4px", flexWrap: "wrap", marginTop: "4px" } },
+                      it.year ? h("span", { class: "badge" }, `${it.season ? `${it.season} ` : ""}${it.year}`) : null,
+                      it.malId ? h("span", { class: "badge" }, `MAL ${it.malId}`) : null,
+                      exists ? h("span", { class: "badge success" }, "Вже в базі") : null,
+                      !exists && it.isIgnored
+                        ? h("span", { class: "badge caution", title: it.ignoredReason || "Ігноровано" }, "Ігноровано")
+                        : null,
+                    ),
+                    previewSongs.length
+                      ? h(
+                          "div",
+                          { class: "artist-parser-songs" },
+                          ...previewSongs.map((th) => {
+                            const tag =
+                              (th.type === "OP" || th.type === "ED") && th.typeNumber
+                                ? `${th.type}${th.typeNumber}`
+                                : th.type || "OST";
+                            return h(
+                              "div",
+                              { class: "artist-parser-song-line", title: `${tag}: ${th.title}` },
+                              h("span", { class: "artist-parser-song-tag" }, tag),
+                              h("span", { class: "artist-parser-song-title" }, th.title),
+                            );
+                          }),
+                          extraSongs > 0
+                            ? h("span", { class: "field-hint" }, `+ ще ${extraSongs} піс.`)
+                            : null,
+                        )
+                      : null,
+                  ),
+                );
+              }),
+            ),
+          );
+        } else if (!artistParserLoading) {
+          subBody.appendChild(
+            h(
+              "div",
+              { class: "empty" },
+              h("p", null, `За запитом «${artistParserResult.query}» тайтлів не знайдено. Спробуйте «Частковий збіг імені» або «Включати композитора».`),
+            ),
+          );
+        }
+      }
     } else if (importerTab === "mal-list") {
       const area = h("textarea", {
         class: "textarea",
@@ -749,6 +1211,7 @@ export function mountAdminView(container) {
           ...[
             { id: "season", label: "Сезон / рік" },
             { id: "search", label: "Пошук за назвою" },
+            { id: "artist", label: "За виконавцем" },
             { id: "mal-list", label: "Список MAL ID" },
           ].map((tb) =>
             h(
@@ -1259,6 +1722,7 @@ export function mountAdminView(container) {
                                           "Заблоковано",
                                         )
                                       : renderAudioSourceBadge(tr),
+                                    renderTrackMoodBadge(tr),
                                     tr.links?.spotify
                                       ? h(
                                           "a",
@@ -1287,6 +1751,7 @@ export function mountAdminView(container) {
                                         icon("ytm", "sm"),
                                         "Версія",
                                       ),
+                                      !tr.isBanned ? createAnalyzeMoodButton(tr, renderAnimesList) : null,
                                       tr.audioFileId
                                         ? h(
                                             "button",
@@ -1622,6 +2087,26 @@ export function mountAdminView(container) {
                 }),
                 h(
                   "button",
+                  {
+                    type: "button",
+                    class: "btn sm",
+                    title: "Знайти всі аніме-тайтли цього виконавця в парсері",
+                    onclick: () => {
+                      activeTab = "animes";
+                      importerTab = "artist";
+                      artistParserQuery = art.name;
+                      artistParserArtistId = null;
+                      renderTabsHeader();
+                      renderActiveTab();
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                      runArtistParserSearch({ query: art.name, artistId: null });
+                    },
+                  },
+                  icon("search", "sm"),
+                  "Тайтли",
+                ),
+                h(
+                  "button",
                   { type: "button", class: "btn sm", onclick: () => openLinkTracksModal(art, renderArtistsList) },
                   icon("link", "sm"),
                   "Прив'язати треки",
@@ -1692,6 +2177,7 @@ export function mountAdminView(container) {
                               "div",
                               { class: "row-side admin-track-side" },
                               renderAudioSourceBadge(tr),
+                              renderTrackMoodBadge(tr),
                               h(
                                 "div",
                                 { class: "row-actions" },
@@ -1706,6 +2192,7 @@ export function mountAdminView(container) {
                                   icon("ytm", "sm"),
                                   "Версія",
                                 ),
+                                !tr.isBanned ? createAnalyzeMoodButton(tr, renderArtistsList) : null,
                                 h(
                                   "button",
                                   {
@@ -2178,7 +2665,7 @@ export function mountAdminView(container) {
       { id: "rewards", label: "Premium і пелюстки", count: null },
       { id: "artists", label: t.admin.tabArtists, count: (store.catalog.artists || []).length },
       { id: "unbound", label: t.admin.tabUnbound, count: (unboundData.files || []).length },
-      { id: "cooldowns", label: "Кулдауни", count: cdCount > 0 ? cdCount : null },
+      { id: "cooldowns", label: "Кулдауни / Ніч", count: cdCount > 0 ? cdCount : null },
     ];
     tabsWrap.replaceChildren(
       ...defs.map((d) =>

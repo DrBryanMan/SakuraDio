@@ -2,5 +2,27 @@
   "cooldownSeconds": 14400,
   "animeCooldownSeconds": 900,
   "activePlaylistId": null,
-  "activePlaylistMode": "shuffle"
+  "activePlaylistMode": "shuffle",
+  "betaFreeBlossom": true,
+  "holidayTimerStyle": "classic",
+  "nightModeEnabled": false,
+  "nightModeStartHour": 23,
+  "nightModeEndHour": 7,
+  "nightModeTransitionMinutes": 60,
+  "nightModePolicy": "block_energetic",
+  "nightModeTimezone": "Europe/Kyiv",
+  "holidayTimerEnabled": true,
+  "holidayTimerPreset": "christmas",
+  "holidayTimerTargetAt": null,
+  "holidayTimerStartedAt": null,
+  "holidayTimerLabel": null,
+  "holidayTimerCelebration": null,
+  "holidayTimerAutoSchedule": true,
+  "holidayTimerAutoLeadDays": 7,
+  "holidayTimerAutoPresets": [
+    "new_year",
+    "st_nicholas",
+    "spring_sakura",
+    "halloween"
+  ]
 }

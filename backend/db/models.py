@@ -116,6 +116,11 @@ class Track(Base):
         String(36), ForeignKey("audio_files.id", ondelete="SET NULL"), unique=True, nullable=True
     )
     duration: Mapped[float] = mapped_column(Float, nullable=False, default=180.0)
+    mood: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)  # calm | balanced | energetic | intense
+    energy: Mapped[float | None] = mapped_column(Float, nullable=True)  # 0.0..1.0
+    bpm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    mood_locked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    mood_analyzed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_banned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
     ban_visible: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     banned_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
@@ -378,6 +383,10 @@ class User(Base):
     cover: Mapped[str | None] = mapped_column(Text, nullable=True)
     hikka_reference: Mapped[str | None] = mapped_column(String(64), unique=True, index=True, nullable=True)
     hikka_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    hikka_access_token_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    hikka_token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    hikka_token_scopes: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    hikka_watchlist_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="ask")  # always | ask | never
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(

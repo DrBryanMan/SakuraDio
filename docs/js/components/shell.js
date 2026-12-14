@@ -3,12 +3,45 @@
 import { createPosterEl, fmtDuration, h, icon, syncSliderFill } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
 import { mediaUrl } from "../core/config.js";
-import { getAllTracksFlat, getDisplayNick, hasPremiumAccess, store, subscribe } from "../core/store.js";
+import {
+  getActivePlaybackTrack,
+  getActualBlossomTier,
+  getAllTracksFlat,
+  getCurrentPersonalTrack,
+  getDisplayNick,
+  hasPersonalStreamAccess,
+  hasPremiumAccess,
+  isPersonalStreamActive,
+  store,
+  subscribe,
+} from "../core/store.js";
 import { diffQueueDeck, MAX_DECK_CARDS } from "../core/queue-deck-logic.js";
 import { apiRequest, setBroadcastPausedApi } from "../core/api.js";
 import { catalogRoute, navigate, playlistRoute, routeHref } from "../core/router.js";
-import { getEffectiveScheme, getPlayerLayout, onThemeChange, toggleQuickColorScheme } from "../core/theme.js";
-import { setVolume, toggleListening, toggleMute } from "../core/audio.js";
+import {
+  getEffectiveScheme,
+  getHolidayMode,
+  getPlayerLayout,
+  onThemeChange,
+  toggleQuickColorScheme,
+  toggleQuickHolidayMode,
+} from "../core/theme.js";
+import {
+  attachSeekScrub,
+  clearPersonalQueue,
+  cyclePersonalRepeat,
+  jumpToPersonalIndex,
+  personalNext,
+  personalPrev,
+  removeFromPersonalQueue,
+  seekPersonal,
+  setVolume,
+  switchStream,
+  toggleListening,
+  toggleMute,
+  togglePersonalShuffle,
+} from "../core/audio.js";
+import { STREAM_CHANNELS } from "../core/personal-player-logic.js";
 import { wsRequestTrack, wsUnvote } from "../core/ws.js";
 import { createFavoriteButton, openAuthDialog } from "./auth-dialog.js";
 import { createPlaylistAddButton } from "./playlist-picker.js";
@@ -17,6 +50,7 @@ import { openSearchModal } from "./search-modal.js";
 import { openChatModal } from "./chat-modal.js";
 import { openYtmVersionModal } from "./ytm-version-modal.js";
 import { mountPlayerVisualizer } from "./visualizer.js";
+import { createHolidayCountdownEl, createSnowcapEl } from "./holiday.js";
 import { renderMetaLinks } from "./anime-cards.js";
 import { showToast } from "./toast.js";
 
@@ -89,7 +123,62 @@ function renderTitleBar() {
   const isPlaylistMode = Boolean(!isQueue && activePl?.id);
   const isPaused = !isLive && Boolean(store.radio.broadcastPaused);
 
-  const livePill = isLive
+  const isPersonal = isPersonalStreamActive();
+  const canPersonal = hasPersonalStreamAccess();
+
+  const streamSwitcher = h(
+    "div",
+    { class: "stream-switcher", role: "tablist", "aria-label": "Потоки відтворення" },
+    ...STREAM_CHANNELS.map((ch) => {
+      const isActive = store.stream.activeId === ch.id;
+      const locked = ch.minTierRank >= 3 && !canPersonal;
+      const soon = Boolean(ch.comingSoon);
+      return h(
+        "button",
+        {
+          type: "button",
+          role: "tab",
+          class: `stream-switch-btn${isActive ? " is-active" : ""}${locked ? " is-locked" : ""}${soon ? " is-soon" : ""}`,
+          "aria-selected": String(isActive),
+          "aria-label": ch.label,
+          title: soon
+            ? `${ch.label} — незабаром`
+            : locked
+            ? `${ch.label} — доступно на рівні Blossom Lotus 🪷`
+            : ch.description,
+          onclick: () => {
+            if (soon) {
+              showToast("Потік «Кавери» готується до запуску! Незабаром тут звучатимуть кавер-пісні окремо від загального етеру.", "info", 4200);
+              return;
+            }
+            if (locked) {
+              showToast("Особистий потік доступний на рівні Blossom Lotus 🪷", "info");
+              navigate("/premium");
+              return;
+            }
+            switchStream(ch.id);
+          },
+        },
+        icon(locked ? "lock" : ch.icon, "sm"),
+        ch.tierIcon && !isActive ? h("span", { class: "stream-switch-tier", "aria-hidden": "true" }, ch.tierIcon) : null,
+        isActive ? h("span", { class: "stream-switch-label" }, ch.shortLabel) : null,
+      );
+    }),
+  );
+
+  const livePill = isPersonal
+    ? h(
+        "span",
+        {
+          class: "live-pill is-personal",
+          title: store.personal.source?.title
+            ? `Особистий потік · ${store.personal.source.title}`
+            : "Особистий потік · Вільне прослуховування",
+          "aria-label": "Особистий потік",
+        },
+        "ОСОБИСТИЙ",
+      )
+    : isLive
     ? isPlaylistMode
       ? h(
           "button",
@@ -137,6 +226,29 @@ function renderTitleBar() {
         "ТИША",
       );
 
+  const appEl = document.getElementById("app");
+  const isCompact = appEl?.dataset.nav === "compact";
+  const navToggleBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn subtle icon-only nav-toggle",
+      title: isCompact ? "Розгорнути панель" : "Згорнути панель",
+      "aria-label": "Перемкнути панель навігації",
+      "aria-expanded": String(!isCompact),
+      onclick: () => {
+        if (!appEl) return;
+        const next = appEl.dataset.nav === "compact" ? "expanded" : "compact";
+        appEl.dataset.nav = next;
+        saveNavState(next);
+        const expanded = next !== "compact";
+        navToggleBtn.title = expanded ? "Згорнути панель" : "Розгорнути панель";
+        navToggleBtn.setAttribute("aria-expanded", String(expanded));
+      },
+    },
+    icon("nav"),
+  );
+
   const chatUnread = Number(store.chat.unreadCount || 0);
   const chatMentions = Number(store.chat.unreadMentions || 0);
 
@@ -144,6 +256,7 @@ function renderTitleBar() {
     h(
       "div",
       { class: "titlebar-left" },
+      navToggleBtn,
       h(
         "div",
         { class: "brand" },
@@ -153,28 +266,30 @@ function renderTitleBar() {
           h("a", { class: "brand-name-part", href: "https://www.youtube.com/watch?v=uFqjIOWs8Cg", target: "_blank", rel: "noopener noreferrer" }, t.appName.slice(-3)),
         ),
       ),
+      streamSwitcher,
       livePill,
     ),
     h(
       "div",
       { class: "titlebar-center" },
-      h(
-        "button",
-        {
-          type: "button",
-          class: "search-box",
-          onclick: () => openSearchModal(),
-          "aria-label": "Пошук треків",
-        },
-        icon("search", "sm"),
-        h("span", { class: "search-box-text truncate" }, t.search.placeholder),
-        h("span", { class: "search-box-text-short truncate" }, t.search.placeholderShort),
-        h("span", { class: "kbds", "aria-hidden": "true" }, h("kbd", { class: "kbd" }, "Ctrl"), h("kbd", { class: "kbd" }, "K")),
-      ),
+      createHolidayCountdownEl(),
     ),
     h(
       "div",
       { class: "titlebar-right" },
+      h(
+        "button",
+        {
+          type: "button",
+          class: "btn titlebar-search-btn",
+          onclick: () => openSearchModal(),
+          title: `${t.search.placeholder} (Ctrl+K)`,
+          "aria-label": "Пошук треків",
+        },
+        icon("search", "sm"),
+        h("span", { class: "titlebar-search-label" }, "Пошук"),
+        h("span", { class: "kbds", "aria-hidden": "true" }, h("kbd", { class: "kbd" }, "Ctrl"), h("kbd", { class: "kbd" }, "K")),
+      ),
       h(
         "button",
         {
@@ -184,7 +299,7 @@ function renderTitleBar() {
           "aria-label": "Віджети та стрім",
           onclick: () => navigate("/share"),
         },
-        icon("share", "sm"),
+        icon("widget", "sm"),
         h("span", { class: "titlebar-chat-label" }, "Віджети"),
       ),
       h(
@@ -337,21 +452,24 @@ function createProfileCardEl({ onAction = null } = {}) {
 }
 
 function createPremiumLink({ onAction = null } = {}) {
-  const tier = hasPremiumAccess() ? store.session.user?.premiumTier : null;
-  const tierName = { sakura: "Sakura", peony: "Peony", lotus: "Lotus" }[tier];
-  const label = tierName ? `Premium · ${tierName}` : "Premium";
+  const tierMeta = getActualBlossomTier();
+  const label = tierMeta ? `Blossom · ${tierMeta.name}` : "Blossom";
   return h("a", {
     href: routeHref("/premium"),
     class: "nav-premium",
     title: label,
-    "aria-label": tierName ? `Premium, рівень ${tierName}` : "Сторінка Premium",
+    "aria-label": tierMeta ? `Blossom, рівень ${tierMeta.name}` : "Сторінка Blossom",
     "aria-current": store.route === "/premium" ? "page" : undefined,
     onclick: (event) => {
       event.preventDefault();
       onAction?.();
       navigate("/premium");
     },
-  }, icon("star", "sm"), h("span", { class: "nav-premium-label truncate" }, label), icon("chevronRight", "sm"));
+  },
+    tierMeta ? h("span", { class: "blossom-tier-emoji", "aria-hidden": "true" }, tierMeta.icon) : icon("star", "sm"),
+    h("span", { class: "nav-premium-label truncate" }, label),
+    icon("chevronRight", "sm"),
+  );
 }
 
 function createLiveStatusEl({ connState, syncText, listeners }) {
@@ -405,11 +523,27 @@ function renderMobileMoreSheet({ effDark, connState, syncText, listeners }) {
   const listItems = [
     moreLink("/playlists", t.nav.playlists, "playlist"),
     moreLink("/users", t.nav.users, "trophy"),
+    moreLink("/share", "Віджети", "widget"),
+    moreLink("/partners", "Партнери", "globe"),
   ];
   if (store.session.isAdmin) {
     listItems.push(moreLink("/admin", t.nav.admin, "database"));
   }
+  const holidayOn = getHolidayMode() === "on";
   listItems.push(moreLink("/settings", t.nav.settings, "settings"));
+  listItems.push(
+    h(
+      "button",
+      {
+        type: "button",
+        class: "mobile-more-item",
+        "aria-pressed": String(holidayOn),
+        onclick: () => toggleQuickHolidayMode(),
+      },
+      icon("snowflake"),
+      h("span", { class: "truncate" }, holidayOn ? "Вимкнути святковий режим" : "Увімкнути святковий режим"),
+    ),
+  );
   listItems.push(
     h(
       "button",
@@ -451,7 +585,6 @@ function renderNavPane() {
   const catalogCount = getAllTracksFlat().length;
   const listeners = Math.max(1, Number(store.radio.listenersCount || 0));
   const effDark = getEffectiveScheme() === "dark";
-  const isCompact = appEl.dataset.nav === "compact";
 
   const navLink = (route, label, ic, badgeVal = null, badgeClass = "", { dataset = undefined } = {}) =>
     h(
@@ -478,24 +611,6 @@ function renderNavPane() {
       badgeVal ? h("span", { class: `badge ${badgeClass} nav-badge num`.trim() }, String(badgeVal)) : null,
     );
 
-  const toggleBtn = h(
-    "button",
-    {
-      type: "button",
-      class: "btn subtle icon-only nav-toggle",
-      title: isCompact ? "Розгорнути панель" : "Згорнути панель",
-      "aria-label": "Перемкнути панель навігації",
-      "aria-expanded": String(!isCompact),
-      onclick: () => {
-        const next = appEl.dataset.nav === "compact" ? "expanded" : "compact";
-        appEl.dataset.nav = next;
-        saveNavState(next);
-        renderNavPane();
-      },
-    },
-    icon("nav"),
-  );
-
   const adminSection = store.session.isAdmin
     ? [
         h("div", { class: "nav-sep" }),
@@ -514,6 +629,20 @@ function renderNavPane() {
 
   const activeOrder = getActiveUserOrder();
   const profileCard = createProfileCardEl();
+
+  const holidayOn = getHolidayMode() === "on";
+  const holidayBtn = h(
+    "button",
+    {
+      type: "button",
+      class: `btn subtle icon-only nav-holiday-btn${holidayOn ? " is-active" : ""}`,
+      title: holidayOn ? "Вимкнути святкове оформлення" : "Увімкнути святкове оформлення",
+      "aria-label": holidayOn ? "Вимкнути святкове оформлення" : "Увімкнути святкове оформлення",
+      "aria-pressed": String(holidayOn),
+      onclick: () => toggleQuickHolidayMode(),
+    },
+    icon("snowflake"),
+  );
 
   const themeBtn = h(
     "button",
@@ -540,7 +669,7 @@ function renderNavPane() {
       "aria-controls": "mobile-nav-more",
       "aria-expanded": String(isMobileMoreOpen()),
       "aria-current":
-        ["/profile", "/premium", "/settings", "/admin", "/users", "/playlists"].includes(store.route) ||
+        ["/profile", "/premium", "/settings", "/admin", "/users", "/playlists", "/share", "/partners"].includes(store.route) ||
         store.route.startsWith("/playlists/") ||
         store.route.startsWith("/settings/")
           ? "page"
@@ -560,7 +689,6 @@ function renderNavPane() {
   );
 
   nav.replaceChildren(
-    toggleBtn,
     navLink("/", t.nav.radio, "live", queueLen > 0 ? queueLen : null, "accent"),
     navLink("/catalog", t.nav.catalog, "library", catalogCount > 0 ? catalogCount : null),
     navLink(
@@ -577,7 +705,7 @@ function renderNavPane() {
       "chat",
       chatUnread > 0 ? (chatUnread > 99 ? "99+" : chatUnread) : null,
       chatMentions > 0 ? "solid" : "accent",
-      { dataset: { mobileBadge: "true" } },
+      { dataset: { mobileBadge: "true", mobileChatHighlight: "true" } },
     ),
     navLink("/requests", t.nav.requests, "requests"),
     navLink("/users", t.nav.users, "trophy", null, "", { dataset: { mobileSecondary: "true" } }),
@@ -587,7 +715,7 @@ function renderNavPane() {
     createPremiumLink(),
     createLiveStatusEl({ connState, syncText, listeners }),
     h("div", { class: "nav-sep" }),
-    h("div", { class: "nav-footer" }, navLink("/settings", t.nav.settings, "settings"), themeBtn),
+    h("div", { class: "nav-footer" }, navLink("/settings", t.nav.settings, "settings"), holidayBtn, themeBtn),
     mobileMoreBtn,
   );
 
@@ -597,12 +725,16 @@ function renderNavPane() {
 /* ── Persistent Floating Player Bar (Mounted ONCE so AudioMotionAnalyzer canvas stays alive!) ── */
 let fpStage = null;
 let fpSurface = null;
+let fpProgressWrap = null;
 let fpProgressFill = null;
+let fpProgressKnob = null;
+let fpProgressScrub = null;
 let fpTrackWrap = null;
 let fpTimeEl = null;
 let fpVolBtn = null;
 let fpVolSlider = null;
 let fpFavSlot = null;
+let fpPersonalSlot = null;
 let fpAdminSlot = null;
 let fpPlayBtn = null;
 let fpQueueDock = null;
@@ -611,7 +743,9 @@ let fpQueueLayers = null;
 let fpQueueCountEl = null;
 let fpQueueNextEl = null;
 let fpQueuePanel = null;
+let fpQueueHeadTitleText = null;
 let fpQueueHeadBadge = null;
+let fpQueueHeadActionBtn = null;
 let fpQueueCollapseBtn = null;
 let fpQueueList = null;
 let fpQueueOpen = false;
@@ -796,7 +930,9 @@ function handleQueueSupportVote(item) {
 }
 
 function setFloatingQueueOpen(nextOpen, { restoreFocus = false } = {}) {
-  const hasQueue = (store.radio.queue?.length || 0) > 0;
+  const hasQueue = isPersonalStreamActive()
+    ? (store.personal.tracks?.length || 0) > 0
+    : (store.radio.queue?.length || 0) > 0;
   const open = Boolean(nextOpen && hasQueue);
   const changed = fpQueueOpen !== open;
   fpQueueOpen = open;
@@ -822,6 +958,126 @@ function setFloatingQueueOpen(nextOpen, { restoreFocus = false } = {}) {
 
 function updateFloatingPlayerQueue() {
   if (!fpQueueDock || !fpQueueList) return;
+  const isPersonal = isPersonalStreamActive();
+
+  if (isPersonal) {
+    const tracks = store.personal.tracks || [];
+    const curIdx = store.personal.currentIndex;
+    const count = tracks.length;
+    const hasQueue = count > 0;
+    const wasQueueOpen = fpQueueOpen;
+
+    fpQueueDock.dataset.hasQueue = hasQueue ? "true" : "false";
+    fpQueueDock.dataset.depth = String(Math.min(count, MAX_DECK_CARDS));
+    fpQueueDock.dataset.mode = "personal";
+
+    if (!hasQueue && fpQueueOpen) {
+      setFloatingQueueOpen(false);
+    }
+
+    syncFloatingQueueDeck(tracks, { wasQueueOpen, promotedTrackId: "" });
+
+    if (fpQueueHeadTitleText) {
+      fpQueueHeadTitleText.textContent = store.personal.source?.title
+        ? `Особистий потік · ${store.personal.source.title}`
+        : "Особистий потік";
+    }
+    if (fpQueueHeadActionBtn) {
+      fpQueueHeadActionBtn.replaceChildren(icon("trash", "sm"), "Очистити");
+      fpQueueHeadActionBtn.onclick = () => {
+        clearPersonalQueue();
+        setFloatingQueueOpen(false);
+      };
+    }
+    if (fpQueueTrigger) {
+      fpQueueTrigger.disabled = !hasQueue;
+      fpQueueTrigger.tabIndex = !hasQueue || fpQueueOpen ? -1 : 0;
+      fpQueueTrigger.setAttribute("aria-label", hasQueue ? `Особистий потік (${count})` : "Особистий потік");
+    }
+    if (hasQueue) {
+      if (fpQueueCountEl) {
+        fpQueueCountEl.textContent = `${curIdx + 1}/${count} · Особистий`;
+      }
+      const nextTrack = tracks[curIdx + 1] || (store.personal.repeat === "all" && count > 1 ? tracks[0] : null);
+      if (fpQueueNextEl) {
+        fpQueueNextEl.textContent = nextTrack ? `${t.radio.queueNext}: ${nextTrack.title}` : store.personal.source?.title || "";
+        fpQueueNextEl.title = nextTrack ? `${nextTrack.title} — ${nextTrack.artistDisplay}` : "";
+      }
+    } else {
+      clearQueueTriggerLabels();
+    }
+    if (fpQueueHeadBadge) {
+      fpQueueHeadBadge.textContent = String(count);
+    }
+
+    const sig = `personal:${curIdx}:${store.personal.playing ? 1 : 0}:${store.personal.source?.title || ""}:${tracks.map((tr) => tr.id).join("|")}`;
+    if (sig === lastRenderedQueueKey) return;
+    lastRenderedQueueKey = sig;
+
+    const prevScrollTop = fpQueueList.scrollTop;
+    fpQueueList.replaceChildren(
+      ...tracks.map((item, idx) => {
+        const isCurrent = idx === curIdx;
+        return h(
+          "div",
+          {
+            class: `list-row fp-queue-row fp-personal-row${isCurrent ? " is-next is-current" : ""}`,
+            onclick: (e) => {
+              if (e.target instanceof Element && e.target.closest("a, button")) return;
+              jumpToPersonalIndex(idx);
+            },
+          },
+          h(
+            "span",
+            { class: `fp-queue-pos num${isCurrent ? " is-next" : ""}` },
+            isCurrent ? icon("play", "sm") : String(idx + 1),
+          ),
+          createPosterEl(item.animePoster, item.animeTitle, "thumb fp-queue-thumb"),
+          h(
+            "div",
+            { class: "row-main" },
+            h("strong", { title: item.title }, item.title),
+            h(
+              "small",
+              { title: `${item.artistDisplay} · ${item.animeTitle}` },
+              renderMetaLinks(item, { onNavigate: () => setFloatingQueueOpen(false) }),
+            ),
+          ),
+          h(
+            "div",
+            { class: "row-actions" },
+            h("span", { class: "duration" }, fmtDuration(item.duration)),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "btn subtle sm icon-only",
+                title: "Прибрати з особистого потоку",
+                "aria-label": "Прибрати з особистого потоку",
+                onclick: (e) => {
+                  e.stopPropagation();
+                  removeFromPersonalQueue(idx);
+                },
+              },
+              icon("x", "sm"),
+            ),
+          ),
+        );
+      }),
+    );
+    fpQueueList.scrollTop = prevScrollTop;
+    return;
+  }
+
+  fpQueueDock.dataset.mode = "live";
+  if (fpQueueHeadTitleText) {
+    fpQueueHeadTitleText.textContent = t.radio.queueDockTitle;
+  }
+  if (fpQueueHeadActionBtn) {
+    fpQueueHeadActionBtn.replaceChildren(icon("musicPlus", "sm"), t.radio.queueOrderAction);
+    fpQueueHeadActionBtn.onclick = () => openSearchModal();
+  }
+
   const queue = store.radio.queue || [];
   const count = queue.length;
   const hasQueue = count > 0;
@@ -974,7 +1230,18 @@ function mountFloatingPlayerBar() {
   const bar = document.getElementById("player-bar");
   if (!bar) return;
 
+  fpQueueHeadTitleText = h("span", null, t.radio.queueDockTitle);
   fpQueueHeadBadge = h("span", { class: "badge accent num" }, "0");
+  fpQueueHeadActionBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn subtle sm",
+      onclick: () => openSearchModal(),
+    },
+    icon("musicPlus", "sm"),
+    t.radio.queueOrderAction,
+  );
   fpQueueCollapseBtn = h(
     "button",
     {
@@ -1010,22 +1277,13 @@ function mountFloatingPlayerBar() {
             "div",
             { class: "fp-queue-head-title" },
             icon("queue", "sm"),
-            h("span", null, t.radio.queueDockTitle),
+            fpQueueHeadTitleText,
             fpQueueHeadBadge,
           ),
           h(
             "div",
             { class: "fp-queue-head-actions" },
-            h(
-              "button",
-              {
-                type: "button",
-                class: "btn subtle sm",
-                onclick: () => openSearchModal(),
-              },
-              icon("musicPlus", "sm"),
-              t.radio.queueOrderAction,
-            ),
+            fpQueueHeadActionBtn,
             fpQueueCollapseBtn,
           ),
         ),
@@ -1080,11 +1338,33 @@ function mountFloatingPlayerBar() {
   );
 
   fpProgressFill = h("div", { class: "fp-progress-fill" });
+  fpProgressKnob = h("span", { class: "fp-progress-knob", "aria-hidden": "true" });
+  fpProgressWrap = h(
+    "div",
+    { class: "fp-progress" },
+    fpProgressFill,
+    fpProgressKnob,
+  );
+  fpProgressScrub = attachSeekScrub(fpProgressWrap, {
+    canSeek: () => isPersonalStreamActive() && Boolean(getActivePlaybackTrack()),
+    getDuration: () => Number(store.audio.duration || 0),
+    onPreview: (ratio, dur) => {
+      fpProgressWrap.style.setProperty("--fp-progress", ratio.toFixed(4));
+      if (fpTimeEl) {
+        const nextText = `${fmtDuration(ratio * dur)} / ${fmtDuration(dur)}`;
+        lastProgressText = nextText;
+        fpTimeEl.textContent = nextText;
+      }
+    },
+    onCommit: (ratio, dur) => seekPersonal(ratio * dur),
+    onCancel: () => updateFloatingPlayerProgress(),
+  });
   fpTrackWrap = h("button", {
     type: "button",
     class: "fp-track",
     onclick: () => {
-      const animeTitle = store.radio.current?.animeTitle?.trim();
+      const cur = getActivePlaybackTrack();
+      const animeTitle = cur?.animeTitle?.trim();
       if (animeTitle) navigate(catalogRoute(animeTitle));
     },
   });
@@ -1119,6 +1399,7 @@ function mountFloatingPlayerBar() {
   syncSliderFill(fpVolSlider);
 
   fpFavSlot = h("div", { class: "fp-fav-slot" });
+  fpPersonalSlot = h("div", { class: "fp-personal-controls" });
   fpAdminSlot = h("div", { class: "fp-admin-extra" });
 
   fpPlayBtn = h("button", {
@@ -1135,7 +1416,7 @@ function mountFloatingPlayerBar() {
   fpSurface = h(
     "div",
     { class: "fp-surface" },
-    h("div", { class: "fp-progress" }, fpProgressFill),
+    fpProgressWrap,
     vizBgSlot,
     vizScrim,
     fpTrackWrap,
@@ -1146,11 +1427,12 @@ function mountFloatingPlayerBar() {
       fpTimeEl,
       h("div", { class: "fp-vol" }, fpVolBtn, fpVolSlider),
       fpFavSlot,
+      fpPersonalSlot,
       fpPlayBtn,
       fpAdminSlot,
     ),
   );
-  fpStage = h("div", { class: "fp-stage" }, vizCrownSlot, fpSurface);
+  fpStage = h("div", { class: "fp-stage" }, vizCrownSlot, createSnowcapEl("player"), fpSurface);
   lastRenderedTrackId = "";
 
   bar.replaceChildren(fpQueueDock, fpStage);
@@ -1172,13 +1454,16 @@ function mountFloatingPlayerBar() {
 
 function updateFloatingPlayerTrack() {
   if (!fpTrackWrap) return;
-  const cur = store.radio.current;
-  const isPaused = !cur && Boolean(store.radio.broadcastPaused);
+  const isPersonal = isPersonalStreamActive();
+  const cur = getActivePlaybackTrack();
+  const isPaused = !isPersonal && !cur && Boolean(store.radio.broadcastPaused);
   fpTrackWrap.disabled = !cur?.animeTitle?.trim();
   fpTrackWrap.title = fpTrackWrap.disabled ? "" : `Знайти «${cur.animeTitle}» у каталозі`;
   const nextTrackId = cur?.id ? String(cur.id) : "";
   const key = cur
-    ? `${cur.id}:${cur.title}:${cur.artistDisplay}:${cur.animePoster || ""}`
+    ? `${isPersonal ? "P" : "L"}:${cur.id}:${cur.title}:${cur.artistDisplay}:${cur.animePoster || ""}`
+    : isPersonal
+    ? "PERSONAL_EMPTY"
     : isPaused
     ? "PAUSED"
     : "SILENCE";
@@ -1187,7 +1472,7 @@ function updateFloatingPlayerTrack() {
 
   const trackChanged = Boolean(lastRenderedTrackId && nextTrackId !== lastRenderedTrackId);
   const shouldAnimate = trackChanged && fpSurface && fpStage && !prefersReducedMotion() && !document.hidden;
-  const promotedFromDeck = Boolean(nextTrackId && fpDeckOrder[0] === nextTrackId);
+  const promotedFromDeck = Boolean(!isPersonal && nextTrackId && fpDeckOrder[0] === nextTrackId);
 
   if (shouldAnimate) {
     spawnFallingPlayerGhost();
@@ -1198,8 +1483,28 @@ function updateFloatingPlayerTrack() {
     h(
       "div",
       { class: "fp-meta" },
-      h("div", { class: "fp-title" }, cur ? cur.title : isPaused ? t.radio.broadcastPausedTitle : t.silence),
-      h("div", { class: "fp-sub" }, cur ? cur.artistDisplay : isPaused ? "Черга замовлень відкрита" : t.silenceSub),
+      h(
+        "div",
+        { class: "fp-title" },
+        cur
+          ? cur.title
+          : isPersonal
+          ? "Особистий потік порожній"
+          : isPaused
+          ? t.radio.broadcastPausedTitle
+          : t.silence,
+      ),
+      h(
+        "div",
+        { class: "fp-sub" },
+        cur
+          ? cur.artistDisplay
+          : isPersonal
+          ? "Запустіть плейлист або трек у каталозі"
+          : isPaused
+          ? "Черга замовлень відкрита"
+          : t.silenceSub,
+      ),
     ),
   );
 
@@ -1213,14 +1518,22 @@ function updateFloatingPlayerTrack() {
 let lastControlsVolSig = "";
 let lastControlsPlaySig = "";
 let lastControlsFavSig = "";
+let lastControlsPersonalSig = "";
 let lastControlsAdminSig = "";
 let lastProgressText = "";
 let lastRadioTitlebarSig = "";
+let lastPersonalTitlebarSig = "";
 let lastRadioNavSig = "";
 
 function updateFloatingPlayerControls() {
-  const cur = store.radio.current;
-  const listening = store.audio.listening;
+  const isPersonal = isPersonalStreamActive();
+  const cur = getActivePlaybackTrack();
+  const listening = isPersonal ? Boolean(store.personal.playing) : store.audio.listening;
+
+  if (fpProgressWrap) {
+    fpProgressWrap.classList.toggle("is-seekable", Boolean(isPersonal && cur));
+    fpProgressWrap.title = isPersonal && cur ? "Натисніть або перетягніть, щоб перемотати трек" : "";
+  }
 
   if (fpVolBtn) {
     const iconName = volumeIconName();
@@ -1239,13 +1552,20 @@ function updateFloatingPlayerControls() {
     }
   }
   if (fpPlayBtn) {
-    const playSig = `${cur ? 1 : 0}:${listening ? 1 : 0}`;
+    const playSig = `${isPersonal ? 1 : 0}:${cur ? 1 : 0}:${listening ? 1 : 0}`;
     if (playSig !== lastControlsPlaySig) {
       lastControlsPlaySig = playSig;
       fpPlayBtn.disabled = !cur;
-      fpPlayBtn.setAttribute("aria-label", listening ? t.radio.stop : t.radio.play);
-      fpPlayBtn.title = listening ? t.radio.stop : t.radio.play;
-      fpPlayBtn.replaceChildren(icon(listening ? "stop" : "play"));
+      const playLabel = isPersonal
+        ? listening
+          ? "Пауза"
+          : "Відтворити"
+        : listening
+        ? t.radio.stop
+        : t.radio.play;
+      fpPlayBtn.setAttribute("aria-label", playLabel);
+      fpPlayBtn.title = playLabel;
+      fpPlayBtn.replaceChildren(icon(listening ? (isPersonal ? "pause" : "stop") : "play"));
     }
   }
   if (fpFavSlot) {
@@ -1264,10 +1584,85 @@ function updateFloatingPlayerControls() {
       }
     }
   }
+  if (fpPersonalSlot) {
+    const pTracksLen = store.personal.tracks?.length || 0;
+    const personalSig = isPersonal
+      ? `1:${pTracksLen}:${store.personal.shuffle ? 1 : 0}:${store.personal.repeat}`
+      : "0";
+    if (personalSig !== lastControlsPersonalSig) {
+      lastControlsPersonalSig = personalSig;
+      if (isPersonal) {
+        const repeatLabel =
+          store.personal.repeat === "one"
+            ? "Повтор: один трек"
+            : store.personal.repeat === "all"
+            ? "Повтор: увесь список"
+            : "Повтор вимкнено";
+        fpPersonalSlot.replaceChildren(
+          h(
+            "button",
+            {
+              type: "button",
+              class: `btn subtle icon-only sm${store.personal.shuffle ? " is-active" : ""}`,
+              "aria-pressed": String(store.personal.shuffle),
+              title: store.personal.shuffle ? "Перемішування увімкнено" : "Увімкнути перемішування",
+              "aria-label": "Перемішування",
+              disabled: pTracksLen < 2,
+              onclick: () => togglePersonalShuffle(),
+            },
+            icon("shuffle", "sm"),
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "btn subtle icon-only sm",
+              title: "Попередній трек",
+              "aria-label": "Попередній трек",
+              disabled: pTracksLen === 0,
+              onclick: () => personalPrev(),
+            },
+            icon("prev", "sm"),
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "btn subtle icon-only sm",
+              title: "Наступний трек",
+              "aria-label": "Наступний трек",
+              disabled: pTracksLen === 0,
+              onclick: () => personalNext({ manual: true }),
+            },
+            icon("next", "sm"),
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              class: `btn subtle icon-only sm${store.personal.repeat !== "off" ? " is-active" : ""}`,
+              "aria-pressed": String(store.personal.repeat !== "off"),
+              title: repeatLabel,
+              "aria-label": repeatLabel,
+              disabled: pTracksLen === 0,
+              onclick: () => cyclePersonalRepeat(),
+            },
+            icon(store.personal.repeat === "one" ? "repeatOne" : "repeat", "sm"),
+          ),
+        );
+      } else {
+        fpPersonalSlot.replaceChildren();
+      }
+    }
+  }
   if (fpAdminSlot) {
-    const adminSig = `${store.session.isAdmin ? 1 : 0}:${store.radio.broadcastPaused ? 1 : 0}:${cur?.id || ""}`;
+    const adminSig = `${isPersonal ? 1 : 0}:${store.session.isAdmin ? 1 : 0}:${store.radio.broadcastPaused ? 1 : 0}:${cur?.id || ""}`;
     if (adminSig !== lastControlsAdminSig) {
       lastControlsAdminSig = adminSig;
+      if (isPersonal) {
+        fpAdminSlot.replaceChildren();
+        return;
+      }
       const toggleBroadcastFromBar = async (pauseNext) => {
         try {
           await setBroadcastPausedApi(pauseNext);
@@ -1339,13 +1734,14 @@ function updateFloatingPlayerControls() {
 }
 
 function updateFloatingPlayerProgress() {
-  const cur = store.radio.current;
-  if (fpProgressFill) {
+  if (fpProgressScrub?.isScrubbing()) return;
+  const cur = getActivePlaybackTrack();
+  if (fpProgressWrap) {
     const ratio =
       cur && store.audio.duration > 0
         ? Math.max(0, Math.min(1, store.audio.elapsed / store.audio.duration))
         : 0;
-    fpProgressFill.style.setProperty("--fp-progress", ratio.toFixed(4));
+    fpProgressWrap.style.setProperty("--fp-progress", ratio.toFixed(4));
   }
   if (fpTimeEl) {
     const nextText = cur
@@ -1375,8 +1771,28 @@ export function initShell() {
     renderNavPane();
   });
   subscribe("session", () => {
+    renderTitleBar();
     renderNavPane();
     updateFloatingPlayerControls();
+  });
+  subscribe("stream", () => {
+    lastPersonalTitlebarSig = `${store.stream.activeId}:${store.personal.source?.title || ""}`;
+    renderTitleBar();
+    updateFloatingPlayerTrack();
+    updateFloatingPlayerControls();
+    updateFloatingPlayerProgress();
+    updateFloatingPlayerQueue();
+  });
+  subscribe("personal", () => {
+    const nextSig = `${store.stream.activeId}:${store.personal.source?.title || ""}`;
+    if (nextSig !== lastPersonalTitlebarSig) {
+      lastPersonalTitlebarSig = nextSig;
+      renderTitleBar();
+    }
+    updateFloatingPlayerTrack();
+    updateFloatingPlayerControls();
+    updateFloatingPlayerProgress();
+    updateFloatingPlayerQueue();
   });
   subscribe("favorites", () => {
     renderNavPane();
@@ -1413,7 +1829,7 @@ export function initShell() {
     renderNavPane();
   });
   onThemeChange((info) => {
-    if (!info?.changed || info.changed === "scheme") renderNavPane();
+    if (!info?.changed || info.changed === "scheme" || info.changed === "holidayMode") renderNavPane();
   });
 
   mobileMediaQuery?.addEventListener?.("change", (e) => {

@@ -11,7 +11,7 @@ import { createAutocomplete } from "../components/autocomplete.js";
 import { openFluentDialog } from "../components/dialog.js";
 import { showToast } from "../components/toast.js";
 
-function buildTrackFormControls({ animeId = "", track = null, prefillFile = null }) {
+function buildTrackFormControls({ animeId = "", track = null, prefillFile = null, onAnalyzed = null }) {
   const animes = store.catalog.animes || [];
   let selectedAnimeId = track?.animeId || animeId || (animes[0]?.id || "");
   const initialAnime = animes.find((a) => a.id === selectedAnimeId);
@@ -165,6 +165,57 @@ function buildTrackFormControls({ animeId = "", track = null, prefillFile = null
   typeSelect.addEventListener("change", syncConditionalFields);
   syncConditionalFields();
 
+  let baseMood = track?.mood || null;
+  const moodSelect = h(
+    "select",
+    { class: "select" },
+    h("option", { value: "" }, "Авто (не задано)"),
+    h("option", { value: "calm" }, "🌙 Спокійний (calm)"),
+    h("option", { value: "balanced" }, "🌸 Помірний (balanced)"),
+    h("option", { value: "energetic" }, "⚡ Енергійний (energetic)"),
+    h("option", { value: "intense" }, "🔥 Хардкор (intense)"),
+  );
+  moodSelect.value = baseMood || "";
+  const moodHint = h(
+    "span",
+    { class: "field-hint" },
+    track?.energy != null
+      ? `Енергія: ${Math.round(track.energy * 100)}%${track.bpm ? ` · ~${Math.round(track.bpm)} BPM` : ""}${track.moodLocked ? " · зафіксовано вручну" : ""}`
+      : "Ручний вибір фіксує настрій (автоаналіз не перезапише).",
+  );
+  const analyzeBtn = track?.id
+    ? h(
+        "button",
+        {
+          type: "button",
+          class: "btn sm",
+          onclick: async () => {
+            analyzeBtn.disabled = true;
+            analyzeBtn.textContent = "Аналіз…";
+            try {
+              const res = await apiRequest(`/api/tracks/${encodeURIComponent(track.id)}/analyze-mood`, {
+                method: "POST",
+              });
+              if (res?.mood) {
+                baseMood = res.mood;
+                moodSelect.value = res.mood;
+                moodHint.textContent = `Оновлено: енергія ${Math.round((res.energy || 0) * 100)}%${res.bpm ? ` · ~${Math.round(res.bpm)} BPM` : ""}`;
+              }
+              await fetchCatalog();
+              if (typeof onAnalyzed === "function") onAnalyzed();
+              showToast("Настрій треку визначено!", "ok");
+            } catch (err) {
+              showToast(err.message || "Не вдалося проаналізувати трек", "err");
+            } finally {
+              analyzeBtn.disabled = false;
+              analyzeBtn.textContent = "Проаналізувати аудіо";
+            }
+          },
+        },
+        "Проаналізувати аудіо",
+      )
+    : null;
+
   const formEl = h(
     "div",
     { class: "form-grid" },
@@ -185,6 +236,13 @@ function buildTrackFormControls({ animeId = "", track = null, prefillFile = null
     h("div", { class: "field" }, h("label", null, "Частина / Сезон (число)"), partInput),
     h("div", { class: "field" }, h("label", null, "Підпис частини"), partLabelInput),
     h("div", { class: "field" }, h("label", null, "Альбом"), albumInput),
+    h(
+      "div",
+      { class: "field span-2" },
+      h("label", null, "Настрій треку (для Нічного етеру)"),
+      h("div", { class: "inline-row" }, moodSelect, analyzeBtn),
+      moodHint,
+    ),
     h("div", { class: "field span-2" }, h("label", null, "YouTube Music URL"), ytmInput),
     h("div", { class: "field span-2" }, h("label", null, "Spotify URL"), spInput),
   );
@@ -193,7 +251,7 @@ function buildTrackFormControls({ animeId = "", track = null, prefillFile = null
     const aid = resolveAnimeId();
     if (!aid) throw new Error("Оберіть існуюче аніме з каталогу");
     if (!titleInput.value.trim()) throw new Error("Вкажіть назву треку");
-    return {
+    const payload = {
       animeId: aid,
       title: titleInput.value.trim(),
       artist: artistAc.input.value.trim() || null,
@@ -208,13 +266,19 @@ function buildTrackFormControls({ animeId = "", track = null, prefillFile = null
       linkSpotify: spInput.value.trim() || null,
       audioFileId: prefillFile?.id || null,
     };
+    const nextMood = moodSelect.value || null;
+    if (nextMood !== baseMood) {
+      payload.mood = nextMood;
+      payload.moodLocked = Boolean(nextMood);
+    }
+    return payload;
   };
 
   return { formEl, getPayload };
 }
 
 export function openTrackFormModal({ animeId = "", track = null, prefillFile = null, onSaved = null }) {
-  const { formEl, getPayload } = buildTrackFormControls({ animeId, track, prefillFile });
+  const { formEl, getPayload } = buildTrackFormControls({ animeId, track, prefillFile, onAnalyzed: onSaved });
   let dlg;
 
   const save = async () => {

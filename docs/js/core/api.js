@@ -2,6 +2,7 @@
 
 import { apiUrl, getAdminBearer, isCrossOriginBackend, setAdminBearer } from "./config.js";
 import { applyGuestState, emit, rebuildPlaylistTrackIdsSet, store } from "./store.js";
+import { applyHolidayTimerConfig, applyHolidayTimerStyle } from "./theme.js";
 
 export class ApiError extends Error {
   constructor(message, status = 0, data = null) {
@@ -78,10 +79,15 @@ function applySessionPayload(data) {
   const isPremium = Boolean(
     isAdmin || data?.isPremium || data?.user?.isPremium,
   );
+  const betaFreeBlossom =
+    typeof data?.betaFreeBlossom === "boolean"
+      ? data.betaFreeBlossom
+      : Boolean(store.session.betaFreeBlossom);
   store.session = {
     ...store.session,
     isAdmin,
     isPremium,
+    betaFreeBlossom,
     user: data?.user || null,
     favoriteTrackIds: new Set(Array.isArray(data?.favoriteTrackIds) ? data.favoriteTrackIds : []),
     myPlaylists: myPls,
@@ -97,6 +103,11 @@ function applySessionPayload(data) {
         ? data.requiresUsername
         : store.session.requiresUsername,
   };
+  if (data?.holidayTimer && typeof data.holidayTimer === "object") {
+    applyHolidayTimerConfig(data.holidayTimer);
+  } else if (typeof data?.holidayTimerStyle === "string") {
+    applyHolidayTimerStyle(data.holidayTimerStyle);
+  }
   if (data?.guest && !store.session.user) {
     applyGuestState(data.guest, { syncNick: true });
   }
@@ -211,6 +222,50 @@ export async function exchangeHikkaOAuth(requestReference, referralCode = null) 
   return data;
 }
 
+function applyUpdatedSessionUser(userObj) {
+  if (!userObj || !store.session.user) return;
+  store.session.user = userObj;
+  store.session.isPremium = Boolean(userObj.isPremium || store.session.isAdmin);
+  emit("session");
+}
+
+export async function checkHikkaWatchlistOnFavoriteApi(trackId) {
+  const data = await apiRequest(`/api/me/hikka/watchlist/on-favorite/${encodeURIComponent(trackId)}`, {
+    method: "POST",
+  });
+  if (data?.user) applyUpdatedSessionUser(data.user);
+  return data;
+}
+
+export async function updateHikkaWatchlistAnimeApi(slug, { status = "planned", watchlistMode = null } = {}) {
+  const body = { status };
+  if (watchlistMode) body.watchlistMode = watchlistMode;
+  const data = await apiRequest(`/api/me/hikka/watchlist/anime/${encodeURIComponent(slug)}`, {
+    method: "PUT",
+    body,
+  });
+  if (data?.user) applyUpdatedSessionUser(data.user);
+  return data;
+}
+
+export async function updateHikkaWatchlistSettingsApi(mode) {
+  const data = await apiRequest("/api/me/hikka/watchlist/settings", {
+    method: "PUT",
+    body: { mode },
+  });
+  if (data?.user) applyUpdatedSessionUser(data.user);
+  return data;
+}
+
+export async function fetchMyHikkaWatchlistApi({ watchStatus = null, page = 1, size = 50 } = {}) {
+  const params = new URLSearchParams();
+  if (watchStatus) params.set("watchStatus", watchStatus);
+  if (page) params.set("page", String(page));
+  if (size) params.set("size", String(size));
+  const qs = params.toString();
+  return apiRequest(`/api/me/hikka/watchlist${qs ? `?${qs}` : ""}`);
+}
+
 export async function setBroadcastPausedApi(paused) {
   const data = await apiRequest(paused ? "/api/admin/radio/pause" : "/api/admin/radio/resume", {
     method: "POST",
@@ -220,6 +275,35 @@ export async function setBroadcastPausedApi(paused) {
     emit("radio");
   }
   return data;
+}
+
+export async function setBetaFreeBlossomApi(enabled) {
+  const data = await apiRequest("/api/admin/settings/beta-blossom", {
+    method: "PUT",
+    body: { enabled: Boolean(enabled) },
+  });
+  if (typeof data?.betaFreeBlossom === "boolean" && store.session.betaFreeBlossom !== data.betaFreeBlossom) {
+    store.session.betaFreeBlossom = data.betaFreeBlossom;
+    emit("session");
+  }
+  return data;
+}
+
+export async function setHolidayTimerConfigApi(payload) {
+  const data = await apiRequest("/api/admin/settings/holiday-timer", {
+    method: "PUT",
+    body: payload,
+  });
+  if (data?.holidayTimer && typeof data.holidayTimer === "object") {
+    applyHolidayTimerConfig(data.holidayTimer);
+  } else if (typeof data?.holidayTimerStyle === "string") {
+    applyHolidayTimerStyle(data.holidayTimerStyle);
+  }
+  return data;
+}
+
+export async function setHolidayTimerStyleApi(style) {
+  return setHolidayTimerConfigApi({ style });
 }
 
 export async function toggleFavoriteTrackApi(trackId) {

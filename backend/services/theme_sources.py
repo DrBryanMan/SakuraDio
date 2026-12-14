@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from difflib import SequenceMatcher
 import html
 import logging
 import re
@@ -14,6 +15,7 @@ import httpx
 logger = logging.getLogger(__name__)
 
 ANISONGDB_MAL_IDS_URL = "https://anisongdb.com/api/mal_ids_request"
+ANISONGDB_SEARCH_URL = "https://anisongdb.com/api/search_request"
 MAL_ANIME_URL_TEMPLATE = "https://myanimelist.net/anime/{mal_id}"
 
 HTTP_HEADERS = {
@@ -31,8 +33,23 @@ MAL_HTML_HEADERS = {
 
 _CACHE_TTL_SEC = 15 * 60.0
 _CACHE_MAX_SIZE = 1500
+_ARTIST_CACHE_MAX_SIZE = 300
 _anisongdb_cache: dict[int, tuple[float, list[dict[str, Any]]]] = {}
+_anisongdb_artist_cache: dict[tuple[str, bool, bool], tuple[float, list[dict[str, Any]]]] = {}
 _mal_html_cache: dict[int, tuple[float, list[dict[str, Any]]]] = {}
+
+_VINTAGE_SEASON_RE = re.compile(r"\b(Winter|Spring|Summer|Fall)\b", re.IGNORECASE)
+_VINTAGE_YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
+_SEASON_SORT_ORDER = {"Fall": 4, "Summer": 3, "Spring": 2, "Winter": 1}
+_ANISONGDB_MEDIA_TYPE_MAP = {
+    "tv": "tv",
+    "tv short": "tv_short",
+    "movie": "movie",
+    "ova": "ova",
+    "ona": "ona",
+    "special": "special",
+    "music": "music",
+}
 
 _ANISONGDB_TYPE_RE = re.compile(r"^(Opening|Ending|Insert(?:\s+Song)?)(?:\s+(\d+))?$", re.IGNORECASE)
 _TRAILING_NON_ASCII_PAREN_RE = re.compile(r"\s*[\(（][^()（）]*[^\x00-\x7F][^()（）]*[\)）]?\s*$")
@@ -126,6 +143,7 @@ def _cache_set(cache: dict[int, tuple[float, list[dict[str, Any]]]], mal_id: int
 def clear_theme_sources_cache() -> None:
     """Clear in-memory AnisongDB and MAL HTML caches (primarily for tests)."""
     _anisongdb_cache.clear()
+    _anisongdb_artist_cache.clear()
     _mal_html_cache.clear()
 
 
@@ -262,106 +280,43 @@ def _extract_anisongdb_artists(song: dict[str, Any]) -> list[str]:
     return out
 
 
+def _finalize_anime_themes(items: list[dict[str, Any]]) -> None:
+    """Drop Insert Song (OST) entries duplicating an OP/ED in the same anime and sort cleanly."""
+    op_ed_keys = {
+        canonical_title_key(it["title"]) or it["title"].lower()
+        for it in items
+        if it["type"] in {"OP", "ED"}
+    }
+    if op_ed_keys:
+        items[:] = [
+            it
+            for it in items
+            if it["type"] in {"OP", "ED"}
+            or (canonical_title_key(it["title"]) or it["title"].lower()) not in op_ed_keys
+        ]
+    items.sort(key=_theme_sort_key)
+
+
 def parse_anisongdb_songs(songs: list[dict[str, Any]] | None) -> dict[int, list[dict[str, Any]]]:
     """Group and normalize AnisongDB song records into SakuraDio themes keyed by MAL ID."""
     grouped: dict[int, list[dict[str, Any]]] = {}
     seen_per_mal: dict[int, set[tuple[str, str]]] = {}
 
     for song in songs or []:
-        if not isinstance(song, dict):
+        parsed_pair = _parse_anisongdb_song_entry(song)
+        if parsed_pair is None:
             continue
-        if song.get("isDub") or song.get("isRebroadcast"):
-            continue
-        linked = song.get("linked_ids") or {}
-        raw_mal_id = linked.get("myanimelist")
-        if raw_mal_id is None:
-            continue
-        try:
-            mal_id = int(raw_mal_id)
-        except (TypeError, ValueError):
-            continue
-
-        raw_type = str(song.get("songType") or "").strip()
-        m = _ANISONGDB_TYPE_RE.match(raw_type)
-        if not m:
-            continue
-        raw_kind = m.group(1).lower()
-        if raw_kind == "opening":
-            track_type = "OP"
-        elif raw_kind == "ending":
-            track_type = "ED"
-        else:
-            track_type = "OST"
-        type_number: int | None = None
-        if track_type in {"OP", "ED"} and m.group(2):
-            try:
-                val = int(m.group(2))
-                type_number = val if val > 0 else None
-            except ValueError:
-                type_number = None
-
-        title = str(song.get("songName") or "").strip()
-        if not title:
-            continue
-
-        title_key = canonical_title_key(title)
-        dedupe_key = (track_type, title_key or title.lower())
+        mal_id, theme = parsed_pair
+        title_key = canonical_title_key(theme["title"]) or theme["title"].lower()
+        dedupe_key = (theme["type"], title_key)
         seen = seen_per_mal.setdefault(mal_id, set())
         if dedupe_key in seen:
             continue
         seen.add(dedupe_key)
+        grouped.setdefault(mal_id, []).append(theme)
 
-        artists = _extract_anisongdb_artists(song)
-        if track_type in {"OP", "ED"}:
-            slug = f"{track_type}{type_number or ''}"
-        else:
-            slug_key = (title_key or title.lower())[:64]
-            slug = f"OST:{slug_key}"
-        tv_hq = sanitize_tv_video_filename(song.get("HQ"))
-        tv_mq = sanitize_tv_video_filename(song.get("MQ"))
-        tv_audio = sanitize_tv_audio_filename(song.get("audio"))
-        raw_len = song.get("songLength")
-        tv_duration: float | None = None
-        if raw_len is not None:
-            try:
-                dur_val = float(raw_len)
-                if 5.0 <= dur_val <= 600.0:
-                    tv_duration = round(dur_val, 2)
-            except (TypeError, ValueError):
-                tv_duration = None
-
-        grouped.setdefault(mal_id, []).append(
-            {
-                "slug": slug,
-                "type": track_type,
-                "typeNumber": type_number,
-                "title": title,
-                "artists": artists,
-                "partLabel": None,
-                "spotify": None,
-                "youtubeMusic": None,
-                "tvVideoHq": tv_hq,
-                "tvVideoMq": tv_mq,
-                "tvAudio": tv_audio,
-                "tvVideoDuration": tv_duration,
-            }
-        )
-
-    for mal_id, items in grouped.items():
-        # Drop Insert Song (OST) entries that duplicate an OP/ED song in the same anime
-        op_ed_keys = {
-            canonical_title_key(it["title"]) or it["title"].lower()
-            for it in items
-            if it["type"] in {"OP", "ED"}
-        }
-        if op_ed_keys:
-            items[:] = [
-                it
-                for it in items
-                if it["type"] in {"OP", "ED"}
-                or (canonical_title_key(it["title"]) or it["title"].lower()) not in op_ed_keys
-            ]
-        items.sort(key=_theme_sort_key)
+    for items in grouped.values():
+        _finalize_anime_themes(items)
     return grouped
 
 
@@ -427,6 +382,373 @@ async def fetch_anisongdb_by_mal_id(mal_id: int) -> list[dict[str, Any]]:
     """Fetch accurate OP/ED themes for a single MAL ID from AnisongDB."""
     res = await fetch_anisongdb_by_mal_ids([mal_id])
     return res.get(int(mal_id), [])
+
+
+def _parse_anisongdb_vintage(vintage: Any) -> tuple[int | None, str | None]:
+    raw = str(vintage or "").strip()
+    if not raw:
+        return None, None
+    year: int | None = None
+    season: str | None = None
+    ym = _VINTAGE_YEAR_RE.search(raw)
+    if ym:
+        year = int(ym.group(1))
+    sm = _VINTAGE_SEASON_RE.search(raw)
+    if sm:
+        season = sm.group(1).capitalize()
+    return year, season
+
+
+def _parse_anisongdb_song_entry(song: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:
+    """Parse a single AnisongDB song record into (mal_id, normalized_theme_dict), or None if skipped."""
+    if not isinstance(song, dict):
+        return None
+    if song.get("isDub") or song.get("isRebroadcast"):
+        return None
+    linked = song.get("linked_ids") or {}
+    raw_mal_id = linked.get("myanimelist")
+    if raw_mal_id is None:
+        return None
+    try:
+        mal_id = int(raw_mal_id)
+    except (TypeError, ValueError):
+        return None
+    if mal_id <= 0:
+        return None
+
+    raw_type = str(song.get("songType") or "").strip()
+    m = _ANISONGDB_TYPE_RE.match(raw_type)
+    if not m:
+        return None
+    raw_kind = m.group(1).lower()
+    if raw_kind == "opening":
+        track_type = "OP"
+    elif raw_kind == "ending":
+        track_type = "ED"
+    else:
+        track_type = "OST"
+
+    type_number: int | None = None
+    if track_type in {"OP", "ED"} and m.group(2):
+        try:
+            val = int(m.group(2))
+            type_number = val if val > 0 else None
+        except ValueError:
+            type_number = None
+
+    title = str(song.get("songName") or "").strip()
+    if not title:
+        return None
+
+    title_key = canonical_title_key(title)
+    artists = _extract_anisongdb_artists(song)
+    if track_type in {"OP", "ED"}:
+        slug = f"{track_type}{type_number or ''}"
+    else:
+        slug_key = (title_key or title.lower())[:64]
+        slug = f"OST:{slug_key}"
+
+    tv_hq = sanitize_tv_video_filename(song.get("HQ"))
+    tv_mq = sanitize_tv_video_filename(song.get("MQ"))
+    tv_audio = sanitize_tv_audio_filename(song.get("audio"))
+    raw_len = song.get("songLength")
+    tv_duration: float | None = None
+    if raw_len is not None:
+        try:
+            dur_val = float(raw_len)
+            if 5.0 <= dur_val <= 600.0:
+                tv_duration = round(dur_val, 2)
+        except (TypeError, ValueError):
+            tv_duration = None
+
+    return (
+        mal_id,
+        {
+            "slug": slug,
+            "type": track_type,
+            "typeNumber": type_number,
+            "title": title,
+            "artists": artists,
+            "partLabel": None,
+            "spotify": None,
+            "youtubeMusic": None,
+            "tvVideoHq": tv_hq,
+            "tvVideoMq": tv_mq,
+            "tvAudio": tv_audio,
+            "tvVideoDuration": tv_duration,
+        },
+    )
+
+
+def _iter_song_person_records(song: dict[str, Any], *, include_composer: bool) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for art in song.get("artists") or []:
+        if isinstance(art, dict):
+            records.append(art)
+            for grp in art.get("groups") or []:
+                if isinstance(grp, dict):
+                    records.append(grp)
+    if include_composer:
+        for comp in song.get("composers") or []:
+            if isinstance(comp, dict):
+                records.append(comp)
+    return records
+
+
+def parse_anisongdb_artist_search(
+    songs: list[dict[str, Any]] | None,
+    *,
+    query: str,
+    artist_id: int | None = None,
+    include_composer: bool = False,
+) -> dict[str, Any]:
+    """Group AnisongDB artist/composer search songs by MAL ID and build disambiguated artist list."""
+    cleaned_q = query.strip()
+    q_low = cleaned_q.casefold()
+
+    artist_stats: dict[int, dict[str, Any]] = {}
+    anime_buckets: dict[int, dict[str, Any]] = {}
+    seen_per_mal: dict[int, set[tuple[str, str]]] = {}
+
+    for song in songs or []:
+        parsed_pair = _parse_anisongdb_song_entry(song)
+        if parsed_pair is None:
+            continue
+        mal_id, theme = parsed_pair
+        title_key = canonical_title_key(theme["title"]) or theme["title"].lower()
+        song_dedupe_key = (theme["type"], title_key)
+
+        person_records = _iter_song_person_records(song, include_composer=include_composer)
+        song_person_ids: set[int] = set()
+        for rec in person_records:
+            raw_pid = rec.get("id")
+            if raw_pid is None:
+                continue
+            try:
+                pid = int(raw_pid)
+            except (TypeError, ValueError):
+                continue
+            if pid <= 0:
+                continue
+            song_person_ids.add(pid)
+            names = [str(n).strip() for n in (rec.get("names") or []) if str(n).strip()]
+            if not names:
+                continue
+
+            is_exact = bool(cleaned_q and person_names_match([cleaned_q], names))
+            is_sub = bool(q_low and any(q_low in n.casefold() for n in names))
+            if not (is_exact or is_sub):
+                continue
+
+            stat = artist_stats.get(pid)
+            if stat is None:
+                preferred = next((n for n in names if n.casefold() == q_low), None) or names[0]
+                stat = {
+                    "id": pid,
+                    "name": preferred,
+                    "aliases": list(dict.fromkeys(names)),
+                    "isExact": is_exact,
+                    "malIds": set(),
+                    "songKeys": set(),
+                }
+                artist_stats[pid] = stat
+            else:
+                if is_exact:
+                    stat["isExact"] = True
+                for n in names:
+                    if n not in stat["aliases"]:
+                        stat["aliases"].append(n)
+            stat["malIds"].add(mal_id)
+            stat["songKeys"].add((mal_id, *song_dedupe_key))
+
+        if artist_id is not None and int(artist_id) not in song_person_ids:
+            continue
+
+        seen = seen_per_mal.setdefault(mal_id, set())
+        if song_dedupe_key in seen:
+            continue
+        seen.add(song_dedupe_key)
+
+        bucket = anime_buckets.get(mal_id)
+        if bucket is None:
+            linked = song.get("linked_ids") or {}
+            raw_anilist = linked.get("anilist")
+            try:
+                anilist_id = int(raw_anilist) if raw_anilist is not None else None
+            except (TypeError, ValueError):
+                anilist_id = None
+            en_name = str(song.get("animeENName") or "").strip()
+            jp_name = str(song.get("animeJPName") or "").strip()
+            title = en_name or jp_name or f"MAL #{mal_id}"
+            title_ja = jp_name if jp_name and jp_name.casefold() != title.casefold() else None
+            year, season = _parse_anisongdb_vintage(song.get("animeVintage"))
+            raw_mtype = str(song.get("animeType") or "").strip().lower()
+            media_type = _ANISONGDB_MEDIA_TYPE_MAP.get(raw_mtype)
+
+            bucket = {
+                "animethemesId": None,
+                "anilistId": anilist_id,
+                "slug": None,
+                "malId": mal_id,
+                "title": title,
+                "titleJa": title_ja,
+                "year": year,
+                "season": season,
+                "mediaType": media_type,
+                "poster": None,
+                "source": "anisongdb",
+                "themes": [],
+            }
+            anime_buckets[mal_id] = bucket
+
+        bucket["themes"].append(theme)
+
+    items: list[dict[str, Any]] = []
+    for bucket in anime_buckets.values():
+        th_list: list[dict[str, Any]] = bucket["themes"]
+        _finalize_anime_themes(th_list)
+        bucket["matchedSongsCount"] = len(th_list)
+        items.append(bucket)
+
+    items.sort(
+        key=lambda it: (
+            -(int(it["year"]) if it.get("year") else 0),
+            -_SEASON_SORT_ORDER.get(str(it.get("season") or ""), 0),
+            str(it.get("title") or "").casefold(),
+        )
+    )
+
+    matched_artists = [
+        {
+            "id": st["id"],
+            "name": st["name"],
+            "aliases": st["aliases"][:6],
+            "animeCount": len(st["malIds"]),
+            "songCount": len(st["songKeys"]),
+            "isExact": st["isExact"],
+        }
+        for st in artist_stats.values()
+    ]
+    matched_artists.sort(
+        key=lambda a: (
+            -int(a["isExact"]),
+            -int(a["animeCount"]),
+            -int(a["songCount"]),
+            str(a["name"]).casefold(),
+        )
+    )
+
+    return {
+        "items": items,
+        "matchedArtists": matched_artists,
+    }
+
+
+async def _fetch_anisongdb_artist_raw(
+    query: str,
+    *,
+    partial_match: bool,
+    include_composer: bool,
+    client: httpx.AsyncClient | None = None,
+) -> list[dict[str, Any]]:
+    cache_key = (query.casefold(), bool(partial_match), bool(include_composer))
+    cached = _anisongdb_artist_cache.get(cache_key)
+    if cached is not None:
+        ts, data = cached
+        if time.monotonic() - ts <= _CACHE_TTL_SEC:
+            return data
+        _anisongdb_artist_cache.pop(cache_key, None)
+
+    payload: dict[str, Any] = {
+        "artist_search_filter": {
+            "search": query,
+            "partial_match": bool(partial_match),
+            "group_granularity": 0,
+            "max_other_artist": 99,
+        },
+        "opening_filter": True,
+        "ending_filter": True,
+        "insert_filter": True,
+        "ignore_duplicate": True,
+        "and_logic": False,
+    }
+    if include_composer:
+        payload["composer_search_filter"] = {
+            "search": query,
+            "partial_match": bool(partial_match),
+            "arrangement": False,
+        }
+
+    if client is not None:
+        resp = await client.post(ANISONGDB_SEARCH_URL, json=payload, headers=HTTP_HEADERS)
+        resp.raise_for_status()
+        raw = resp.json()
+    else:
+        async with httpx.AsyncClient(timeout=15.0, headers=HTTP_HEADERS, follow_redirects=True) as own_client:
+            resp = await own_client.post(ANISONGDB_SEARCH_URL, json=payload, headers=HTTP_HEADERS)
+            resp.raise_for_status()
+            raw = resp.json()
+
+    songs = raw if isinstance(raw, list) else []
+    if len(_anisongdb_artist_cache) >= _ARTIST_CACHE_MAX_SIZE:
+        evict_count = max(1, _ARTIST_CACHE_MAX_SIZE // 5)
+        for old_key in list(_anisongdb_artist_cache.keys())[:evict_count]:
+            _anisongdb_artist_cache.pop(old_key, None)
+    _anisongdb_artist_cache[cache_key] = (time.monotonic(), songs)
+    return songs
+
+
+async def search_anisongdb_by_artist(
+    query: str,
+    *,
+    partial_match: bool = False,
+    include_composer: bool = False,
+    artist_id: int | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """Search anime titles & themes by artist (and optionally composer) via AnisongDB."""
+    cleaned = query.strip()
+    if not cleaned:
+        return {
+            "query": "",
+            "source": "anisongdb",
+            "usedPartialFallback": False,
+            "selectedArtistId": artist_id,
+            "matchedArtists": [],
+            "items": [],
+        }
+
+    used_partial_fallback = False
+    songs = await _fetch_anisongdb_artist_raw(
+        cleaned,
+        partial_match=partial_match,
+        include_composer=include_composer,
+        client=client,
+    )
+    if not songs and not partial_match:
+        songs = await _fetch_anisongdb_artist_raw(
+            cleaned,
+            partial_match=True,
+            include_composer=include_composer,
+            client=client,
+        )
+        if songs:
+            used_partial_fallback = True
+
+    parsed = parse_anisongdb_artist_search(
+        songs,
+        query=cleaned,
+        artist_id=artist_id,
+        include_composer=include_composer,
+    )
+    return {
+        "query": cleaned,
+        "source": "anisongdb",
+        "usedPartialFallback": used_partial_fallback,
+        "selectedArtistId": artist_id,
+        "matchedArtists": parsed["matchedArtists"],
+        "items": parsed["items"],
+    }
 
 
 def _clean_mal_artist_string(raw_artist: str) -> list[str]:
@@ -614,6 +936,17 @@ def titles_match_fuzzy(k1: str, k2: str) -> bool:
     return len(shorter) >= 4 and longer.startswith(shorter)
 
 
+def titles_match_similar(k1: str, k2: str, *, threshold: float = 0.78) -> bool:
+    """True when two canonical keys are close romanization/spelling variants (e.g. Ballad vs Barado)."""
+    if not k1 or not k2:
+        return False
+    if titles_match_fuzzy(k1, k2):
+        return True
+    if min(len(k1), len(k2)) < 6:
+        return False
+    return SequenceMatcher(None, k1, k2).ratio() >= threshold
+
+
 def merge_theme_lists(
     primary: list[dict[str, Any]],
     secondary: list[dict[str, Any]],
@@ -624,7 +957,8 @@ def merge_theme_lists(
 
     - Enriches matching primary themes with missing Spotify / YouTube Music URLs (or artists if primary had none).
     - Optionally appends genuinely missing themes from secondary (e.g. instrumental EDs like 'Coda ~ Death Note')
-      without duplicating songs already present under another OP/ED slot or version suffix.
+      without duplicating songs already present under another OP/ED slot, version suffix, romanization variant,
+      or translated title occupying the same unmatched OP/ED slot.
     """
     merged: list[dict[str, Any]] = [
         {
@@ -638,13 +972,18 @@ def merge_theme_lists(
 
     by_title_key: dict[str, dict[str, Any]] = {}
     by_slot: dict[tuple[str, int], dict[str, Any]] = {}
+    primary_keys: dict[int, str] = {}
     used_nums_by_type: dict[str, set[int]] = {}
+    primary_count_by_type: dict[str, int] = {}
     for th in merged:
         key = canonical_title_key(th.get("title"))
+        primary_keys[id(th)] = key
         if key and key not in by_title_key:
             by_title_key[key] = th
         t_type = str(th.get("type") or "").upper()
         t_num = th.get("typeNumber")
+        if t_type in {"OP", "ED"}:
+            primary_count_by_type[t_type] = primary_count_by_type.get(t_type, 0) + 1
         if t_type and t_num is not None:
             by_slot[(t_type, int(t_num))] = th
             used_nums_by_type.setdefault(t_type, set()).add(int(t_num))
@@ -665,23 +1004,74 @@ def merge_theme_lists(
         if not target.get("tvVideoDuration") and sec.get("tvVideoDuration"):
             target["tvVideoDuration"] = sec["tvVideoDuration"]
 
+    # Pass 1: exact canonical title match, or same-slot version-suffix fuzzy match.
+    matched_primary_ids: set[int] = set()
+    unmatched_secondary: list[tuple[dict[str, Any], str, str, int | None]] = []
+    secondary_count_by_type: dict[str, int] = {}
+
     for sec in secondary:
         sec_title = str(sec.get("title") or "").strip()
         if not sec_title:
             continue
-        key = canonical_title_key(sec_title)
-        existing = by_title_key.get(key) if key else None
-
-        # Also check same (type, typeNumber) slot for version-suffixed duplicates (e.g. 'A to Z' vs 'A to Z ~One Piece Edition~')
         sec_type = str(sec.get("type") or "").upper()
         sec_num = sec.get("typeNumber")
+        if sec_type in {"OP", "ED"}:
+            secondary_count_by_type[sec_type] = secondary_count_by_type.get(sec_type, 0) + 1
+
+        key = canonical_title_key(sec_title)
+        existing = by_title_key.get(key) if key else None
         if existing is None and sec_type and sec_num is not None:
             slot_match = by_slot.get((sec_type, int(sec_num)))
-            if slot_match is not None and titles_match_fuzzy(key, canonical_title_key(slot_match.get("title"))):
+            if slot_match is not None and titles_match_fuzzy(key, primary_keys.get(id(slot_match), "")):
                 existing = slot_match
 
         if existing is not None:
             _enrich(existing, sec)
+            matched_primary_ids.add(id(existing))
+        else:
+            unmatched_secondary.append((sec, key, sec_type, sec_num))
+
+    # Count unmatched OP/ED items per type so 1-to-1 renamed slots (e.g. 'No.9' vs 'Ode to Joy')
+    # merge cleanly without colliding when primary genuinely skipped an earlier instrumental theme.
+    unmatched_primary_by_type: dict[str, int] = {}
+    for th in merged:
+        if id(th) in matched_primary_ids:
+            continue
+        t_type = str(th.get("type") or "").upper()
+        if t_type in {"OP", "ED"}:
+            unmatched_primary_by_type[t_type] = unmatched_primary_by_type.get(t_type, 0) + 1
+
+    unmatched_secondary_by_type: dict[str, int] = {}
+    for _, _, sec_type, _ in unmatched_secondary:
+        if sec_type in {"OP", "ED"}:
+            unmatched_secondary_by_type[sec_type] = unmatched_secondary_by_type.get(sec_type, 0) + 1
+
+    # Pass 2: match remaining secondary entries against unmatched primary entries in the same OP/ED slot
+    # via romanization similarity, artist identity, or exact 1-to-1 slot correspondence.
+    for sec, key, sec_type, sec_num in unmatched_secondary:
+        existing = None
+        if sec_type in {"OP", "ED"} and sec_num is not None:
+            slot_match = by_slot.get((sec_type, int(sec_num)))
+            if slot_match is not None and id(slot_match) not in matched_primary_ids:
+                slot_key = primary_keys.get(id(slot_match), "")
+                exact_one_to_one_slot = (
+                    primary_count_by_type.get(sec_type, 0) == secondary_count_by_type.get(sec_type, 0)
+                    and unmatched_primary_by_type.get(sec_type, 0) == 1
+                    and unmatched_secondary_by_type.get(sec_type, 0) == 1
+                )
+                if (
+                    titles_match_similar(key, slot_key)
+                    or exact_one_to_one_slot
+                    or person_names_match(
+                        list(slot_match.get("artists") or []),
+                        list(sec.get("artists") or []),
+                    )
+                ):
+                    existing = slot_match
+
+        if existing is not None:
+            _enrich(existing, sec)
+            matched_primary_ids.add(id(existing))
             continue
 
         if append_missing:

@@ -141,6 +141,8 @@ def create_app() -> FastAPI:
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         if request.url.path.startswith("/assets/fonts/") and response.status_code == 200:
             response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+        elif request.url.path.startswith(("/js/", "/css/")) and response.status_code in (200, 304):
+            response.headers.setdefault("Cache-Control", "no-cache")
         return response
 
     application.include_router(public.router)

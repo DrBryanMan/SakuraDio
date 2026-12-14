@@ -13,8 +13,11 @@ import { navigate, profileRoute } from "../core/router.js";
 import { openFluentDialog } from "./dialog.js";
 import { showToast } from "./toast.js";
 import { hikkaIcon } from "./hikka-icon.js";
+import { cancelPendingHikkaFavoriteCheck, handleTrackFavoritedHikka } from "./hikka-watchlist-dialog.js";
 
-export async function startHikkaOAuthRedirect() {
+const HIKKA_RETURN_ROUTE_KEY = "sakuradio:hikka-return-route";
+
+export async function startHikkaOAuthRedirect({ returnRoute = null } = {}) {
   try {
     const cfg = await fetchHikkaOAuthConfig();
     if (!cfg?.enabled || !cfg?.authorizeUrl) {
@@ -25,6 +28,13 @@ export async function startHikkaOAuthRedirect() {
       );
       return;
     }
+    try {
+      if (returnRoute && typeof returnRoute === "string" && returnRoute.startsWith("/")) {
+        sessionStorage.setItem(HIKKA_RETURN_ROUTE_KEY, returnRoute);
+      } else {
+        sessionStorage.removeItem(HIKKA_RETURN_ROUTE_KEY);
+      }
+    } catch {}
     window.location.assign(cfg.authorizeUrl);
   } catch (err) {
     showToast(err.message || "Не вдалося відкрити авторизацію Hikka", "err");
@@ -228,7 +238,12 @@ export function createFavoriteButton(track, { size = "sm", withLabel = false, su
         }
         try {
           const added = await toggleFavoriteTrackApi(track.id);
-          showToast(added ? `Додано в «Обране»: ${track.title}` : "Прибрано з «Обраного»", added ? "ok" : "info");
+          if (added) {
+            void handleTrackFavoritedHikka(track);
+          } else {
+            cancelPendingHikkaFavoriteCheck(track.id);
+            showToast("Прибрано з «Обраного»", "info");
+          }
         } catch (err) {
           showToast(err.message || "Не вдалося оновити «Обране»", "err");
         }

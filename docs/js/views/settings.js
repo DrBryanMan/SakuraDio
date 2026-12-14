@@ -10,22 +10,40 @@ import {
   apiRequest,
   fetchCatalog,
   fetchSession,
+  setBetaFreeBlossomApi,
   setBroadcastPausedApi,
   updateGuestNick,
+  updateHikkaWatchlistSettingsApi,
 } from "../core/api.js";
+import {
+  getHikkaWatchlistModeMeta,
+  HIKKA_WATCHLIST_MODE_OPTIONS,
+  normalizeHikkaWatchlistMode,
+} from "../core/hikka-watchlist-logic.js";
 import { formatGuestCooldownRemaining } from "../core/chat-logic.js";
 import {
   ACCENT_PRESETS,
   applyAccentHue,
   applyAnimeTitleLang,
   applyColorScheme,
+  applyHolidayGarland,
+  applyHolidayMode,
   applyPerfMode,
   applyPlayerLayout,
   getAccentHue,
   getAnimeTitleLang,
   getColorScheme,
+  getHolidayGarland,
+  getHolidayMode,
+  getHolidayTimerConfig,
+  getHolidayTimerPresetMeta,
+  getHolidayTimerStyleMeta,
   getPerfMode,
   getPlayerLayout,
+  hexToOklchHue,
+  HOLIDAY_GARLANDS,
+  isPresetAccentHue,
+  oklchHueToHex,
   onThemeChange,
 } from "../core/theme.js";
 import { getDefaultVolume, setDefaultVolume } from "../core/audio.js";
@@ -40,20 +58,27 @@ import { reconnectWsFresh } from "../core/ws.js";
 import { navigate } from "../core/router.js";
 import { openConfirmDialog } from "../components/dialog.js";
 import { openAuthDialog, startHikkaOAuthRedirect } from "../components/auth-dialog.js";
+import { resolveEffectiveHolidayTimer } from "../components/holiday.js";
 import { hikkaIcon } from "../components/hikka-icon.js";
 import { showToast } from "../components/toast.js";
 
 export function mountSettingsView(container) {
   let pendingNickSource = null;
   let lastBroadcastPaused = Boolean(store.radio.broadcastPaused);
+  let isAdjustingCustomAccent = false;
 
   const render = () => {
     const scheme = getColorScheme();
-    const activeHue = getAccentHue();
+    const canUseCustomAccent = hasPremiumAccess();
+    const activeHue = getAccentHue({ allowCustom: canUseCustomAccent });
+    const isCustomHueActive = canUseCustomAccent && !isPresetAccentHue(activeHue);
     const playerLayout = getPlayerLayout();
     const perfMode = getPerfMode();
+    const holidayMode = getHolidayMode();
+    const holidayGarland = getHolidayGarland();
+    const holidayTimerCfg = getHolidayTimerConfig();
     const animeTitleLang = getAnimeTitleLang();
-    const canCustomizeVisualizer = hasPremiumAccess();
+    const canCustomizeVisualizer = canUseCustomAccent;
     const vizCfg = getVisualizerConfig();
     const vizSummary = formatVisualizerComboLabel(vizCfg.placement, vizCfg.style);
     const signedUser = store.session.user;
@@ -210,6 +235,7 @@ export function mountSettingsView(container) {
 
     // Account, Nickname Source & Sign-in Methods
     let accountRows;
+    let hikkaWatchlistGroup = null;
     let signInMethodsGroup = null;
 
     if (signedUser) {
@@ -499,7 +525,7 @@ export function mountSettingsView(container) {
                     ? " Ви можете входити як через Hikka, так і за логіном/паролем."
                     : " Створіть локальний пароль вище, щоб мати резервний вхід або відв'язати Hikka."
                 }`
-              : "Прив'яжіть свій акаунт Hikka для входу в один клік, синхронізації аватара та вибору ніку з Hikka",
+              : "Прив'яжіть свій акаунт Hikka для входу в один клік, синхронізації аватара, вибору ніку та списків перегляду",
           ),
         ),
         h(
@@ -535,12 +561,122 @@ export function mountSettingsView(container) {
               )
             : h(
                 "button",
-                { type: "button", class: "btn accent", onclick: () => startHikkaOAuthRedirect() },
+                { type: "button", class: "btn accent", onclick: () => startHikkaOAuthRedirect({ returnRoute: "/settings" }) },
                 hikkaIcon("sm"),
                 "Прив'язати акаунт Hikka",
               ),
         ),
       );
+
+      if (signedUser.hasHikka) {
+        const wlMode = normalizeHikkaWatchlistMode(signedUser.hikkaWatchlistMode);
+        const wlMeta = getHikkaWatchlistModeMeta(wlMode);
+        const wlReady = Boolean(signedUser.hikkaWatchlistReady);
+        let savingWlMode = false;
+
+        const saveWlMode = async (nextMode) => {
+          if (savingWlMode || nextMode === wlMode) return;
+          savingWlMode = true;
+          try {
+            await updateHikkaWatchlistSettingsApi(nextMode);
+            const nextMeta = getHikkaWatchlistModeMeta(nextMode);
+            showToast(`Режим списків Hikka: «${nextMeta.label}»`, "ok");
+          } catch (err) {
+            showToast(err?.message || "Не вдалося оновити налаштування Hikka", "err");
+          } finally {
+            savingWlMode = false;
+          }
+        };
+
+        hikkaWatchlistGroup = h(
+          "section",
+          { class: "settings-group" },
+          h("h2", null, "Списки перегляду Hikka"),
+          h(
+            "div",
+            { class: "card" },
+            h(
+              "div",
+              { class: "setting" },
+              icon("calendar"),
+              h(
+                "div",
+                { class: "setting-text" },
+                h(
+                  "strong",
+                  { class: "hikka-wl-setting-title" },
+                  "Додавати тайтл у «Заплановано» при додаванні в «Обране»",
+                ),
+                h(
+                  "small",
+                  null,
+                  `${wlMeta.hint} Тайтли у «Переглянуто», «Дивлюсь» і «Заплановано» пропускаються; для «Відкладено» та «Кинуто» пропонується відновити перегляд.`,
+                ),
+              ),
+              h(
+                "div",
+                { class: "setting-control" },
+                h(
+                  "div",
+                  { class: "segmented", role: "radiogroup", "aria-label": "Режим додавання в списки Hikka" },
+                  ...HIKKA_WATCHLIST_MODE_OPTIONS.map((opt) =>
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        role: "radio",
+                        "aria-checked": String(wlMode === opt.id),
+                        onclick: () => saveWlMode(opt.id),
+                      },
+                      opt.label,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            h(
+              "div",
+              { class: "setting" },
+              hikkaIcon(),
+              h(
+                "div",
+                { class: "setting-text" },
+                h(
+                  "strong",
+                  { class: "hikka-wl-setting-title" },
+                  "Доступ до списків перегляду Hikka",
+                  h(
+                    "span",
+                    { class: `badge ${wlReady ? "success" : "caution"}` },
+                    wlReady ? "Активний" : "Потрібен дозвіл",
+                  ),
+                ),
+                h(
+                  "small",
+                  null,
+                  wlReady
+                    ? `Прив'язано @${signedUser.hikkaUsername} · Дозволи читання та оновлення списків перегляду підтверджено.`
+                    : `Акаунт @${signedUser.hikkaUsername} прив'язано без доступу до списків перегляду (або токен застарів). Підтвердіть дозвіл Hikka один раз, щоб синхронізація запрацювала.`,
+                ),
+              ),
+              h(
+                "div",
+                { class: "setting-control" },
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: `btn ${wlReady ? "subtle" : "accent"}`,
+                    onclick: () => startHikkaOAuthRedirect({ returnRoute: "/settings" }),
+                  },
+                  hikkaIcon("sm"),
+                  wlReady ? "Оновити дозвіл" : "Підтвердити на Hikka",
+                ),
+              ),
+            ),
+          ),
+        );
+      }
 
       signInMethodsGroup = h(
         "section",
@@ -655,6 +791,7 @@ export function mountSettingsView(container) {
     let adminCard;
     if (store.session.isAdmin) {
       const isPaused = Boolean(store.radio.broadcastPaused);
+      const isBetaBlossom = Boolean(store.session.betaFreeBlossom);
       let broadcastBtn;
       broadcastBtn = h(
         "button",
@@ -675,6 +812,54 @@ export function mountSettingsView(container) {
         icon(isPaused ? "play" : "pause", "sm"),
         isPaused ? t.radio.resumeBroadcast : t.radio.pauseBroadcast,
       );
+
+      let betaBlossomBtn;
+      betaBlossomBtn = h(
+        "button",
+        {
+          type: "button",
+          class: `btn ${isBetaBlossom ? "accent" : ""}`,
+          onclick: async () => {
+            betaBlossomBtn.disabled = true;
+            try {
+              await setBetaFreeBlossomApi(!isBetaBlossom);
+              showToast(
+                !isBetaBlossom
+                  ? "Бета-доступ до Blossom увімкнено для всіх"
+                  : "Бета-доступ до Blossom вимкнено — діють звичайні рівні",
+                "ok",
+              );
+            } catch (err) {
+              showToast(err.message || "Не вдалося змінити бета-доступ", "err");
+            } finally {
+              if (betaBlossomBtn.isConnected) betaBlossomBtn.disabled = false;
+            }
+          },
+        },
+        isBetaBlossom ? "🌸 Увімкнено (Бета)" : "Вимкнено",
+      );
+
+      const resolvedTimer = resolveEffectiveHolidayTimer(new Date(), holidayTimerCfg);
+      const timerPresetMeta = getHolidayTimerPresetMeta(resolvedTimer.activePreset);
+      const timerStyleMeta = getHolidayTimerStyleMeta(holidayTimerCfg.style);
+      let timerSummary;
+      if (resolvedTimer.autoActivated) {
+        timerSummary = `Автоактивно: ${timerPresetMeta.icon} ${timerPresetMeta.label} · ${timerStyleMeta.label}`;
+      } else if (!resolvedTimer.visible) {
+        if (holidayTimerCfg.autoSchedule && resolvedTimer.nextScheduled) {
+          const nextMeta = getHolidayTimerPresetMeta(resolvedTimer.nextScheduled.presetId);
+          const nextDate = new Date(resolvedTimer.nextScheduled.startsAtMs).toLocaleDateString("uk-UA", {
+            day: "2-digit",
+            month: "2-digit",
+          });
+          timerSummary = `Вимкнено · автозапуск ${nextMeta.icon} ${nextMeta.label} з ${nextDate}`;
+        } else {
+          timerSummary = "Вимкнено — таймер у шапці приховано для всіх слухачів";
+        }
+      } else {
+        const autoSuffix = holidayTimerCfg.autoSchedule ? ` · авто за ${holidayTimerCfg.autoLeadDays} дн` : "";
+        timerSummary = `Активно: ${timerPresetMeta.icon} ${holidayTimerCfg.targetLabel || timerPresetMeta.label} · ${timerStyleMeta.label}${autoSuffix}`;
+      }
 
       adminCard = h(
         "div",
@@ -732,6 +917,49 @@ export function mountSettingsView(container) {
             ),
           ),
           h("div", { class: "setting-control" }, broadcastBtn),
+        ),
+        h(
+          "div",
+          { class: "setting" },
+          icon("star"),
+          h(
+            "div",
+            { class: "setting-text" },
+            h("strong", null, "Бета-доступ до Blossom"),
+            h(
+              "small",
+              null,
+              isBetaBlossom
+                ? "Усі функції Blossom (🌸 акцентний колір, 🪻 повний візуалізатор, 🪷 особистий потік) тимчасово відкриті для всіх."
+                : "Вимкнено — функції Blossom доступні відповідно до рівня підписки кожного учасника.",
+            ),
+          ),
+          h("div", { class: "setting-control" }, betaBlossomBtn),
+        ),
+        h(
+          "div",
+          { class: "setting" },
+          icon("snowflake"),
+          h(
+            "div",
+            { class: "setting-text" },
+            h("strong", null, "Таймер події"),
+            h("small", null, timerSummary),
+          ),
+          h(
+            "div",
+            { class: "setting-control" },
+            h(
+              "button",
+              {
+                type: "button",
+                class: "btn accent",
+                onclick: () => navigate("/settings/timer"),
+              },
+              "Налаштувати",
+              icon("chevronRight", "sm"),
+            ),
+          ),
         ),
       );
     } else {
@@ -791,6 +1019,125 @@ export function mountSettingsView(container) {
       );
     }
 
+    const swatchButtons = [];
+    const customHueValueEl = h("span", { class: "accent-custom-deg num" }, `${activeHue}°`);
+    const customColorInput = h("input", {
+      type: "color",
+      class: "accent-color-input",
+      value: oklchHueToHex(activeHue),
+      "aria-label": "Обрати довільний акцентний колір",
+      title: "Палітра кольорів",
+      oninput: (e) => {
+        const pickedHue = hexToOklchHue(e.target.value);
+        if (!pickedHue) return;
+        isAdjustingCustomAccent = true;
+        applyAccentHue(pickedHue, { allowCustom: canUseCustomAccent });
+        customHueSlider.value = pickedHue;
+        customHueValueEl.textContent = `${pickedHue}°`;
+        swatchButtons.forEach(({ btn, hue }) => btn.setAttribute("aria-pressed", String(hue === pickedHue)));
+      },
+      onchange: () => {
+        isAdjustingCustomAccent = false;
+        render();
+      },
+    });
+    const customHueSlider = h("input", {
+      type: "range",
+      class: "accent-hue-slider",
+      min: "0",
+      max: "359",
+      value: activeHue,
+      "aria-label": "Відтінок акцентного кольору (0–359°)",
+      oninput: (e) => {
+        const nextHue = String(e.target.value);
+        isAdjustingCustomAccent = true;
+        applyAccentHue(nextHue, { allowCustom: canUseCustomAccent });
+        customHueValueEl.textContent = `${nextHue}°`;
+        customColorInput.value = oklchHueToHex(nextHue);
+        swatchButtons.forEach(({ btn, hue }) => btn.setAttribute("aria-pressed", String(hue === nextHue)));
+      },
+      onchange: () => {
+        isAdjustingCustomAccent = false;
+        render();
+      },
+    });
+
+    const accentSettingRow = h(
+      "div",
+      { class: "setting setting-accent" },
+      icon("color"),
+      h(
+        "div",
+        { class: "setting-text" },
+        h(
+          "strong",
+          { class: "vs-entry-title" },
+          "Акцентний колір",
+          h("span", { class: "badge accent vs-premium-badge", title: "Вільний вибір кольору доступний від рівня Blossom Sakura" }, "🌸 Sakura+"),
+          isCustomHueActive
+            ? h("span", { class: "badge accent num" }, `Власний · ${activeHue}°`)
+            : null,
+        ),
+        h(
+          "small",
+          null,
+          canUseCustomAccent
+            ? "Оберіть готовий пресет або будь-який власний відтінок — застосовується до інтерфейсу та візуалізатора"
+            : "Застосовується до елементів інтерфейсу та градієнта візуалізатора. Вільний вибір кольору доступний із Blossom Sakura 🌸.",
+        ),
+        canUseCustomAccent
+          ? h(
+              "div",
+              { class: "accent-custom-bar" },
+              h(
+                "label",
+                { class: "accent-color-well", title: "Вибрати колір із палітри" },
+                customColorInput,
+                h("span", { class: "accent-color-well-swatch", "aria-hidden": "true" }),
+              ),
+              customHueSlider,
+              customHueValueEl,
+            )
+          : h(
+              "div",
+              { class: "accent-custom-locked" },
+              h("span", { class: "badge accent vs-premium-badge" }, "🌸 Blossom"),
+              h("span", null, "Вільна палітра та повзунок відтінку від рівня Sakura"),
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: "btn subtle sm",
+                  onclick: () => navigate("/premium"),
+                },
+                "Відкрити Blossom",
+                icon("chevronRight", "sm"),
+              ),
+            ),
+      ),
+      h(
+        "div",
+        { class: "setting-control" },
+        h(
+          "div",
+          { class: "swatch-row" },
+          ...ACCENT_PRESETS.map((preset) => {
+            const btn = h("button", {
+              type: "button",
+              class: "swatch",
+              title: preset.label,
+              "aria-label": preset.label,
+              "aria-pressed": String(activeHue === preset.hue),
+              style: { "--swatch-hue": preset.hue },
+              onclick: () => applyAccentHue(preset.hue, { allowCustom: canUseCustomAccent }),
+            });
+            swatchButtons.push({ btn, hue: preset.hue });
+            return btn;
+          }),
+        ),
+      ),
+    );
+
     container.replaceChildren(
       h(
         "header",
@@ -847,36 +1194,7 @@ export function mountSettingsView(container) {
                 ),
               ),
             ),
-            h(
-              "div",
-              { class: "setting" },
-              icon("color"),
-              h(
-                "div",
-                { class: "setting-text" },
-                h("strong", null, "Акцентний колір"),
-                h("small", null, "Застосовується до елементів інтерфейсу та градієнта візуалізатора"),
-              ),
-              h(
-                "div",
-                { class: "setting-control" },
-                h(
-                  "div",
-                  { class: "swatch-row" },
-                  ...ACCENT_PRESETS.map((preset) =>
-                    h("button", {
-                      type: "button",
-                      class: "swatch",
-                      title: preset.label,
-                      "aria-label": preset.label,
-                      "aria-pressed": String(activeHue === preset.hue),
-                      style: { "--swatch-hue": preset.hue },
-                      onclick: () => applyAccentHue(preset.hue),
-                    }),
-                  ),
-                ),
-              ),
-            ),
+            accentSettingRow,
             h(
               "div",
               { class: "setting" },
@@ -989,6 +1307,72 @@ export function mountSettingsView(container) {
             ),
             h(
               "div",
+              { class: "setting setting-holiday", style: { alignItems: "flex-start" } },
+              icon("snowflake"),
+              h(
+                "div",
+                { class: "setting-text" },
+                h(
+                  "strong",
+                  { class: "vs-entry-title" },
+                  "Святкове оформлення",
+                  h("span", { class: "badge accent holiday-season-badge" }, "❄️ Зима"),
+                ),
+                h(
+                  "small",
+                  null,
+                  "Гірлянда в шапці, таймер до Нового року, зимова сцена плеєра, пелюстки сакури зі снігом та святкові акценти.",
+                ),
+                holidayMode === "on"
+                  ? h(
+                      "div",
+                      { class: "holiday-garland-picker" },
+                      h("span", { class: "holiday-garland-picker-label" }, "Стиль гірлянди:"),
+                      h(
+                        "div",
+                        { class: "segmented", role: "radiogroup", "aria-label": "Стиль святкової гірлянди" },
+                        ...HOLIDAY_GARLANDS.map((g) =>
+                          h(
+                            "button",
+                            {
+                              type: "button",
+                              role: "radio",
+                              "aria-checked": String(holidayGarland === g.id),
+                              onclick: () => applyHolidayGarland(g.id),
+                            },
+                            g.label,
+                          ),
+                        ),
+                      ),
+                    )
+                  : null,
+              ),
+              h(
+                "div",
+                { class: "setting-control" },
+                h(
+                  "div",
+                  { class: "segmented", role: "radiogroup", "aria-label": "Святкове оформлення" },
+                  ...[
+                    { id: "on", label: "Увімкнено" },
+                    { id: "off", label: "Вимкнено" },
+                  ].map((opt) =>
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        role: "radio",
+                        "aria-checked": String(holidayMode === opt.id),
+                        onclick: () => applyHolidayMode(opt.id),
+                      },
+                      opt.label,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            h(
+              "div",
               { class: `setting vs-entry-setting${canCustomizeVisualizer ? " is-unlocked" : " is-locked"}` },
               icon("live"),
               h(
@@ -998,14 +1382,14 @@ export function mountSettingsView(container) {
                   "strong",
                   { class: "vs-entry-title" },
                   t.visualizer.title,
-                  h("span", { class: "badge accent vs-premium-badge" }, icon("star", "sm"), t.visualizer.premiumBadge),
+                  h("span", { class: "badge accent vs-premium-badge" }, "🌸/🪻 Blossom"),
                 ),
                 h(
                   "small",
                   null,
                   canCustomizeVisualizer
-                    ? `Активно: ${vizSummary} (${Math.round(vizCfg.intensity * 100)}%) — конструктор із ${VISUALIZER_PLACEMENTS.length} розташувань та ${VISUALIZER_STYLES.length} стилів`
-                    : `Спробуйте ${VISUALIZER_PLACEMENTS.length} розташувань та ${VISUALIZER_STYLES.length} стилів. Збереження доступне з Premium.`,
+                    ? `Активно: ${vizSummary} (${Math.round(vizCfg.intensity * 100)}%) — ❄️ 3 сезонні · 🌸 розташування й 3 стилі · 🪻 усі ${VISUALIZER_STYLES.length} стилів`
+                    : `3 сезонні стилі ❄️ доступні безкоштовно. Ще ${VISUALIZER_PLACEMENTS.length} розташувань і ${VISUALIZER_STYLES.length - 3} стилів — із Blossom (🌸/🪻).`,
                 ),
               ),
               h(
@@ -1047,6 +1431,7 @@ export function mountSettingsView(container) {
             ),
           ),
         ),
+        hikkaWatchlistGroup,
         signInMethodsGroup,
         statsGroup,
         serverGroup,
@@ -1070,7 +1455,10 @@ export function mountSettingsView(container) {
     }),
     subscribe("nick", render),
     subscribe("guest", render),
-    onThemeChange(render),
+    onThemeChange((info) => {
+      if (isAdjustingCustomAccent && info?.changed === "hue") return;
+      render();
+    }),
     onVisualizerChange(render),
   ];
   render();

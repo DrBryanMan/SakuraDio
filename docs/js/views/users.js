@@ -3,7 +3,7 @@
 import { createPosterEl, debounce, fmtRelativeTime, h, icon } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
 import { mediaUrl } from "../core/config.js";
-import { getAllTracksFlat, getServerNowMs, store, subscribe } from "../core/store.js";
+import { getAllTracksFlat, getBlossomTierMeta, getServerNowMs, store, subscribe } from "../core/store.js";
 import { apiRequest } from "../core/api.js";
 import { getTrackAvailability } from "../core/catalog-logic.js";
 import { filterAndSortUsers, filterTopStatsItems } from "../core/stats-logic.js";
@@ -252,6 +252,12 @@ export function mountUsersView(container) {
                   u.username,
                 ),
                 u.isAdmin ? h("span", { class: "badge accent" }, icon("shield", "sm"), "Адмін") : null,
+                (() => {
+                  const tm = getBlossomTierMeta(u.premiumTier);
+                  return tm
+                    ? h("span", { class: "badge accent blossom-tier-badge", title: `Blossom · ${tm.name}` }, tm.label)
+                    : null;
+                })(),
                 u.hasHikka
                   ? h("span", { class: "badge hikka-badge", title: `Hikka: @${u.hikkaUsername || ""}` }, hikkaIcon("sm"), "Hikka")
                   : null,

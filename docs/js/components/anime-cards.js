@@ -2,9 +2,12 @@
 
 import { createPosterEl, fmtDuration, h, icon } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
-import { getServerNowMs, store } from "../core/store.js";
+import { getServerNowMs, hasPersonalStreamAccess, store } from "../core/store.js";
+import { appendToPersonalQueue, playPersonalTrack } from "../core/audio.js";
+import { isTrackPlayableForPersonal } from "../core/personal-player-logic.js";
 import {
   formatCooldownRemaining,
+  formatMoodMeta,
   getAnimeCooldownRemainingSec,
   getAnimeOrderState,
   getTrackAnimeOriginalTitle,
@@ -40,6 +43,59 @@ export function getTrackYtmUrl(track) {
     track?.links?.youtubeMusic ||
     (track?.ytmVideoId ? `https://music.youtube.com/watch?v=${encodeURIComponent(track.ytmVideoId)}` : null)
   );
+}
+
+/**
+ * Reusable "Play Now in Personal Stream" button for Premium Lotus (Tier 3) & Admin.
+ */
+export function createPersonalPlayButton(track, { size = "sm", contextTracks = null, source = null } = {}) {
+  if (!hasPersonalStreamAccess() || !isTrackPlayableForPersonal(track)) return null;
+  return h(
+    "button",
+    {
+      type: "button",
+      class: `btn subtle ${size} icon-only personal-play-btn`,
+      title: "🪷 Відтворити одразу в особистому потоці",
+      "aria-label": `Відтворити «${track.title}» одразу в особистому потоці`,
+      onclick: (e) => {
+        e.stopPropagation();
+        playPersonalTrack(track, { contextTracks, source });
+      },
+    },
+    icon("headphones", size === "sm" ? "sm" : ""),
+  );
+}
+
+/**
+ * Reusable "Add to Personal Stream Queue" button for Premium Lotus (Tier 3) & Admin.
+ */
+export function createPersonalQueueButton(track, { size = "sm" } = {}) {
+  if (!hasPersonalStreamAccess() || !isTrackPlayableForPersonal(track)) return null;
+  return h(
+    "button",
+    {
+      type: "button",
+      class: `btn subtle ${size} icon-only personal-queue-btn`,
+      title: "🪷 Додати в чергу особистого потоку",
+      "aria-label": `Додати «${track.title}» в чергу особистого потоку`,
+      onclick: (e) => {
+        e.stopPropagation();
+        appendToPersonalQueue(track);
+      },
+    },
+    icon("queueAdd", size === "sm" ? "sm" : ""),
+  );
+}
+
+/**
+ * Convenience helper returning both personal-stream buttons (Play Now + Add to Queue).
+ */
+export function createPersonalTrackActions(track, { size = "sm", contextTracks = null, source = null } = {}) {
+  if (!hasPersonalStreamAccess() || !isTrackPlayableForPersonal(track)) return [];
+  return [
+    createPersonalPlayButton(track, { size, contextTracks, source }),
+    createPersonalQueueButton(track, { size }),
+  ];
 }
 
 /**
@@ -102,6 +158,8 @@ export function availabilityReason(status) {
       return t.availability.errUnavailable;
     case "banned":
       return t.availability.errBanned;
+    case "nightBlocked":
+      return "🌙 Заблоковано під час глибокої ночі — люди вже сплять!";
     default:
       return "Натисніть, щоб замовити трек";
   }
@@ -352,7 +410,26 @@ export function renderTrackStatusBadge(track, avail, { showAnimeCooldown = true 
     }
     case "unavailable":
       return h("span", { class: "badge critical" }, "немає аудіо");
+    case "nightBlocked":
+      return h(
+        "span",
+        {
+          class: "badge night-blocked-badge",
+          title: avail.nightMessage || "Заблоковано під час нічного етеру",
+        },
+        "🌙 тиха ніч",
+      );
     default:
+      if (avail.nightWarn) {
+        return h(
+          "span",
+          {
+            class: "badge caution night-warn-badge",
+            title: avail.nightMessage || "Гучний трек для нічного часу",
+          },
+          avail.nightPhase === "transition_end" ? "🌅 гучний" : "🌙 гучний",
+        );
+      }
       return null;
   }
 }
@@ -413,7 +490,13 @@ export function renderAnimeTrackCards(
             const avail = getTrackAvailability(tr, store.radio, nowMs);
             const isPlaying = avail.status === "playing";
             const isPlayed = avail.status === "cooldown";
-            const reason = availabilityReason(avail.status);
+            const isNightBlocked = avail.status === "nightBlocked";
+            const isNightWarn = Boolean(avail.nightWarn);
+            const moodMeta = formatMoodMeta(tr.mood);
+            const reason =
+              (isNightBlocked || isNightWarn) && avail.nightMessage
+                ? avail.nightMessage
+                : availabilityReason(avail.status);
             const artistLinks =
               showArtist || excludeArtistId ? renderArtistLinks(tr, { excludeArtistId }) : null;
 
@@ -421,11 +504,11 @@ export function renderAnimeTrackCards(
               "div",
               {
                 class: `fav-track-row${isPlaying ? " is-current" : ""}${isPlayed ? " is-played-cooldown" : ""}${
-                  !avail.canOrder && !isPlaying ? " is-dim" : ""
-                }`,
+                  isNightBlocked ? " is-night-blocked" : isNightWarn ? " is-night-warn" : ""
+                }${!avail.canOrder && !isPlaying ? " is-dim" : ""}`,
                 onclick: (e) => {
-                  if (!avail.canOrder) return;
                   if (e.target instanceof Element && e.target.closest("a, button")) return;
+                  if (!avail.canOrder && !isNightBlocked) return;
                   quickOrderTrack(tr);
                 },
               },
@@ -459,12 +542,23 @@ export function renderAnimeTrackCards(
               h(
                 "div",
                 { class: "fav-track-right" },
+                moodMeta
+                  ? h(
+                      "span",
+                      {
+                        class: `badge mood-chip ${moodMeta.cls}`,
+                        title: `Настрій: ${moodMeta.label}${tr.energy != null ? ` (енергія ${Math.round(tr.energy * 100)}%)` : ""}${tr.bpm ? ` · ~${Math.round(tr.bpm)} BPM` : ""}`,
+                      },
+                      `${moodMeta.icon} ${moodMeta.shortLabel}`,
+                    )
+                  : null,
                 renderTrackStatusBadge(tr, avail, { showAnimeCooldown: false }),
                 h("span", { class: "duration" }, fmtDuration(tr.duration)),
                 renderTrackExternalLinks(tr),
                 h(
                   "div",
                   { class: "fav-track-actions" },
+                  ...createPersonalTrackActions(tr, { size: "sm" }),
                   createPreviewButton(tr, { size: "sm" }),
                   createTvVideoButton(tr, { size: "sm" }),
                   h(

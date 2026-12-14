@@ -12,6 +12,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import WebSocket
 from sqlalchemy import delete, or_, select
@@ -66,11 +67,104 @@ from backend.services.stats import (
     remove_pending_vote_request_log,
     reset_all_stats,
 )
-from backend.services.ytm import YTMService, ytm_service
+from backend.services.ytm import YTMService, YTMTransientError, ytm_service
 
 logger = logging.getLogger(__name__)
 
 MAX_ACTIVE_VOTES_PER_IP = 4  # Allows friends on same Wi-Fi/NAT while blocking tab-spam
+
+VALID_NIGHT_POLICIES = ("block_energetic", "block_intense")
+VALID_HOLIDAY_TIMER_STYLES = ("bridge", "classic", "divergence")
+VALID_HOLIDAY_TIMER_ANNUAL_PRESETS = (
+    "new_year",
+    "christmas",
+    "st_nicholas",
+    "spring_sakura",
+    "halloween",
+)
+VALID_HOLIDAY_TIMER_PRESETS = (*VALID_HOLIDAY_TIMER_ANNUAL_PRESETS, "custom")
+MIN_HOLIDAY_TARGET_MS = 946_684_800_000   # 2000-01-01 UTC
+MAX_HOLIDAY_TARGET_MS = 4_102_444_800_000 # 2100-01-01 UTC
+_UNSET: Any = object()
+DEEP_NIGHT_JOKES: tuple[str, ...] = (
+    "🌙 Тссс… люди вже сплять! Цей трек розбудить половину чату — давай щось спокійніше до {until} 😴",
+    "🛌 Гей, ти розбудиш усіх сусідів по етеру! Вночі хардкор під замком — обери щось м'якше 🌙",
+    "🔇 Занадто гучно для нічного етеру! Слухачі вже вкрилися пледиком — збережи цей бенгер на ранок ✨",
+    "🦉 Навіть нічні сови попросили прикрутити гучність. До {until} граємо лише спокійні треки 🌙",
+    "🌸 Тссс! Сакура вже спить, а цей трек підніме на ноги весь Токіо. Обери щось затишніше до ранку 🌙",
+    "⚔️ Шонен-бійка серед ночі?! Люди сплять — розбудиш! Повертайся з цим треком після {until} 😴",
+    "🎸 Гітари вже відпочивають у чохлах. Вночі в етері лише спокійні вайби, щоб нікого не розбудити 🌙",
+    "🍵 Зараз час для теплого чаю і тихих ендінгів, а не для слему під вікнами. Спробуй щось спокійніше! ✨",
+)
+
+
+def _resolve_timezone(tz_name: str) -> Any:
+    try:
+        return ZoneInfo(tz_name)
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        return timezone(timedelta(hours=2))
+
+
+def compute_night_mode_state(
+    now_utc: datetime | None = None,
+    *,
+    enabled: bool = False,
+    start_hour: int = 23,
+    end_hour: int = 7,
+    transition_minutes: int = 60,
+    policy: str = "block_energetic",
+    timezone_name: str = "Europe/Kyiv",
+) -> dict[str, Any]:
+    """Compute current 3-phase Night Mode state (day | transition_start | deep_night | transition_end)."""
+    s_hour = int(start_hour) % 24
+    e_hour = int(end_hour) % 24
+    trans_min = max(0, min(180, int(transition_minutes)))
+    norm_policy = policy if policy in VALID_NIGHT_POLICIES else "block_energetic"
+    restricted = ["energetic", "intense"] if norm_policy == "block_energetic" else ["intense"]
+
+    tz = _resolve_timezone(timezone_name or "Europe/Kyiv")
+    dt_utc = now_utc if now_utc is not None else datetime.now(timezone.utc)
+    if dt_utc.tzinfo is None:
+        dt_utc = dt_utc.replace(tzinfo=timezone.utc)
+    local_dt = dt_utc.astimezone(tz)
+    now_min = local_dt.hour * 60 + local_dt.minute
+    start_min = s_hour * 60
+    window_min = ((e_hour - s_hour) % 24) * 60
+    if window_min == 0:
+        window_min = 1440  # Full 24h when start == end
+
+    eff_trans = min(trans_min, window_min // 2)
+    deep_end_total_min = (start_min + window_min - eff_trans) % 1440
+    deep_until_str = f"{deep_end_total_min // 60:02d}:{deep_end_total_min % 60:02d}"
+    night_end_str = f"{e_hour:02d}:00"
+
+    phase = "day"
+    is_night = False
+    if enabled:
+        elapsed = (now_min - start_min) % 1440
+        if elapsed < window_min:
+            is_night = True
+            if eff_trans > 0 and elapsed < eff_trans:
+                phase = "transition_start"
+            elif eff_trans > 0 and (window_min - elapsed) <= eff_trans:
+                phase = "transition_end"
+            else:
+                phase = "deep_night"
+
+    return {
+        "enabled": bool(enabled),
+        "phase": phase,
+        "isNight": is_night,
+        "startHour": s_hour,
+        "endHour": e_hour,
+        "transitionMinutes": trans_min,
+        "policy": norm_policy,
+        "restrictedMoods": restricted,
+        "timezone": timezone_name or "Europe/Kyiv",
+        "localTime": f"{local_dt.hour:02d}:{local_dt.minute:02d}",
+        "deepNightUntil": deep_until_str,
+        "nightEnd": night_end_str,
+    }
 
 
 class RadioError(Exception):
@@ -137,6 +231,40 @@ class RadioEngine:
         self.active_playlist_id: str | None = self._load_persisted_str("activePlaylistId")
         persisted_mode = self._load_persisted_str("activePlaylistMode")
         self.active_playlist_mode: str = "sequential" if persisted_mode == "sequential" else "shuffle"
+        self.beta_free_blossom: bool = self._load_persisted_bool("betaFreeBlossom", True)
+        self.holiday_timer_enabled: bool = self._load_persisted_bool("holidayTimerEnabled", True)
+        persisted_timer_style = self._load_persisted_str("holidayTimerStyle")
+        self.holiday_timer_style: str = (
+            persisted_timer_style
+            if persisted_timer_style in VALID_HOLIDAY_TIMER_STYLES
+            else "bridge"
+        )
+        self.holiday_timer_target_at: int | None = self._load_persisted_epoch_ms("holidayTimerTargetAt")
+        self.holiday_timer_started_at: int | None = self._load_persisted_epoch_ms("holidayTimerStartedAt")
+        persisted_timer_preset = self._load_persisted_str("holidayTimerPreset")
+        self.holiday_timer_preset: str = (
+            persisted_timer_preset
+            if persisted_timer_preset in VALID_HOLIDAY_TIMER_PRESETS
+            else ("custom" if self.holiday_timer_target_at is not None else "new_year")
+        )
+        self.holiday_timer_label: str | None = self._load_persisted_str("holidayTimerLabel")
+        self.holiday_timer_celebration: str | None = self._load_persisted_str("holidayTimerCelebration")
+        self.holiday_timer_auto_schedule: bool = self._load_persisted_bool("holidayTimerAutoSchedule", True)
+        self.holiday_timer_auto_lead_days: int = max(
+            1, min(30, self._load_persisted_int("holidayTimerAutoLeadDays", 7))
+        )
+        self.holiday_timer_auto_presets: list[str] = self._load_persisted_auto_presets()
+        self.night_mode_enabled: bool = self._load_persisted_bool("nightModeEnabled", False)
+        self.night_mode_start_hour: int = self._load_persisted_int("nightModeStartHour", 23) % 24
+        self.night_mode_end_hour: int = self._load_persisted_int("nightModeEndHour", 7) % 24
+        self.night_mode_transition_minutes: int = min(
+            180, self._load_persisted_int("nightModeTransitionMinutes", 60)
+        )
+        persisted_policy = self._load_persisted_str("nightModePolicy")
+        self.night_mode_policy: str = (
+            persisted_policy if persisted_policy in VALID_NIGHT_POLICIES else "block_energetic"
+        )
+        self.night_mode_timezone: str = self._load_persisted_str("nightModeTimezone") or "Europe/Kyiv"
         self._active_playlist_info: dict[str, Any] | None = None
         self._playlist_cursor_track_id: str | None = None
         self._cooldowns: dict[str, dict[str, Any]] = {}  # track_id -> {played_at, expires_at, custom}
@@ -228,6 +356,47 @@ class RadioEngine:
             logger.debug("Failed to load radio_settings.json (%s): %s", key, exc)
         return None
 
+    def _load_persisted_epoch_ms(self, key: str) -> int | None:
+        path = self._settings_file_path()
+        try:
+            if path.exists():
+                data = json.loads(path.read_text(encoding="utf-8"))
+                val = data.get(key) if isinstance(data, dict) else None
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    ms = int(val)
+                    if MIN_HOLIDAY_TARGET_MS <= ms <= MAX_HOLIDAY_TARGET_MS:
+                        return ms
+        except Exception as exc:
+            logger.debug("Failed to load radio_settings.json (%s): %s", key, exc)
+        return None
+
+    def _load_persisted_auto_presets(self) -> list[str]:
+        path = self._settings_file_path()
+        try:
+            if path.exists():
+                data = json.loads(path.read_text(encoding="utf-8"))
+                raw = data.get("holidayTimerAutoPresets") if isinstance(data, dict) else None
+                if isinstance(raw, list):
+                    seen: list[str] = []
+                    for item in raw:
+                        if item in VALID_HOLIDAY_TIMER_ANNUAL_PRESETS and item not in seen:
+                            seen.append(item)
+                    return seen
+        except Exception as exc:
+            logger.debug("Failed to load radio_settings.json (holidayTimerAutoPresets): %s", exc)
+        return list(VALID_HOLIDAY_TIMER_ANNUAL_PRESETS)
+
+    def _load_persisted_bool(self, key: str, default_val: bool) -> bool:
+        path = self._settings_file_path()
+        try:
+            if path.exists():
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and isinstance(data.get(key), bool):
+                    return data[key]
+        except Exception as exc:
+            logger.debug("Failed to load radio_settings.json (%s): %s", key, exc)
+        return default_val
+
     def _save_persisted_settings(self) -> None:
         path = self._settings_file_path()
         try:
@@ -244,9 +413,151 @@ class RadioEngine:
             data["animeCooldownSeconds"] = self.anime_cooldown_seconds
             data["activePlaylistId"] = self.active_playlist_id
             data["activePlaylistMode"] = self.active_playlist_mode
+            data["betaFreeBlossom"] = self.beta_free_blossom
+            data["holidayTimerEnabled"] = self.holiday_timer_enabled
+            data["holidayTimerStyle"] = self.holiday_timer_style
+            data["holidayTimerPreset"] = self.holiday_timer_preset
+            data["holidayTimerTargetAt"] = self.holiday_timer_target_at
+            data["holidayTimerStartedAt"] = self.holiday_timer_started_at
+            data["holidayTimerLabel"] = self.holiday_timer_label
+            data["holidayTimerCelebration"] = self.holiday_timer_celebration
+            data["holidayTimerAutoSchedule"] = self.holiday_timer_auto_schedule
+            data["holidayTimerAutoLeadDays"] = self.holiday_timer_auto_lead_days
+            data["holidayTimerAutoPresets"] = self.holiday_timer_auto_presets
+            data["nightModeEnabled"] = self.night_mode_enabled
+            data["nightModeStartHour"] = self.night_mode_start_hour
+            data["nightModeEndHour"] = self.night_mode_end_hour
+            data["nightModeTransitionMinutes"] = self.night_mode_transition_minutes
+            data["nightModePolicy"] = self.night_mode_policy
+            data["nightModeTimezone"] = self.night_mode_timezone
             path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception as exc:
             logger.warning("Failed to persist radio_settings.json: %s", exc)
+
+    async def set_beta_free_blossom(self, enabled: bool) -> bool:
+        next_val = bool(enabled)
+        async with self._lock:
+            self.beta_free_blossom = next_val
+            self._save_persisted_settings()
+        await self.broadcast_state()
+        return self.beta_free_blossom
+
+    def get_holiday_timer_config(self) -> dict[str, Any]:
+        return {
+            "enabled": self.holiday_timer_enabled,
+            "style": self.holiday_timer_style,
+            "preset": self.holiday_timer_preset,
+            "targetAt": self.holiday_timer_target_at,
+            "startedAt": self.holiday_timer_started_at,
+            "targetLabel": self.holiday_timer_label,
+            "celebrationText": self.holiday_timer_celebration,
+            "autoSchedule": self.holiday_timer_auto_schedule,
+            "autoLeadDays": self.holiday_timer_auto_lead_days,
+            "autoPresets": list(self.holiday_timer_auto_presets),
+        }
+
+    async def set_holiday_timer_style(self, style: str) -> str:
+        cfg = await self.update_holiday_timer_config(style=style)
+        return str(cfg["style"])
+
+    async def update_holiday_timer_config(
+        self,
+        *,
+        enabled: Any = _UNSET,
+        style: Any = _UNSET,
+        preset: Any = _UNSET,
+        target_at: Any = _UNSET,
+        target_label: Any = _UNSET,
+        celebration_text: Any = _UNSET,
+        auto_schedule: Any = _UNSET,
+        auto_lead_days: Any = _UNSET,
+        auto_presets: Any = _UNSET,
+    ) -> dict[str, Any]:
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        async with self._lock:
+            if enabled is not _UNSET and enabled is not None:
+                self.holiday_timer_enabled = bool(enabled)
+            if style is not _UNSET and style is not None:
+                self.holiday_timer_style = style if style in VALID_HOLIDAY_TIMER_STYLES else "bridge"
+            if preset is not _UNSET and preset is not None:
+                next_preset = preset if preset in VALID_HOLIDAY_TIMER_PRESETS else "new_year"
+                self.holiday_timer_preset = next_preset
+                if next_preset != "custom" and target_at is _UNSET:
+                    self.holiday_timer_target_at = None
+                    self.holiday_timer_started_at = None
+            if target_at is not _UNSET:
+                if target_at is None:
+                    self.holiday_timer_target_at = None
+                    self.holiday_timer_started_at = None
+                    if preset is _UNSET and self.holiday_timer_preset == "custom":
+                        self.holiday_timer_preset = "new_year"
+                else:
+                    next_target = int(target_at)
+                    if MIN_HOLIDAY_TARGET_MS <= next_target <= MAX_HOLIDAY_TARGET_MS:
+                        if next_target != self.holiday_timer_target_at:
+                            self.holiday_timer_started_at = now_ms
+                        self.holiday_timer_target_at = next_target
+                        if preset is _UNSET:
+                            self.holiday_timer_preset = "custom"
+            if target_label is not _UNSET:
+                cleaned_lbl = str(target_label).strip()[:32] if isinstance(target_label, str) else ""
+                self.holiday_timer_label = cleaned_lbl or None
+            if celebration_text is not _UNSET:
+                cleaned_cel = str(celebration_text).strip()[:48] if isinstance(celebration_text, str) else ""
+                self.holiday_timer_celebration = cleaned_cel or None
+            if auto_schedule is not _UNSET and auto_schedule is not None:
+                self.holiday_timer_auto_schedule = bool(auto_schedule)
+            if auto_lead_days is not _UNSET and auto_lead_days is not None:
+                self.holiday_timer_auto_lead_days = max(1, min(30, int(auto_lead_days)))
+            if auto_presets is not _UNSET and isinstance(auto_presets, list):
+                cleaned_presets: list[str] = []
+                for item in auto_presets:
+                    if item in VALID_HOLIDAY_TIMER_ANNUAL_PRESETS and item not in cleaned_presets:
+                        cleaned_presets.append(item)
+                self.holiday_timer_auto_presets = cleaned_presets
+            self._save_persisted_settings()
+        await self.broadcast_state()
+        return self.get_holiday_timer_config()
+
+    def get_night_mode_state(self, now_utc: datetime | None = None) -> dict[str, Any]:
+        return compute_night_mode_state(
+            now_utc,
+            enabled=self.night_mode_enabled,
+            start_hour=self.night_mode_start_hour,
+            end_hour=self.night_mode_end_hour,
+            transition_minutes=self.night_mode_transition_minutes,
+            policy=self.night_mode_policy,
+            timezone_name=self.night_mode_timezone,
+        )
+
+    async def set_night_mode_settings(
+        self,
+        *,
+        enabled: bool | None = None,
+        start_hour: int | None = None,
+        end_hour: int | None = None,
+        transition_minutes: int | None = None,
+        policy: str | None = None,
+        timezone_name: str | None = None,
+    ) -> dict[str, Any]:
+        async with self._lock:
+            if enabled is not None:
+                self.night_mode_enabled = bool(enabled)
+            if start_hour is not None:
+                self.night_mode_start_hour = int(start_hour) % 24
+            if end_hour is not None:
+                self.night_mode_end_hour = int(end_hour) % 24
+            if transition_minutes is not None:
+                self.night_mode_transition_minutes = max(0, min(180, int(transition_minutes)))
+            if policy is not None and policy in VALID_NIGHT_POLICIES:
+                self.night_mode_policy = policy
+            if timezone_name is not None and timezone_name.strip():
+                self.night_mode_timezone = timezone_name.strip()[:64]
+            self._save_persisted_settings()
+            self._upcoming_track_id = None
+            self._upcoming_preview = None
+        await self.broadcast_state()
+        return self.get_night_mode_state()
 
     async def set_active_playlist(
         self,
@@ -578,6 +889,22 @@ class RadioEngine:
         self._timer_task = loop.create_task(_on_end())
         self._prefetch_task = loop.create_task(_on_prefetch())
 
+    def _schedule_retry_timer(self, delay_sec: float = 15.0) -> None:
+        self._cancel_timers()
+        loop = asyncio.get_running_loop()
+
+        async def _on_retry() -> None:
+            try:
+                await asyncio.sleep(max(3.0, float(delay_sec)))
+                if self._started and not self.broadcast_paused and self.current is None:
+                    await self.play_next()
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
+                logger.exception("Radio retry timer error: %s", exc)
+
+        self._timer_task = loop.create_task(_on_retry())
+
     async def start(self) -> None:
         """Load persisted cooldowns & start broadcast if tracks exist."""
         if self._started:
@@ -651,7 +978,7 @@ class RadioEngine:
                 if audio_file_disk_path(tr.audio_file).exists():
                     pool.append(tr)
                 continue
-            if tr.ytm_status != "not_found":
+            if tr.ytm_status != "not_found" or tr.tv_audio:
                 pool.append(tr)
         self._pool_size = len(pool)
         return pool
@@ -703,8 +1030,15 @@ class RadioEngine:
                 if mutated:
                     await session.flush()
                 return True, mutated
-            # Saved video became unavailable; try fresh resolve once
-            logger.warning("Saved YTM video %s unavailable for track %s, retrying resolve", track.ytm_video_id, track.id)
+            # Saved video temporarily unavailable (network/yt-dlp glitch or rate limit).
+            # Never poison a track that already has ytm_video_id with ytm_status="not_found".
+            logger.warning(
+                "Saved YTM video %s temporarily unavailable for track %s (%s); skipping without marking not_found",
+                track.ytm_video_id,
+                track.id,
+                track.title,
+            )
+            return False, False
 
         if track.ytm_status == "not_found":
             if track.tv_audio:
@@ -713,11 +1047,21 @@ class RadioEngine:
             return False, False
 
         serialized = serialize_track(track)
-        resolved = await self._ytm.resolve_track(
-            title=track.title,
-            artist_display=serialized["artistDisplay"],
-            anime_title=serialized["animeOriginalTitle"] or serialized["animeTitle"],
-        )
+        try:
+            resolved = await self._ytm.resolve_track(
+                title=track.title,
+                artist_display=serialized["artistDisplay"],
+                anime_title=serialized["animeOriginalTitle"] or serialized["animeTitle"],
+            )
+        except YTMTransientError as exc:
+            logger.warning(
+                "Transient YTM error while resolving track %s (%s); keeping ytm_status=%s: %s",
+                track.id,
+                track.title,
+                track.ytm_status,
+                exc,
+            )
+            return False, False
         if resolved:
             track.ytm_video_id = resolved["videoId"]
             track.link_youtube_music = resolved["url"]
@@ -814,6 +1158,20 @@ class RadioEngine:
                     break
         else:
             source_ids = playlist_ordered_ids if playlist_ordered_ids else list(pool_by_id.keys())
+            if not playlist_ordered_ids:
+                night_state = self.get_night_mode_state()
+                if night_state["isNight"]:
+                    calm_ids = [tid for tid in source_ids if pool_by_id[tid].mood == "calm"]
+                    if len(calm_ids) >= 3:
+                        source_ids = calm_ids
+                    else:
+                        soft_ids = [
+                            tid
+                            for tid in source_ids
+                            if pool_by_id[tid].mood in {"calm", "balanced"}
+                        ]
+                        if soft_ids:
+                            source_ids = soft_ids
             tried: set[str] = set()
             for _ in range(min(8, len(source_ids))):
                 remaining = [tid for tid in source_ids if tid not in tried]
@@ -972,7 +1330,14 @@ class RadioEngine:
 
                     if chosen_track is None:
                         self.current = None
-                        self._cancel_timers()
+                        if self._started and not self.broadcast_paused:
+                            logger.warning(
+                                "No playable track resolved from non-empty pool (%d tracks); scheduling retry in 15s",
+                                len(pool),
+                            )
+                            self._schedule_retry_timer(15.0)
+                        else:
+                            self._cancel_timers()
                         deleted_order_msg_ids = await self._cleanup_finished_order_chat_messages(session)
                         await session.commit()
                         broadcast_needed = True
@@ -1345,6 +1710,14 @@ class RadioEngine:
                         raise RadioError(f"Цей трек заблоковано: {track.banned_reason}")
                     raise RadioError("Цей трек заблоковано адміністратором")
 
+                night_state = self.get_night_mode_state()
+                if (
+                    night_state["phase"] == "deep_night"
+                    and track.mood in night_state["restrictedMoods"]
+                ):
+                    joke = random.choice(DEEP_NIGHT_JOKES).format(until=night_state["deepNightUntil"])
+                    raise RadioError(joke)
+
                 if self.current and self.current["id"] == track_id:
                     raise RadioError("Ця пісня зараз грає")
 
@@ -1674,6 +2047,9 @@ class RadioEngine:
             "type": "state",
             "serverTime": now_ms,
             "broadcastPaused": self.broadcast_paused,
+            "betaFreeBlossom": self.beta_free_blossom,
+            "holidayTimerStyle": self.holiday_timer_style,
+            "holidayTimer": self.get_holiday_timer_config(),
             "current": current_out,
             "upcoming": upcoming_out,
             "queue": queue_out,
@@ -1686,6 +2062,7 @@ class RadioEngine:
             "catalogVersion": self.catalog_version,
             "listenersCount": self.listeners_count,
             "activePlaylist": self._active_playlist_info,
+            "nightMode": self.get_night_mode_state(),
         }
 
     @staticmethod

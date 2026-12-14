@@ -13,6 +13,7 @@ from sqlalchemy.orm import selectinload
 
 from backend.db.models import ChatMessage, GuestProfile, User
 from backend.services.guests import is_anonymous_nick
+from backend.services.rewards import active_premium_tier
 
 CHAT_HISTORY_LIMIT = 80
 CHAT_MAX_TEXT_LEN = 500
@@ -152,12 +153,14 @@ def serialize_chat_message(
         avatar = author_user.avatar
         avatar_hue = None
         role = author_user.role
+        premium_tier = active_premium_tier(author_user)
     else:
         nick = (author_guest.current_nick or "Анонім") if author_guest else msg.nick
         username = None
         avatar = None
         avatar_hue = int(author_guest.avatar_hue) % 360 if author_guest else None
         role = "guest"
+        premium_tier = None
 
     is_mine = bool(
         (client_id and msg.client_id and msg.client_id == client_id)
@@ -173,6 +176,7 @@ def serialize_chat_message(
         "avatar": avatar,
         "avatarHue": avatar_hue,
         "role": role,
+        "premiumTier": premium_tier,
         "text": msg.text,
         "mentions": mentions,
         "trackId": msg.track_id,

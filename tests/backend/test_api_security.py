@@ -17,6 +17,7 @@ async def test_guest_denied_all_admin_endpoints(test_env):
         ("GET", "/api/artists"),
         ("POST", "/api/proposals/fake/approve"),
         ("POST", "/api/tracks/fake/ytm-version"),
+        ("PUT", "/api/admin/settings/holiday-timer"),
     ]:
         resp = await client.request(method, url, json={})
         assert resp.status_code in {401, 403}, f"Expected 401/403 for guest on {method} {url}, got {resp.status_code}"
@@ -308,4 +309,155 @@ async def test_anime_title_proposals_lookup_vote_approve_and_reject(test_env, mo
 
     r_del = await client.delete(f"/api/anime-proposals/{prop2_id}", headers=adm_headers2)
     assert r_del.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_admin_holiday_timer_style_setting(test_env):
+    client = test_env["client"]
+
+    # Default style & config exposed in /api/session is enabled "bridge" with "new_year" preset + auto-schedule
+    sess0 = await client.get("/api/session")
+    assert sess0.status_code == 200
+    assert sess0.json()["holidayTimerStyle"] == "bridge"
+    assert sess0.json()["holidayTimer"] == {
+        "enabled": True,
+        "style": "bridge",
+        "preset": "new_year",
+        "targetAt": None,
+        "startedAt": None,
+        "targetLabel": None,
+        "celebrationText": None,
+        "autoSchedule": True,
+        "autoLeadDays": 7,
+        "autoPresets": ["new_year", "christmas", "st_nicholas", "spring_sakura", "halloween"],
+    }
+
+    # Admin login
+    login = await client.post("/api/auth/login", json={"password": "secret123"})
+    assert login.status_code == 200
+    adm_headers = {"X-CSRF-Token": login.json()["csrfToken"]}
+
+    # Invalid style, preset, autoLeadDays, autoPresets, or out-of-range timestamp rejected by Pydantic validation
+    assert (await client.put("/api/admin/settings/holiday-timer", headers=adm_headers, json={"style": "unknown"})).status_code == 422
+    assert (await client.put("/api/admin/settings/holiday-timer", headers=adm_headers, json={"preset": "unknown"})).status_code == 422
+    assert (await client.put("/api/admin/settings/holiday-timer", headers=adm_headers, json={"targetAt": 12345})).status_code == 422
+    assert (await client.put("/api/admin/settings/holiday-timer", headers=adm_headers, json={"autoLeadDays": 0})).status_code == 422
+    assert (await client.put("/api/admin/settings/holiday-timer", headers=adm_headers, json={"autoPresets": ["custom"]})).status_code == 422
+
+    # Switch to Steins;Gate Nixie divergence style, then classic, then back to bridge
+    for target_style in ("divergence", "classic", "bridge"):
+        resp = await client.put(
+            "/api/admin/settings/holiday-timer",
+            headers=adm_headers,
+            json={"style": target_style},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["ok"] is True
+        assert body["holidayTimerStyle"] == target_style
+        assert body["holidayTimer"]["style"] == target_style
+        sess = await client.get("/api/session")
+        assert sess.json()["holidayTimerStyle"] == target_style
+
+    # Set custom target date, goal label, and celebration text -> auto-switches preset to "custom"
+    custom_target = 1_798_156_800_000  # 2026-12-25T00:00:00Z
+    r_custom = await client.put(
+        "/api/admin/settings/holiday-timer",
+        headers=adm_headers,
+        json={
+            "targetAt": custom_target,
+            "targetLabel": "  Різдво  ",
+            "celebrationText": "З Різдвом Христовим!",
+        },
+    )
+    assert r_custom.status_code == 200
+    cfg = r_custom.json()["holidayTimer"]
+    assert cfg["enabled"] is True
+    assert cfg["style"] == "bridge"
+    assert cfg["preset"] == "custom"
+    assert cfg["targetAt"] == custom_target
+    assert isinstance(cfg["startedAt"], int) and cfg["startedAt"] > 0
+    assert cfg["targetLabel"] == "Різдво"
+    assert cfg["celebrationText"] == "З Різдвом Христовим!"
+    first_started_at = cfg["startedAt"]
+
+    # Updating only style preserves enabled, preset, custom target date, startedAt, and labels
+    r_style_only = await client.put(
+        "/api/admin/settings/holiday-timer",
+        headers=adm_headers,
+        json={"style": "divergence"},
+    )
+    assert r_style_only.status_code == 200
+    cfg2 = r_style_only.json()["holidayTimer"]
+    assert cfg2["style"] == "divergence"
+    assert cfg2["preset"] == "custom"
+    assert cfg2["targetAt"] == custom_target
+    assert cfg2["startedAt"] == first_started_at
+    assert cfg2["targetLabel"] == "Різдво"
+
+    # Switching to named annual preset ("christmas") clears custom targetAt/startedAt cleanly
+    r_preset = await client.put(
+        "/api/admin/settings/holiday-timer",
+        headers=adm_headers,
+        json={"preset": "christmas", "targetLabel": None, "celebrationText": None},
+    )
+    assert r_preset.status_code == 200
+    assert r_preset.json()["holidayTimer"] == {
+        "enabled": True,
+        "style": "divergence",
+        "preset": "christmas",
+        "targetAt": None,
+        "startedAt": None,
+        "targetLabel": None,
+        "celebrationText": None,
+        "autoSchedule": True,
+        "autoLeadDays": 7,
+        "autoPresets": ["new_year", "christmas", "st_nicholas", "spring_sakura", "halloween"],
+    }
+
+    # Update auto-schedule settings + globally disable timer, then restore enabled + defaults
+    r_auto = await client.put(
+        "/api/admin/settings/holiday-timer",
+        headers=adm_headers,
+        json={
+            "enabled": False,
+            "autoSchedule": True,
+            "autoLeadDays": 14,
+            "autoPresets": ["christmas", "new_year"],
+        },
+    )
+    assert r_auto.status_code == 200
+    assert r_auto.json()["holidayTimer"]["enabled"] is False
+    assert r_auto.json()["holidayTimer"]["autoLeadDays"] == 14
+    assert r_auto.json()["holidayTimer"]["autoPresets"] == ["christmas", "new_year"]
+    sess_off = (await client.get("/api/session")).json()["holidayTimer"]
+    assert sess_off["enabled"] is False
+    assert sess_off["autoLeadDays"] == 14
+    assert sess_off["autoPresets"] == ["christmas", "new_year"]
+
+    r_reset = await client.put(
+        "/api/admin/settings/holiday-timer",
+        headers=adm_headers,
+        json={
+            "enabled": True,
+            "preset": "new_year",
+            "autoSchedule": True,
+            "autoLeadDays": 7,
+            "autoPresets": ["new_year", "christmas", "st_nicholas", "spring_sakura", "halloween"],
+        },
+    )
+    assert r_reset.status_code == 200
+    assert r_reset.json()["holidayTimer"] == {
+        "enabled": True,
+        "style": "divergence",
+        "preset": "new_year",
+        "targetAt": None,
+        "startedAt": None,
+        "targetLabel": None,
+        "celebrationText": None,
+        "autoSchedule": True,
+        "autoLeadDays": 7,
+        "autoPresets": ["new_year", "christmas", "st_nicholas", "spring_sakura", "halloween"],
+    }
+
 

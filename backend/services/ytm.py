@@ -19,6 +19,10 @@ from backend.services.theme_sources import person_names_match
 
 logger = logging.getLogger(__name__)
 
+
+class YTMTransientError(RuntimeError):
+    """Raised when YouTube Music search or stream extraction fails transiently (network/yt-dlp)."""
+
 STREAM_TTL_SEC = 3.5 * 3600  # googlevideo URLs live ~6h; refresh after 3.5h
 STREAM_CACHE_MAX = 300
 ALBUM_CACHE_TTL_SEC = 15 * 60
@@ -151,7 +155,14 @@ class YTMService:
                         self._key_locks.pop(k, None)
             return lock
 
-    def _search_sync(self, query_str: str, search_filter: str = "songs", limit: int = 10) -> list[dict[str, Any]]:
+    def _search_sync(
+        self,
+        query_str: str,
+        search_filter: str = "songs",
+        limit: int = 10,
+        *,
+        raise_on_error: bool = False,
+    ) -> list[dict[str, Any]]:
         if not query_str.strip():
             return []
         safe_filter = search_filter if search_filter in {"songs", "videos"} else "songs"
@@ -184,9 +195,11 @@ class YTMService:
                 )
         except Exception as exc:
             logger.warning("YTMusic search error for %r (%s): %s", query_str, safe_filter, exc)
+            if raise_on_error:
+                raise YTMTransientError(f"YTMusic search failed for {query_str!r}: {exc}") from exc
         return out
 
-    def _ytdlp_search_first_sync(self, query_str: str) -> dict[str, Any] | None:
+    def _ytdlp_search_first_sync(self, query_str: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
         if not query_str.strip():
             return None
         opts = {
@@ -213,6 +226,8 @@ class YTMService:
                     }
         except Exception as exc:
             logger.warning("yt-dlp ytsearch1 fallback failed for %r: %s", query_str, exc)
+            if raise_on_error:
+                raise YTMTransientError(f"yt-dlp search failed for {query_str!r}: {exc}") from exc
         return None
 
     def _extract_stream_sync(self, video_id: str, *, force: bool = False) -> dict[str, Any] | None:
@@ -429,8 +444,17 @@ class YTMService:
             "tracks": [dict(tr, artists=list(tr.get("artists") or [])) for tr in payload["tracks"]],
         }
 
-    async def search(self, query_str: str, search_filter: str = "songs", limit: int = 10) -> list[dict[str, Any]]:
-        return await asyncio.to_thread(self._search_sync, query_str, search_filter, limit)
+    async def search(
+        self,
+        query_str: str,
+        search_filter: str = "songs",
+        limit: int = 10,
+        *,
+        raise_on_error: bool = False,
+    ) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(
+            self._search_sync, query_str, search_filter, limit, raise_on_error=raise_on_error
+        )
 
     async def search_albums(self, query_str: str, limit: int = 8) -> list[dict[str, Any]]:
         return await asyncio.to_thread(self._search_albums_sync, query_str, limit)
@@ -540,29 +564,45 @@ class YTMService:
             queries.append(title.strip())
 
         candidate: dict[str, Any] | None = None
+        had_transient_error = False
         for q in queries:
-            items = await self.search(q, "songs", limit=3)
+            try:
+                items = await self.search(q, "songs", limit=3, raise_on_error=True)
+            except YTMTransientError:
+                had_transient_error = True
+                continue
             if items:
                 candidate = items[0]
                 break
 
         if candidate is None:
             for q in queries:
-                items = await self.search(q, "videos", limit=3)
+                try:
+                    items = await self.search(q, "videos", limit=3, raise_on_error=True)
+                except YTMTransientError:
+                    had_transient_error = True
+                    continue
                 if items:
                     candidate = items[0]
                     break
 
         if candidate is None and queries:
-            candidate = await asyncio.to_thread(self._ytdlp_search_first_sync, queries[0])
+            try:
+                candidate = await asyncio.to_thread(
+                    self._ytdlp_search_first_sync, queries[0], raise_on_error=True
+                )
+            except YTMTransientError:
+                had_transient_error = True
 
         if candidate is None:
+            if had_transient_error:
+                raise YTMTransientError(f"Transient YTM search failure for {title!r}")
             return None
 
         vid = candidate["id"]
         stream = await self.extract_stream_info(vid)
         if not stream:
-            return None
+            raise YTMTransientError(f"Transient YTM stream extraction failure for {vid}")
 
         return {
             "videoId": vid,

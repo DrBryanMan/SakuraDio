@@ -2,7 +2,7 @@
 
 import { initConfig } from "./core/config.js";
 import { injectIconSprite } from "./core/icons.js";
-import { initThemeSync } from "./core/theme.js";
+import { enforceAccentHueAccess, initThemeSync } from "./core/theme.js";
 import { exchangeHikkaOAuth, fetchCatalog, fetchSession } from "./core/api.js";
 import { initRouter, navigate, parseArtistId, parsePlaylistId, parseProfileUsername } from "./core/router.js";
 import { initAudioPlayer } from "./core/audio.js";
@@ -10,6 +10,7 @@ import { connectWs } from "./core/ws.js";
 import { hasPremiumAccess, store, subscribe } from "./core/store.js";
 import { h, icon } from "./core/dom.js";
 import { initShell } from "./components/shell.js";
+import { initHolidayDecor } from "./components/holiday.js";
 import { openAuthDialog } from "./components/auth-dialog.js";
 import { hikkaIcon } from "./components/hikka-icon.js";
 import { showToast } from "./components/toast.js";
@@ -22,6 +23,7 @@ const viewLoaders = {
   admin: () => import("./views/admin.js").then((m) => m.mountAdminView),
   settings: () => import("./views/settings.js").then((m) => m.mountSettingsView),
   visualizerSettings: () => import("./views/visualizer-settings.js").then((m) => m.mountVisualizerSettingsView),
+  timerSettings: () => import("./views/timer-settings.js").then((m) => m.mountTimerSettingsView),
   profile: () => import("./views/profile.js").then((m) => m.mountProfileView),
   artist: () => import("./views/artist.js").then((m) => m.mountArtistView),
   users: () => import("./views/users.js").then((m) => m.mountUsersView),
@@ -29,6 +31,7 @@ const viewLoaders = {
   playlistDetail: () => import("./views/playlist-detail.js").then((m) => m.mountPlaylistDetailView),
   premium: () => import("./views/premium.js").then((m) => m.mountPremiumView),
   share: () => import("./views/share.js").then((m) => m.mountShareView),
+  partners: () => import("./views/partners.js").then((m) => m.mountPartnersView),
 };
 
 let activeUnmount = null;
@@ -54,13 +57,23 @@ async function handleHikkaCallbackView(root) {
   try {
     const res = await exchangeHikkaOAuth(ref, localStorage.getItem("sakuradio:referral-code"));
     localStorage.removeItem("sakuradio:referral-code");
+    let returnRoute = "/profile";
+    try {
+      const saved = sessionStorage.getItem("sakuradio:hikka-return-route");
+      sessionStorage.removeItem("sakuradio:hikka-return-route");
+      if (saved && saved.startsWith("/") && saved !== "/auth/hikka") {
+        returnRoute = saved;
+      }
+    } catch {}
     showToast(
-      res?.linked
+      res?.reauthorized
+        ? `Доступ до списків Hikka (@${res.user?.hikkaUsername || ""}) оновлено!`
+        : res?.linked
         ? `Акаунт Hikka (@${res.user?.hikkaUsername || ""}) успішно прив'язано!`
         : `Вітаємо, ${res.user?.username || "учаснику"}!`,
       "ok",
     );
-    navigate("/profile", { replace: true });
+    navigate(returnRoute, { replace: true });
   } catch (err) {
     showToast(err.message || "Помилка авторизації через Hikka", "err");
     navigate("/", { replace: true });
@@ -134,11 +147,21 @@ async function mountActiveRoute() {
       case "/settings/visualizer":
         loader = viewLoaders.visualizerSettings;
         break;
+      case "/settings/timer":
+        if (!store.session.isAdmin) {
+          navigate("/settings", { replace: true });
+          return;
+        }
+        loader = viewLoaders.timerSettings;
+        break;
       case "/premium":
         loader = viewLoaders.premium;
         break;
       case "/share":
         loader = viewLoaders.share;
+        break;
+      case "/partners":
+        loader = viewLoaders.partners;
         break;
       case "/":
       default:
@@ -164,11 +187,13 @@ async function bootstrap() {
   await initConfig();
   const referralCode = (new URLSearchParams(window.location.search).get("ref") || "").trim().slice(0, 24);
   await fetchSession();
+  enforceAccentHueAccess(hasPremiumAccess());
   initRouter();
   const showReferralRegistration = Boolean(referralCode && !store.session.user && !store.session.isAdmin && store.route !== "/auth/hikka");
   if (showReferralRegistration) localStorage.setItem("sakuradio:referral-code", referralCode);
   initAudioPlayer();
   initShell();
+  initHolidayDecor();
 
   const authErr = new URLSearchParams(window.location.search).get("auth_error");
   if (authErr) {
@@ -177,8 +202,9 @@ async function bootstrap() {
 
   subscribe("route", mountActiveRoute);
   subscribe("session", () => {
-    if (store.route === "/admin" && !store.session.isAdmin) {
-      navigate("/", { replace: true });
+    enforceAccentHueAccess(hasPremiumAccess());
+    if ((store.route === "/admin" || store.route === "/settings/timer") && !store.session.isAdmin) {
+      navigate(store.route === "/settings/timer" ? "/settings" : "/", { replace: true });
     }
   });
 

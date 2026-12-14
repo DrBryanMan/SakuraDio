@@ -513,6 +513,19 @@
   font-weight: 600;
   box-shadow: 0 0 0 1px var(--ctl-stroke), var(--shadow-card);
 }
+.view-mode-switcher {
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+}
+.view-mode-switcher .view-mode-btn {
+  padding: 5px 8px;
+  min-width: 30px;
+  justify-content: center;
+}
+.view-mode-switcher .view-mode-btn .icon {
+  width: 15px;
+  height: 15px;
+}
 
 /* ── Badges, type chips, keycaps ───────────────────────────────────── */
 .badge {

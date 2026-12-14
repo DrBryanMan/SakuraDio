@@ -3,6 +3,19 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import {
+  ACHIEVEMENT_RARITIES,
+  computeAchievementProgress,
+  filterAndSortAchievements,
+  formatOwnersPct,
+  formatUnlockedDate,
+  normalizeAchievementItem,
+  normalizeRarity,
+  resolveAchievementStatus,
+  resolveAchievementTierInfo,
+  summarizeAchievements,
+  toRomanTier,
+} from "../../docs/js/core/achievement-logic.js";
+import {
   FADE_IN_SEC,
   FADE_OUT_SEC,
   OVERLAP_START_SEC,
@@ -30,6 +43,8 @@ import {
   formatAnimeStatusLabel,
   formatCooldownRemaining,
   formatMediaTypeLabel,
+  formatMoodMeta,
+  getTrackNightStatus,
   formatOstBreakdown,
   getAnimeCooldownRemainingSec,
   getAnimeOrderState,
@@ -75,6 +90,15 @@ test("chat grouping joins consecutive messages by the same identifiable author",
   assert.equal(canGroupChatMessages(guest, { ...guest, avatarHue: 43 }), false);
   assert.equal(canGroupChatMessages({ ...guest, nick: "Анонім" }, { ...guest, nick: "Анонім" }), false);
 });
+import {
+  buildHikkaWatchlistPromptCopy,
+  formatHikkaEpisodesProgress,
+  formatHikkaWatchStatusLabel,
+  getHikkaWatchlistModeMeta,
+  normalizeHikkaWatchlistMode,
+  resolveHikkaRuleOnSubmit,
+  shouldRunHikkaFavoriteHook,
+} from "../../docs/js/core/hikka-watchlist-logic.js";
 import { diffQueueDeck, MAX_DECK_CARDS } from "../../docs/js/core/queue-deck-logic.js";
 import { filterAndSortUsers, filterTopStatsItems } from "../../docs/js/core/stats-logic.js";
 import {
@@ -86,15 +110,66 @@ import {
   pickRandomAvailablePlaylistTrack,
 } from "../../docs/js/core/playlist-logic.js";
 import {
+  applyAccentHue,
+  applyHolidayGarland,
+  applyHolidayMode,
+  applyHolidayTimerConfig,
+  applyHolidayTimerStyle,
   applyPlayerLayout,
+  DEFAULT_ACCENT_HUE,
+  DEFAULT_HOLIDAY_TIMER_CONFIG,
+  enforceAccentHueAccess,
+  getAccentHue,
+  getHolidayGarland,
+  getHolidayMode,
+  getHolidayTimerConfig,
+  getHolidayTimerPresetMeta,
+  getHolidayTimerStyle,
   getPlayerLayout,
+  hexToOklchHue,
+  HOLIDAY_GARLANDS,
+  HOLIDAY_TIMER_PRESETS,
+  HOLIDAY_TIMER_STYLES,
+  isPresetAccentHue,
+  normalizeAccentHue,
+  normalizeHolidayGarland,
+  normalizeHolidayMode,
+  normalizeHolidayTimerConfig,
+  normalizeHolidayTimerPreset,
+  normalizeHolidayTimerStyle,
   normalizePlayerLayout,
+  oklchHueToHex,
   onThemeChange,
+  toggleQuickHolidayMode,
 } from "../../docs/js/core/theme.js";
-import { hasPremiumAccess } from "../../docs/js/core/store.js";
+import {
+  createHolidayCountdownEl,
+  formatHolidayCountdown,
+  resolveEffectiveHolidayTimer,
+} from "../../docs/js/components/holiday.js";
+import {
+  buildPersonalQueueFromPlaylist,
+  buildPersonalQueueFromTrack,
+  cycleRepeatMode,
+  isTrackPlayableForPersonal,
+  promoteTrackToFrontOfPersonalQueue,
+  removePersonalTrackAt,
+  resolveNextPersonalIndex,
+  resolvePrevPersonalIndex,
+  STREAM_CHANNELS,
+} from "../../docs/js/core/personal-player-logic.js";
+import {
+  getActualBlossomTier,
+  getBlossomTierMeta,
+  getPremiumTierRank,
+  hasPersonalStreamAccess,
+  hasPremiumAccess,
+  hasTier2Access,
+} from "../../docs/js/core/store.js";
 import {
   applyVisualizerConfig,
   buildVisualizerPalette,
+  canUseVisualizerStyle,
   clearVisualizerFavorites,
   createAudioFrameState,
   DEFAULT_VISUALIZER_CONFIG,
@@ -103,9 +178,11 @@ import {
   getEffectiveVisualizerConfig,
   getVisualizerConfig,
   getVisualizerFavorites,
+  getVisualizerStyleTier,
   normalizeVisualizerConfig,
   onVisualizerChange,
   resetVisualizerConfig,
+  SEASONAL_VISUALIZER_STYLES,
   toggleVisualizerFavorite,
   updateFrameFromAnalyser,
   updateFrameFromSimulator,
@@ -1093,10 +1170,11 @@ test("visualizer audio frame updates cleanly from simulator and AnalyserNode", (
   assert.ok(live.wave[48] > 0.3);
 });
 
-test("all 14 visualizer styles render cleanly across all 6 placements (84 combos) without errors", () => {
+test("all 17 visualizer styles (incl. 3 seasonal) render cleanly across all 6 placements (102 combos) without errors", () => {
   assert.equal(VISUALIZER_PLACEMENTS.length, 6);
-  assert.equal(VISUALIZER_STYLES.length, 14);
-  assert.ok(VISUALIZER_CURATED_PRESETS.length >= 12);
+  assert.equal(VISUALIZER_STYLES.length, 17);
+  assert.equal(SEASONAL_VISUALIZER_STYLES.size, 3);
+  assert.ok(VISUALIZER_CURATED_PRESETS.length >= 15);
 
   // Verify every curated preset references valid placement & style IDs
   const pIds = new Set(VISUALIZER_PLACEMENTS.map((p) => p.id));
@@ -1558,4 +1636,625 @@ test("original title language selection and sorting work in catalog and admin li
     filterAdminAnimes(animes, "kimetsu").map((x) => x.anime.id),
     ["a3"],
   );
+});
+
+test("premium tier rank and personal stream access gate Tier 1+ and Tier 3 Lotus cleanly", () => {
+  assert.equal(getPremiumTierRank(null), 0);
+  assert.equal(getPremiumTierRank({ isAdmin: false, isPremium: false, user: null }), 0);
+  assert.equal(getPremiumTierRank({ isAdmin: false, isPremium: true, user: { premiumTier: "sakura" } }), 1);
+  assert.equal(getPremiumTierRank({ isAdmin: false, isPremium: true, user: { premiumTier: "peony" } }), 2);
+  assert.equal(getPremiumTierRank({ isAdmin: false, isPremium: true, user: { premiumTier: "lotus" } }), 3);
+  assert.equal(getPremiumTierRank({ isAdmin: true, isPremium: false, user: null }), 3);
+
+  // Beta free Blossom unlocks rank 3 for guests/users without forging actual badge tier
+  const betaGuest = { isAdmin: false, isPremium: false, betaFreeBlossom: true, user: null };
+  assert.equal(getPremiumTierRank(betaGuest), 3);
+  assert.equal(hasPersonalStreamAccess(betaGuest), true);
+  assert.equal(getActualBlossomTier(betaGuest), null);
+  assert.equal(getBlossomTierMeta("sakura")?.icon, "🌸");
+  assert.equal(getBlossomTierMeta("peony")?.icon, "🪻");
+  assert.equal(getBlossomTierMeta("lotus")?.icon, "🪷");
+
+  assert.equal(hasTier2Access({ isAdmin: false, isPremium: true, user: { premiumTier: "sakura" } }), false);
+  assert.equal(hasTier2Access({ isAdmin: false, isPremium: true, user: { premiumTier: "peony" } }), true);
+  assert.equal(hasPersonalStreamAccess({ isAdmin: false, isPremium: true, user: { premiumTier: "sakura" } }), false);
+  assert.equal(hasPersonalStreamAccess({ isAdmin: false, isPremium: true, user: { premiumTier: "peony" } }), false);
+  assert.equal(hasPersonalStreamAccess({ isAdmin: false, isPremium: true, user: { premiumTier: "lotus" } }), true);
+  assert.equal(hasPersonalStreamAccess({ isAdmin: true, isPremium: false, user: null }), true);
+});
+
+test("seasonal visualizers are Tier 0 (free for everyone in default placement) and holiday theme persists cleanly", () => {
+  for (const id of ["winterSakura", "garlandLights", "frostAurora"]) {
+    assert.equal(getVisualizerStyleTier(id), 0);
+    assert.equal(canUseVisualizerStyle(id, 0), true);
+  }
+
+  const storageMap = new Map();
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => storageMap.set(k, String(v)),
+    removeItem: (k) => storageMap.delete(k),
+  };
+
+  try {
+    applyVisualizerConfig({ placement: "backdrop", style: "winterSakura", intensity: 1.05 });
+    // Free users get seasonal style in center placement; Blossom Tier 1+ gets full chosen placement
+    assert.deepEqual(getEffectiveVisualizerConfig(0), { placement: "center", style: "winterSakura", intensity: 1.05 });
+    assert.deepEqual(getEffectiveVisualizerConfig(1), { placement: "backdrop", style: "winterSakura", intensity: 1.05 });
+
+    // Holiday mode, garland & timer style normalization + persistence
+    assert.equal(normalizeHolidayMode(null), "on");
+    assert.equal(normalizeHolidayMode("off"), "off");
+    assert.equal(normalizeHolidayGarland("invalid"), "drops");
+    assert.equal(normalizeHolidayGarland("pine"), "pine");
+    assert.equal(HOLIDAY_GARLANDS.length, 4);
+    assert.equal(getHolidayMode(), "on");
+    assert.equal(getHolidayGarland(), "drops");
+
+    assert.equal(HOLIDAY_TIMER_STYLES.length, 3);
+    assert.deepEqual(HOLIDAY_TIMER_STYLES.map((s) => s.id), ["bridge", "classic", "divergence"]);
+    assert.equal(normalizeHolidayTimerStyle("invalid"), "bridge");
+    assert.equal(normalizeHolidayTimerStyle("classic"), "classic");
+    assert.equal(normalizeHolidayTimerStyle("divergence"), "divergence");
+    assert.equal(getHolidayTimerStyle(), "bridge");
+
+    const events = [];
+    const unsub = onThemeChange((info) => events.push(info));
+    try {
+      assert.equal(toggleQuickHolidayMode(), "off");
+      assert.equal(getHolidayMode(), "off");
+      assert.equal(toggleQuickHolidayMode(), "on");
+      assert.equal(applyHolidayGarland("pine"), "pine");
+      assert.equal(getHolidayGarland(), "pine");
+      assert.equal(applyHolidayGarland("pine"), "pine"); // no duplicate event
+      assert.equal(applyHolidayTimerStyle("divergence"), "divergence");
+      assert.equal(getHolidayTimerStyle(), "divergence");
+      assert.equal(applyHolidayTimerStyle("divergence"), "divergence"); // no duplicate event
+      assert.equal(applyHolidayTimerStyle("bridge"), "bridge");
+      assert.deepEqual(
+        events.map((e) => e.changed),
+        ["holidayMode", "holidayMode", "holidayGarland", "holidayTimerStyle", "holidayTimerStyle"],
+      );
+    } finally {
+      unsub();
+    }
+
+    // Countdown formatting: full-year progress before New Year vs Jan 1–7 celebration
+    const dec = formatHolidayCountdown(new Date(2026, 11, 14, 22, 50, 5));
+    assert.equal(dec.isCelebration, false);
+    assert.equal(dec.year, 2026);
+    assert.equal(dec.targetYear, 2027);
+    assert.equal(dec.days, "17");
+    assert.equal(dec.hours, "01");
+    assert.equal(dec.minutes, "09");
+    assert.equal(dec.seconds, "55");
+    assert.ok(dec.progress01 > 0.94 && dec.progress01 < 0.97, `Expected full-year progress ~95.3%, got ${dec.progress01}`);
+    assert.match(dec.pctText, /^95\.\d%$/);
+
+    const midYear = formatHolidayCountdown(new Date(2026, 6, 2, 12, 0, 0));
+    assert.equal(midYear.isCelebration, false);
+    assert.ok(midYear.progress01 > 0.49 && midYear.progress01 < 0.51);
+    assert.equal(midYear.days.length, 3);
+
+    const jan = formatHolidayCountdown(new Date(2027, 0, 2, 12, 0, 0));
+    assert.equal(jan.isCelebration, true);
+    assert.equal(jan.progress01, 1);
+    assert.equal(jan.fullText, "З Новим 2027 роком!");
+
+    // Custom target date, presets, enabled toggle, and celebration preview formatting
+    assert.equal(HOLIDAY_TIMER_PRESETS.length, 6);
+    assert.equal(normalizeHolidayTimerPreset("christmas"), "christmas");
+    assert.equal(normalizeHolidayTimerPreset("bad"), "new_year");
+    assert.equal(getHolidayTimerPresetMeta("new_year").label, "Новий рік");
+
+    // Annual Christmas preset: Dec 15 counts down 10 days to Dec 25; Dec 25 celebrates
+    const xmasWait = formatHolidayCountdown(new Date(2026, 11, 15, 0, 0, 0), { preset: "christmas" });
+    assert.equal(xmasWait.isCelebration, false);
+    assert.equal(xmasWait.days, "10");
+    assert.equal(xmasWait.bridgeRight, "Різдво");
+    assert.equal(xmasWait.eyebrow, "ДО РІЗДВА");
+
+    const xmasDay = formatHolidayCountdown(new Date(2026, 11, 25, 12, 0, 0), { preset: "christmas" });
+    assert.equal(xmasDay.isCelebration, true);
+    assert.equal(xmasDay.celebrationHeading, "З Різдвом Христовим!");
+
+    // Forced celebration preview for Spring Sakura preset works on any date
+    const springPreview = formatHolidayCountdown(
+      new Date(2026, 11, 15, 0, 0, 0),
+      { preset: "spring_sakura" },
+      { forceCelebration: true },
+    );
+    assert.equal(springPreview.isCelebration, true);
+    assert.equal(springPreview.celebrationHeading, "З весною та цвітінням сакури!");
+
+    const customTarget = new Date(2026, 11, 25, 0, 0, 0).getTime();
+    const customStart = new Date(2026, 11, 15, 0, 0, 0).getTime();
+    const normCfg = normalizeHolidayTimerConfig({
+      enabled: false,
+      style: "divergence",
+      preset: "custom",
+      targetAt: customTarget,
+      startedAt: customStart,
+      targetLabel: "  Різдво  ",
+      celebrationText: "  З Різдвом Христовим! ",
+      autoSchedule: true,
+      autoLeadDays: 14,
+      autoPresets: ["christmas", "new_year", "christmas"],
+    });
+    assert.deepEqual(normCfg, {
+      enabled: false,
+      style: "divergence",
+      preset: "custom",
+      targetAt: customTarget,
+      startedAt: customStart,
+      targetLabel: "Різдво",
+      celebrationText: "З Різдвом Христовим!",
+      autoSchedule: true,
+      autoLeadDays: 14,
+      autoPresets: ["christmas", "new_year"],
+    });
+    applyHolidayTimerConfig(normCfg);
+    assert.deepEqual(getHolidayTimerConfig(), normCfg);
+    // Changing style alone preserves enabled, preset, custom target date, labels, and auto-schedule
+    applyHolidayTimerStyle("classic");
+    assert.equal(getHolidayTimerConfig().style, "classic");
+    assert.equal(getHolidayTimerConfig().enabled, false);
+    assert.equal(getHolidayTimerConfig().preset, "custom");
+    assert.equal(getHolidayTimerConfig().targetLabel, "Різдво");
+    assert.equal(getHolidayTimerConfig().autoLeadDays, 14);
+    assert.deepEqual(getHolidayTimerConfig().autoPresets, ["christmas", "new_year"]);
+
+    // Auto-schedule resolution:
+    // 1) Dormant 10 days before Dec 25 when leadDays=7 -> hidden, nextScheduled = Christmas waking Dec 18
+    const autoDormant = resolveEffectiveHolidayTimer(new Date(2026, 11, 15, 12, 0, 0), {
+      enabled: false,
+      autoSchedule: true,
+      autoLeadDays: 7,
+      autoPresets: ["christmas", "new_year"],
+    });
+    assert.equal(autoDormant.visible, false);
+    assert.equal(autoDormant.autoActivated, false);
+    assert.equal(autoDormant.nextScheduled?.presetId, "christmas");
+    assert.equal(autoDormant.nextScheduled?.startsAtMs, new Date(2026, 11, 18, 0, 0, 0).getTime());
+
+    // 2) Auto-activates Dec 19 (6 days before Christmas) even though enabled=false
+    const autoWait = resolveEffectiveHolidayTimer(new Date(2026, 11, 19, 12, 0, 0), {
+      enabled: false,
+      autoSchedule: true,
+      autoLeadDays: 7,
+      autoPresets: ["christmas", "new_year"],
+    });
+    assert.equal(autoWait.visible, true);
+    assert.equal(autoWait.autoActivated, true);
+    assert.equal(autoWait.activePreset, "christmas");
+    assert.equal(autoWait.effectiveConfig.preset, "christmas");
+
+    // 3) Dec 25 prioritizes Christmas celebration over New Year countdown
+    const autoXmasDay = resolveEffectiveHolidayTimer(new Date(2026, 11, 25, 10, 0, 0), {
+      enabled: false,
+      autoSchedule: true,
+      autoLeadDays: 7,
+      autoPresets: ["new_year", "christmas"],
+    });
+    assert.equal(autoXmasDay.visible, true);
+    assert.equal(autoXmasDay.activePreset, "christmas");
+
+    // 4) Explicitly enabled custom event is never hijacked by auto-schedule
+    const autoCustomKeep = resolveEffectiveHolidayTimer(new Date(2026, 11, 20, 12, 0, 0), {
+      enabled: true,
+      preset: "custom",
+      targetAt: customTarget,
+      autoSchedule: true,
+      autoLeadDays: 7,
+      autoPresets: ["christmas", "new_year"],
+    });
+    assert.equal(autoCustomKeep.autoActivated, false);
+    assert.equal(autoCustomKeep.activePreset, "custom");
+
+    // 5) With autoSchedule=false and enabled=false, timer stays off even inside holiday window
+    const autoDisabled = resolveEffectiveHolidayTimer(new Date(2026, 11, 20, 12, 0, 0), {
+      enabled: false,
+      autoSchedule: false,
+      autoLeadDays: 7,
+      autoPresets: ["christmas", "new_year"],
+    });
+    assert.equal(autoDisabled.visible, false);
+    assert.equal(autoDisabled.nextScheduled, null);
+
+    const customHalfway = formatHolidayCountdown(new Date(2026, 11, 20, 0, 0, 0), normCfg);
+    assert.equal(customHalfway.isCelebration, false);
+    assert.equal(customHalfway.days, "05");
+    assert.equal(customHalfway.bridgeLeft, "15.12");
+    assert.equal(customHalfway.bridgeRight, "Різдво");
+    assert.equal(customHalfway.eyebrow, "Різдво");
+    assert.ok(Math.abs(customHalfway.progress01 - 0.5) < 0.01);
+
+    const customReached = formatHolidayCountdown(new Date(2026, 11, 25, 0, 0, 5), normCfg);
+    assert.equal(customReached.isCelebration, true);
+    assert.equal(customReached.progress01, 1);
+    assert.equal(customReached.celebrationHeading, "З Різдвом Христовим!");
+
+    // Reset back to default auto New Year config
+    applyHolidayTimerConfig(DEFAULT_HOLIDAY_TIMER_CONFIG);
+    assert.deepEqual(getHolidayTimerConfig(), DEFAULT_HOLIDAY_TIMER_CONFIG);
+
+    // createHolidayCountdownEl sets --ht-progress synchronously and reuses the live element across titlebar re-renders
+    const prevDoc = globalThis.document;
+    const styleProps = new Map();
+    const attrs = new Map();
+    const fakeEl = {
+      className: "",
+      dataset: {},
+      hidden: false,
+      title: "",
+      innerHTML: "",
+      isConnected: false,
+      classList: { add() {}, remove() {}, toggle() {} },
+      style: {
+        setProperty: (k, v) => styleProps.set(k, String(v)),
+        getPropertyValue: (k) => styleProps.get(k) || "",
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      addEventListener() {},
+      querySelectorAll: () => [],
+    };
+    globalThis.document = {
+      hidden: true,
+      documentElement: { dataset: {} },
+      createElement: () => fakeEl,
+    };
+    try {
+      const expectedProgress = formatHolidayCountdown().progress01.toFixed(4);
+      const first = createHolidayCountdownEl();
+      assert.equal(styleProps.get("--ht-progress"), expectedProgress);
+      // Simulate repeated renderTitleBar() call
+      const second = createHolidayCountdownEl();
+      assert.equal(second, first);
+      assert.equal(styleProps.get("--ht-progress"), expectedProgress);
+    } finally {
+      globalThis.document = prevDoc;
+    }
+  } finally {
+    globalThis.localStorage = prevStorage;
+  }
+});
+
+test("visualizer 2-tier split gates styles between Tier 1 (Sakura) and Tier 2 (Peony)", () => {
+  assert.equal(getVisualizerStyleTier("bars"), 1);
+  assert.equal(getVisualizerStyleTier("horizon"), 1);
+  assert.equal(getVisualizerStyleTier("prisms"), 1);
+  assert.equal(getVisualizerStyleTier("silk"), 2);
+  assert.equal(getVisualizerStyleTier("sakura"), 2);
+  assert.equal(getVisualizerStyleTier("constellation"), 2);
+
+  assert.equal(canUseVisualizerStyle("prisms", 1), true);
+  assert.equal(canUseVisualizerStyle("silk", 1), false);
+  assert.equal(canUseVisualizerStyle("silk", 2), true);
+
+  const mem = new Map();
+  const prevLS = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: (k) => mem.delete(k),
+  };
+  try {
+    applyVisualizerConfig({ placement: "backdrop", style: "silk", intensity: 0.75 });
+    // Tier 0 gets full default
+    assert.deepEqual(getEffectiveVisualizerConfig(0), DEFAULT_VISUALIZER_CONFIG);
+    // Tier 1 keeps custom placement & intensity, falls back Tier-2 style to bars
+    assert.deepEqual(getEffectiveVisualizerConfig(1), { placement: "backdrop", style: "bars", intensity: 0.75 });
+    // Tier 2 gets full config
+    assert.deepEqual(getEffectiveVisualizerConfig(2), { placement: "backdrop", style: "silk", intensity: 0.75 });
+  } finally {
+    globalThis.localStorage = prevLS;
+  }
+});
+
+test("custom accent hue normalization, hex/OKLCH conversion, and premium access gating", () => {
+  assert.equal(normalizeAccentHue(355), "355");
+  assert.equal(normalizeAccentHue(360), "0");
+  assert.equal(normalizeAccentHue(-10), "350");
+  assert.equal(normalizeAccentHue("not-a-number"), DEFAULT_ACCENT_HUE);
+
+  assert.equal(isPresetAccentHue("355"), true);
+  assert.equal(isPresetAccentHue("245"), true);
+  assert.equal(isPresetAccentHue("123"), false);
+
+  assert.equal(hexToOklchHue("#808080"), null);
+  assert.equal(hexToOklchHue("#ffffff"), null);
+  const sampleHex = oklchHueToHex(123);
+  assert.match(sampleHex, /^#[0-9a-f]{6}$/);
+  const roundTripped = Number(hexToOklchHue(sampleHex));
+  assert.ok(Math.abs(roundTripped - 123) <= 3, `Expected hue ~123, got ${roundTripped}`);
+
+  const mem = new Map();
+  const prevLS = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: (k) => mem.delete(k),
+  };
+  try {
+    // Non-premium cannot set custom hue, only presets
+    assert.equal(applyAccentHue("123", { allowCustom: false }), false);
+    assert.equal(applyAccentHue("245", { allowCustom: false }), true);
+    assert.equal(getAccentHue({ allowCustom: false }), "245");
+
+    // Premium (Tier 1+) can set any custom hue
+    assert.equal(applyAccentHue("123", { allowCustom: true }), true);
+    assert.equal(getAccentHue({ allowCustom: true }), "123");
+
+    // If premium expires, effective hue falls back to default Sakura, and restores when premium returns
+    assert.equal(enforceAccentHueAccess(false), DEFAULT_ACCENT_HUE);
+    assert.equal(getAccentHue({ allowCustom: false }), DEFAULT_ACCENT_HUE);
+    assert.equal(enforceAccentHueAccess(true), "123");
+    assert.equal(getAccentHue({ allowCustom: true }), "123");
+  } finally {
+    globalThis.localStorage = prevLS;
+  }
+});
+
+test("personal stream channel registry, playlist queue building, and navigation helpers", () => {
+  assert.ok(STREAM_CHANNELS.some((ch) => ch.id === "live" && ch.minTierRank === 0));
+  assert.ok(STREAM_CHANNELS.some((ch) => ch.id === "covers" && ch.comingSoon === true));
+  assert.ok(STREAM_CHANNELS.some((ch) => ch.id === "personal" && ch.minTierRank === 3 && ch.icon === "headphones"));
+
+  const tracks = [
+    { id: "t1", title: "One", playable: true, audioUrl: "/audio/track/t1" },
+    { id: "t2", title: "Banned", playable: true, audioUrl: "/audio/track/t2", isBanned: true },
+    { id: "t3", title: "NoAudio", playable: false, audioUrl: null },
+    { id: "t4", title: "Two", playable: true, audioUrl: "/audio/track/t4" },
+    { id: "t5", title: "Three", playable: true, audioUrl: "/audio/track/t5" },
+  ];
+
+  assert.equal(isTrackPlayableForPersonal(tracks[0]), true);
+  assert.equal(isTrackPlayableForPersonal(tracks[1]), false);
+  assert.equal(isTrackPlayableForPersonal(tracks[2]), false);
+
+  const seq = buildPersonalQueueFromPlaylist({ tracks }, { startTrackId: "t4", shuffle: false });
+  assert.deepEqual(seq.tracks.map((tr) => tr.id), ["t1", "t4", "t5"]);
+  assert.equal(seq.currentIndex, 1);
+
+  const shuf = buildPersonalQueueFromPlaylist({ tracks }, { startTrackId: "t5", shuffle: true, rng: () => 0 });
+  assert.equal(shuf.tracks[0].id, "t5");
+  assert.equal(shuf.currentIndex, 0);
+  assert.equal(shuf.tracks.length, 3);
+
+  const single = buildPersonalQueueFromTrack(tracks[3], tracks);
+  assert.deepEqual(single.tracks.map((tr) => tr.id), ["t1", "t4", "t5"]);
+  assert.equal(single.currentIndex, 1);
+
+  const singleOnly = buildPersonalQueueFromTrack(tracks[3]);
+  assert.deepEqual(singleOnly.tracks.map((tr) => tr.id), ["t4"]);
+  assert.equal(singleOnly.currentIndex, 0);
+
+  // Promote-to-front preserves existing queue and deduplicates
+  const promotedNew = promoteTrackToFrontOfPersonalQueue([tracks[0], tracks[3]], tracks[4]);
+  assert.deepEqual(promotedNew.tracks.map((tr) => tr.id), ["t5", "t1", "t4"]);
+  assert.equal(promotedNew.currentIndex, 0);
+
+  const promotedExisting = promoteTrackToFrontOfPersonalQueue([tracks[0], tracks[3], tracks[4]], tracks[3]);
+  assert.deepEqual(promotedExisting.tracks.map((tr) => tr.id), ["t4", "t1", "t5"]);
+  assert.equal(promotedExisting.currentIndex, 0);
+
+  const promotedEmpty = promoteTrackToFrontOfPersonalQueue([], tracks[0]);
+  assert.deepEqual(promotedEmpty.tracks.map((tr) => tr.id), ["t1"]);
+  assert.equal(promotedEmpty.currentIndex, 0);
+
+  const promotedInvalid = promoteTrackToFrontOfPersonalQueue([tracks[0]], tracks[1]);
+  assert.equal(promotedInvalid.currentIndex, -1);
+  assert.deepEqual(promotedInvalid.tracks.map((tr) => tr.id), ["t1"]);
+
+  // Next / prev / repeat / remove
+  assert.equal(resolveNextPersonalIndex(seq.tracks, 2, { repeat: "all" }), 0);
+  assert.equal(resolveNextPersonalIndex(seq.tracks, 2, { repeat: "off", manual: false }), -1);
+  assert.equal(resolveNextPersonalIndex(seq.tracks, 1, { repeat: "one", manual: false }), 1);
+  assert.equal(resolveNextPersonalIndex(seq.tracks, 1, { repeat: "one", manual: true }), 2);
+  assert.equal(resolvePrevPersonalIndex(seq.tracks, 0, { repeat: "all" }), 2);
+  assert.equal(resolvePrevPersonalIndex(seq.tracks, 0, { repeat: "off" }), 0);
+
+  assert.equal(cycleRepeatMode("all"), "one");
+  assert.equal(cycleRepeatMode("one"), "off");
+  assert.equal(cycleRepeatMode("off"), "all");
+
+  const removedBefore = removePersonalTrackAt(seq.tracks, 1, 0);
+  assert.deepEqual(removedBefore.tracks.map((tr) => tr.id), ["t4", "t5"]);
+  assert.equal(removedBefore.currentIndex, 0);
+  assert.equal(removedBefore.removedCurrent, false);
+
+  const removedCurrent = removePersonalTrackAt(seq.tracks, 1, 1);
+  assert.deepEqual(removedCurrent.tracks.map((tr) => tr.id), ["t1", "t5"]);
+  assert.equal(removedCurrent.currentIndex, 1);
+  assert.equal(removedCurrent.removedCurrent, true);
+});
+
+test("achievement-logic: status, progress, tiers, formatting, filtering, and summary", () => {
+  assert.deepEqual(ACHIEVEMENT_RARITIES, ["common", "rare", "epic", "legendary"]);
+  assert.equal(normalizeRarity("EPIC"), "epic");
+  assert.equal(normalizeRarity("unknown"), "common");
+  assert.equal(toRomanTier(0), "0");
+  assert.equal(toRomanTier(1), "I");
+  assert.equal(toRomanTier(3), "III");
+  assert.equal(toRomanTier(12), "12");
+
+  // Status resolution across unlocked, in_progress, locked, secret
+  assert.equal(resolveAchievementStatus({ unlockedAt: 1700000000000, progress: 0, target: 10 }), "unlocked");
+  assert.equal(resolveAchievementStatus({ progress: 50, target: 50, maxTier: 1 }), "unlocked");
+  assert.equal(resolveAchievementStatus({ progress: 64, target: 100, tier: 2, maxTier: 3 }), "in_progress");
+  assert.equal(resolveAchievementStatus({ progress: 0, target: 5, maxTier: 1 }), "locked");
+  assert.equal(resolveAchievementStatus({ isSecret: true, progress: 0, target: 1 }), "secret");
+  assert.equal(resolveAchievementStatus({ isSecret: true, unlockedAt: 1700000000000 }), "unlocked");
+
+  // Progress clamping & edge cases
+  assert.deepEqual(computeAchievementProgress({ progress: 64, target: 100 }), { current: 64, target: 100, pct: 64 });
+  assert.deepEqual(computeAchievementProgress({ progress: -5, target: 10 }), { current: 0, target: 10, pct: 0 });
+  assert.deepEqual(computeAchievementProgress({ progress: 150, target: 100, status: "in_progress" }), { current: 100, target: 100, pct: 100 });
+  assert.deepEqual(computeAchievementProgress({ progress: 0, target: 0, unlockedAt: 1700000000000 }), { current: 1, target: 1, pct: 100 });
+  assert.deepEqual(computeAchievementProgress({ progress: 5, target: 10, isSecret: true }), { current: 0, target: 10, pct: 0 });
+
+  // Tier info & corner badge (Variant B3)
+  assert.deepEqual(resolveAchievementTierInfo({ tier: 3, maxTier: 3, unlockedAt: 1700000000000 }), {
+    isTiered: true,
+    tier: 3,
+    maxTier: 3,
+    cornerBadge: "III",
+    isMaxTier: true,
+  });
+  assert.deepEqual(resolveAchievementTierInfo({ tier: 0, maxTier: 3, progress: 0, target: 10 }), {
+    isTiered: true,
+    tier: 0,
+    maxTier: 3,
+    cornerBadge: "0",
+    isMaxTier: false,
+  });
+  assert.deepEqual(resolveAchievementTierInfo({ maxTier: 1, unlockedAt: 1700000000000 }), {
+    isTiered: false,
+    tier: 1,
+    maxTier: 1,
+    cornerBadge: "★",
+    isMaxTier: true,
+  });
+  assert.equal(resolveAchievementTierInfo({ isSecret: true, maxTier: 1 }).cornerBadge, "?");
+
+  // Owners % and date formatting
+  assert.equal(formatOwnersPct(null), "");
+  assert.equal(formatOwnersPct(0.04), "<0.1%");
+  assert.equal(formatOwnersPct(12.44), "12.4%");
+  assert.equal(formatOwnersPct(48.0), "48%");
+  assert.equal(formatUnlockedDate(null), "");
+  assert.ok(formatUnlockedDate(Date.UTC(2026, 11, 12)).includes("2026"));
+
+  // Filtering, sorting, and summary
+  const sample = [
+    { id: "sec", title: "", rarity: "legendary", isSecret: true, progress: 0, target: 1, rewardPetals: 50 },
+    { id: "lck", title: "Locked", rarity: "rare", progress: 0, target: 5, rewardPetals: 20 },
+    { id: "prog-lo", title: "Low", rarity: "common", progress: 20, target: 100, tier: 1, maxTier: 3, rewardPetals: 10 },
+    { id: "prog-hi", title: "High", rarity: "epic", progress: 80, target: 100, tier: 2, maxTier: 3, rewardPetals: 40 },
+    { id: "un-old", title: "Old", rarity: "common", unlockedAt: 1700000000000, progress: 1, target: 1, rewardPetals: 15 },
+    { id: "un-new", title: "New", rarity: "epic", unlockedAt: 1710000000000, progress: 50, target: 50, tier: 3, maxTier: 3, rewardPetals: 25 },
+  ];
+
+  const sortedAll = filterAndSortAchievements(sample);
+  assert.deepEqual(
+    sortedAll.map((a) => a.id),
+    ["un-new", "un-old", "prog-hi", "prog-lo", "lck", "sec"],
+  );
+  assert.deepEqual(
+    filterAndSortAchievements(sample, { status: "locked" }).map((a) => a.id),
+    ["lck", "sec"],
+  );
+  assert.deepEqual(
+    filterAndSortAchievements(sample, { status: "unlocked" }).map((a) => a.id),
+    ["un-new", "un-old"],
+  );
+
+  // Idempotency of normalization
+  const once = normalizeAchievementItem(sample[5]);
+  assert.deepEqual(normalizeAchievementItem(once), once);
+
+  const summary = summarizeAchievements(sample);
+  assert.deepEqual(summary, {
+    total: 6,
+    unlocked: 2,
+    inProgress: 2,
+    locked: 1,
+    secret: 1,
+    pct: 33,
+    earnedPetals: 40,
+    totalPetals: 160,
+  });
+});
+
+test("night mode 3-phase availability warns in transition hours and blocks loud tracks in deep night", () => {
+  const calmTrack = { id: "t-calm", title: "Homura", playable: true, mood: "calm", energy: 0.25 };
+  const metalTrack = { id: "t-metal", title: "Gurenge", playable: true, mood: "intense", energy: 0.92 };
+  const baseRadio = { current: null, queue: [], cooldowns: {}, animeCooldowns: {} };
+
+  assert.equal(formatMoodMeta("calm").label, "Спокійний");
+  assert.equal(formatMoodMeta("intense").label, "Хардкор");
+
+  // Day: no restrictions
+  const dayNight = { enabled: true, isNight: false, phase: "day", restrictedMoods: ["energetic", "intense"] };
+  assert.equal(getTrackNightStatus(metalTrack, dayNight).status, "ok");
+  assert.equal(getTrackAvailability(metalTrack, { ...baseRadio, nightMode: dayNight }).canOrder, true);
+
+  // Transition start (23:00-00:00): calm ok, intense allowed with soft warning
+  const transStart = { enabled: true, isNight: true, phase: "transition_start", restrictedMoods: ["energetic", "intense"], deepNightUntil: "06:00" };
+  assert.equal(getTrackNightStatus(calmTrack, transStart).status, "ok");
+  const warnAvail = getTrackAvailability(metalTrack, { ...baseRadio, nightMode: transStart });
+  assert.equal(warnAvail.canOrder, true);
+  assert.equal(warnAvail.nightWarn, true);
+  assert.equal(warnAvail.nightPhase, "transition_start");
+
+  // Deep night (00:00-06:00): calm ok, intense blocked with humorous message
+  const deepNight = { enabled: true, isNight: true, phase: "deep_night", restrictedMoods: ["energetic", "intense"], deepNightUntil: "06:00" };
+  assert.equal(getTrackAvailability(calmTrack, { ...baseRadio, nightMode: deepNight }).canOrder, true);
+  const blockedAvail = getTrackAvailability(metalTrack, { ...baseRadio, nightMode: deepNight });
+  assert.equal(blockedAvail.canOrder, false);
+  assert.equal(blockedAvail.status, "nightBlocked");
+  assert.ok(blockedAvail.nightMessage.length > 10);
+
+  // Transition end (06:00-07:00): intense allowed with morning warning
+  const transEnd = { enabled: true, isNight: true, phase: "transition_end", restrictedMoods: ["energetic", "intense"], nightEnd: "07:00" };
+  const morningWarn = getTrackAvailability(metalTrack, { ...baseRadio, nightMode: transEnd });
+  assert.equal(morningWarn.canOrder, true);
+  assert.equal(morningWarn.nightWarn, true);
+  assert.equal(morningWarn.nightPhase, "transition_end");
+});
+
+test("hikka watchlist logic formats modes, statuses, resume copy, and explicit rule submission", () => {
+  assert.equal(normalizeHikkaWatchlistMode("ALWAYS"), "always");
+  assert.equal(normalizeHikkaWatchlistMode("never"), "never");
+  assert.equal(normalizeHikkaWatchlistMode("unknown"), "ask");
+  assert.equal(getHikkaWatchlistModeMeta("always").label, "Завжди додавати");
+  assert.equal(formatHikkaWatchStatusLabel("completed"), "Переглянуто");
+  assert.equal(formatHikkaWatchStatusLabel("on_hold"), "Відкладено");
+  assert.equal(formatHikkaWatchStatusLabel("dropped"), "Кинуто");
+
+  assert.equal(formatHikkaEpisodesProgress({ episodes: 4 }, { episodes: 28 }), "4 / 28 еп.");
+  assert.equal(formatHikkaEpisodesProgress({ episodes: 3 }, {}), "3 еп.");
+  assert.equal(formatHikkaEpisodesProgress({ episodes: 0 }, { episodes: 12 }), "0 / 12 еп.");
+
+  assert.equal(shouldRunHikkaFavoriteHook(null), false);
+  assert.equal(shouldRunHikkaFavoriteHook({ hasHikka: false, hikkaWatchlistMode: "ask" }), false);
+  assert.equal(shouldRunHikkaFavoriteHook({ hasHikka: true, hikkaWatchlistMode: "never" }), false);
+  assert.equal(shouldRunHikkaFavoriteHook({ hasHikka: true, hikkaWatchlistMode: "ask" }), true);
+  assert.equal(shouldRunHikkaFavoriteHook({ hasHikka: true, hikkaWatchlistMode: "always" }), true);
+
+  assert.equal(resolveHikkaRuleOnSubmit({ dontAskChecked: false, selectedRule: "always" }), null);
+  assert.equal(resolveHikkaRuleOnSubmit({ dontAskChecked: true, selectedRule: "always" }), "always");
+  assert.equal(resolveHikkaRuleOnSubmit({ dontAskChecked: true, selectedRule: "never" }), "never");
+
+  const planCopy = buildHikkaWatchlistPromptCopy(
+    { action: "prompt_plan", hikkaUsername: "mugiwara", anime: { displayTitle: "Фрірен" } },
+    { title: "Yuusha" },
+  );
+  assert.equal(planCopy.targetStatus, "planned");
+  assert.equal(planCopy.primaryLabel, "Запланувати на Hikka");
+  assert.match(planCopy.promptText, /Заплановано/);
+
+  const resumeDropCopy = buildHikkaWatchlistPromptCopy(
+    {
+      action: "prompt_resume",
+      watchStatus: "dropped",
+      watchEntry: { episodes: 5 },
+      hikkaUsername: "mugiwara",
+      anime: { displayTitle: "Фрірен", episodes: 28 },
+    },
+    { title: "Yuusha" },
+  );
+  assert.equal(resumeDropCopy.targetStatus, "watching");
+  assert.equal(resumeDropCopy.primaryLabel, "Відновити перегляд");
+  assert.equal(resumeDropCopy.statusBadge, "Кинуто · 5 / 28 еп.");
+  assert.equal(resumeDropCopy.statusTone, "critical");
+
+  const reauthCopy = buildHikkaWatchlistPromptCopy(
+    { action: "reauth", hikkaUsername: "mugiwara" },
+    { title: "Yuusha" },
+  );
+  assert.equal(reauthCopy.mode, "reauth");
+  assert.equal(reauthCopy.targetStatus, null);
 });

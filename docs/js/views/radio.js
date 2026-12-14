@@ -2,22 +2,37 @@
 
 import { mediaUrl } from "../core/config.js";
 import { getAnimeOriginalTitle } from "../core/catalog-logic.js";
-import { getAnimeTitleLang, onThemeChange } from "../core/theme.js";
+import { getAnimeTitleLang, getAccentHue, getEffectiveScheme, onThemeChange } from "../core/theme.js";
 import { createPosterEl, fmtDuration, fmtRelativeTime, h, icon, syncSliderFill } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
-import { getDisplayNick, store, subscribe } from "../core/store.js";
+import {
+  getActivePlaybackTrack,
+  getDisplayNick,
+  isPersonalStreamActive,
+  store,
+  subscribe,
+} from "../core/store.js";
 import { apiRequest, setBroadcastPausedApi } from "../core/api.js";
 import {
+  attachSeekScrub,
   computeLiveElapsedSec,
+  cyclePersonalRepeat,
   getAudioElement,
   getAudioElements,
+  personalNext,
+  personalPrev,
+  seekPersonal,
   setAudioDucking,
   setVolume,
+  switchStream,
   toggleListening,
   toggleMute,
+  togglePersonalShuffle,
 } from "../core/audio.js";
 import { wsRequestTrack, wsUnvote } from "../core/ws.js";
-import { navigate, playlistRoute } from "../core/router.js";
+import { navigate, playlistRoute, profileRoute, routeHref } from "../core/router.js";
+import { PARTNERS_LIST, TELEGRAM_CHANNEL_URL } from "../core/partners-data.js";
+import { hikkaIcon } from "../components/hikka-icon.js";
 import { createFavoriteButton, createUserMentionEl } from "../components/auth-dialog.js";
 import { createPlaylistAddButton } from "../components/playlist-picker.js";
 import {
@@ -32,11 +47,33 @@ import { openChatModal } from "../components/chat-modal.js";
 import { chooseQueueVote, openOrderDialog } from "../components/order-dialog.js";
 import { openYtmVersionModal } from "../components/ytm-version-modal.js";
 import { renderAnimeLink, renderArtistLinks, renderMetaLinks } from "../components/anime-cards.js";
+import {
+  createViewModeSwitcher,
+  loadViewMode,
+  saveViewMode,
+} from "../components/view-mode-switcher.js";
 import { showToast } from "../components/toast.js";
+import { createHeroHolidayStageEl } from "../components/holiday.js";
 
 const LS_HERO_MODE = "sakuradio:hero-mode";
 const LS_HERO_TV_AUDIO = "sakuradio:hero-tv-audio";
+const LS_LATEST_ANIMES_VIEW_MODE = "sakuradio:latest-animes-view-mode";
+const LS_HOME_FEATURES_MODE = "sakuradio:home-features-mode";
 const HERO_TV_DUCK_TOKEN = "hero-tv-video";
+
+function loadHomeFeaturesMode() {
+  try {
+    return localStorage.getItem(LS_HOME_FEATURES_MODE) === "compact" ? "compact" : "cards";
+  } catch {
+    return "cards";
+  }
+}
+
+function saveHomeFeaturesMode(mode) {
+  try {
+    localStorage.setItem(LS_HOME_FEATURES_MODE, mode === "compact" ? "compact" : "cards");
+  } catch {}
+}
 
 function loadHeroMode() {
   try {
@@ -106,10 +143,13 @@ function volumeIconName() {
 }
 
 export function mountRadioView(container) {
-  let queueTab = "queue"; // queue | recent
+  let activityTab = "queue"; // queue | requests | history
   let heroMode = loadHeroMode(); // song | video | tv
   let heroTvAudioMode = loadHeroTvAudioMode(); // tv (original OP/ED sound, ducks radio) | radio (muted loop under radio)
   let heroTvQuality = loadPreferredTvQuality(); // hq | mq
+  let latestAnimesViewMode = loadViewMode(LS_LATEST_ANIMES_VIEW_MODE, "compact");
+  let featuresViewMode = loadHomeFeaturesMode(); // cards (F1) | compact (F4)
+  let featuresExpanded = false;
   let destroyed = false;
 
   // Persistent <video> element for frame-accurate muted YTM video synced to live radio audio
@@ -151,20 +191,24 @@ export function mountRadioView(container) {
   // Persistent DOM section hosts so audio/progress updates never tear down <video> or unrelated panels
   const headerHost = h("div");
   const heroHost = h("div");
-  const queueHost = h("div");
-  const statsHost = h("div");
-  const recentHost = h("div");
+  const featuresHost = h("div");
+  const chatCommunityHost = h("div");
+  const activityHost = h("div");
   const latestAnimesHost = h("div");
+  const partnersHost = h("div");
+  const statsHost = h("div");
 
   container.replaceChildren(
     headerHost,
     h(
       "div",
       { class: "radio-grid" },
-      h("div", { class: "radio-main" }, heroHost, queueHost),
-      h("div", { class: "radio-side" }, statsHost, recentHost),
+      h("div", { class: "radio-main" }, heroHost, featuresHost),
+      h("div", { class: "radio-side" }, chatCommunityHost, activityHost),
     ),
     latestAnimesHost,
+    partnersHost,
+    statsHost,
   );
 
   // Active hero player refs (mounted once while a track is live, updated in place)
@@ -183,7 +227,7 @@ export function mountRadioView(container) {
 
   const syncVideoClock = (force = false) => {
     if (destroyed) return;
-    const cur = store.radio.current;
+    const cur = getActivePlaybackTrack();
     if (heroMode !== "video" || !hasTrackVideo(cur) || !videoEl.getAttribute("src")) return;
     if (videoEl.readyState < 1) return;
 
@@ -240,7 +284,7 @@ export function mountRadioView(container) {
 
   const applyTvAudioSettings = () => {
     const useTvAudio = heroTvAudioMode === "tv";
-    const cur = store.radio.current;
+    const cur = getActivePlaybackTrack();
     const isTvActive = heroMode === "tv" && hasTrackTvVideo(cur);
     if (!isTvActive) {
       setAudioDucking(HERO_TV_DUCK_TOKEN, false);
@@ -291,7 +335,7 @@ export function mountRadioView(container) {
   const renderTvOverlayState = () => {
     if (!heroRefs) return;
     const { tvOverlayEl } = heroRefs;
-    const cur = store.radio.current;
+    const cur = getActivePlaybackTrack();
     if (tvState.error) {
       const hasBoth = Boolean(cur?.tvVideo?.hq && cur?.tvVideo?.mq);
       const altQ = tvState.quality === "hq" ? "mq" : "hq";
@@ -343,7 +387,7 @@ export function mountRadioView(container) {
   };
 
   const ensureVideoStream = () => {
-    const cur = store.radio.current;
+    const cur = getActivePlaybackTrack();
     if (heroMode !== "video" || !hasTrackVideo(cur)) {
       stopVideoStream();
       renderVideoOverlayState();
@@ -370,7 +414,7 @@ export function mountRadioView(container) {
   };
 
   const ensureTvStream = ({ forceReload = false, resumeAt = 0 } = {}) => {
-    const cur = store.radio.current;
+    const cur = getActivePlaybackTrack();
     if (heroMode !== "tv" || !hasTrackTvVideo(cur)) {
       stopTvStream();
       renderTvOverlayState();
@@ -517,7 +561,7 @@ export function mountRadioView(container) {
   });
 
   const setHeroMode = (nextMode) => {
-    const cur = store.radio.current;
+    const cur = getActivePlaybackTrack();
     if (nextMode === "video" && !hasTrackVideo(cur)) {
       showToast(t.radio.videoUnavailable, "info");
       return;
@@ -534,8 +578,8 @@ export function mountRadioView(container) {
   };
 
   const updateProgressOnly = () => {
-    const cur = store.radio.current;
-    if (heroRefs) {
+    const cur = getActivePlaybackTrack();
+    if (heroRefs && !heroRefs.progressScrub?.isScrubbing()) {
       const pct =
         cur && store.audio.duration > 0
           ? Math.min(100, Math.max(0, (store.audio.elapsed / store.audio.duration) * 100))
@@ -657,6 +701,7 @@ export function mountRadioView(container) {
       { class: "hero-stage" },
       stageBgEl,
       h("div", { class: "hero-stage-scrim", "aria-hidden": "true" }),
+      createHeroHolidayStageEl(),
       h(
         "div",
         { class: "hero-stage-top" },
@@ -680,11 +725,28 @@ export function mountRadioView(container) {
     const progressKnobEl = h("span", { class: "hero-progress-knob", "aria-hidden": "true" });
     const progressBarEl = h(
       "div",
-      { class: "hero-progress-bar", "aria-hidden": "true" },
+      {
+        class: "hero-progress-bar",
+        "aria-hidden": "true",
+      },
       progressFillEl,
       progressKnobEl,
     );
+    const progressScrub = attachSeekScrub(progressBarEl, {
+      canSeek: () => isPersonalStreamActive() && Boolean(getActivePlaybackTrack()),
+      getDuration: () => Number(store.audio.duration || 0),
+      onPreview: (ratio, dur) => {
+        const pct = (ratio * 100).toFixed(2);
+        progressFillEl.style.width = `${pct}%`;
+        progressKnobEl.style.left = `${pct}%`;
+        elapsedEl.textContent = fmtDuration(ratio * dur);
+        durationEl.textContent = fmtDuration(dur);
+      },
+      onCommit: (ratio, dur) => seekPersonal(ratio * dur),
+      onCancel: () => updateProgressOnly(),
+    });
 
+    const personalTransportEl = h("div", { class: "hero-personal-transport", hidden: true });
     const playBtnEl = h("button", {
       type: "button",
       class: "btn accent hero-play-btn",
@@ -726,6 +788,7 @@ export function mountRadioView(container) {
           "div",
           { class: "hero-controls-row" },
           playBtnEl,
+          personalTransportEl,
           statusTextEl,
           actionsRightEl,
           volWrapEl,
@@ -756,9 +819,12 @@ export function mountRadioView(container) {
       tvOverlayEl,
       elapsedEl,
       durationEl,
+      progressBarEl,
       progressFillEl,
       progressKnobEl,
+      progressScrub,
       playBtnEl,
+      personalTransportEl,
       statusTextEl,
       actionsRightEl,
       muteBtnEl,
@@ -767,12 +833,52 @@ export function mountRadioView(container) {
   };
 
   const renderEmptyHero = () => {
+    heroRefs?.progressScrub?.destroy();
     heroMounted = false;
     heroRefs = null;
     heroPosterKey = "";
     heroMetaSignature = "";
     stopVideoStream();
     stopTvStream();
+
+    if (isPersonalStreamActive()) {
+      heroHost.replaceChildren(
+        h(
+          "section",
+          { class: "card hero-card hero-empty-card" },
+          h(
+            "div",
+            { class: "empty" },
+            icon("music"),
+            h("h2", null, "Особистий потік порожній"),
+            h("p", null, "Запустіть будь-який плейлист або оберіть OST у каталозі — слухайте свій вайб без черг і кулдаунів."),
+            h(
+              "div",
+              { class: "row-actions" },
+              h(
+                "button",
+                { type: "button", class: "btn accent", onclick: () => navigate("/playlists") },
+                icon("playlist", "sm"),
+                "Відкрити плейлисти",
+              ),
+              h(
+                "button",
+                { type: "button", class: "btn", onclick: () => navigate("/catalog") },
+                icon("library", "sm"),
+                "Відкрити каталог",
+              ),
+              h(
+                "button",
+                { type: "button", class: "btn subtle", onclick: () => switchStream("live") },
+                icon("radio", "sm"),
+                "Повернутись до етеру",
+              ),
+            ),
+          ),
+        ),
+      );
+      return;
+    }
 
     const isPaused = Boolean(store.radio.broadcastPaused);
     if (isPaused) {
@@ -847,11 +953,12 @@ export function mountRadioView(container) {
 
   const syncHeroControls = () => {
     if (!heroMounted || !heroRefs) return;
-    const cur = store.radio.current;
+    const isPersonal = isPersonalStreamActive();
+    const cur = getActivePlaybackTrack();
     if (!cur) return;
 
-    const listening = Boolean(store.audio.listening);
-    const loading = Boolean(store.audio.loading);
+    const listening = isPersonal ? Boolean(store.personal.playing) : Boolean(store.audio.listening);
+    const loading = isPersonal ? Boolean(store.personal.loading) : Boolean(store.audio.loading);
     const canVideo = hasTrackVideo(cur);
     const canTv = hasTrackTvVideo(cur);
     const effectiveMode =
@@ -860,6 +967,9 @@ export function mountRadioView(container) {
     heroRefs.cardEl.classList.toggle("is-listening", listening);
     heroRefs.cardEl.classList.toggle("is-loading", loading);
     heroRefs.cardEl.classList.toggle("is-video-mode", effectiveMode !== "song");
+    heroRefs.cardEl.classList.toggle("is-personal-mode", isPersonal);
+    heroRefs.progressBarEl.classList.toggle("is-seekable", isPersonal);
+    heroRefs.progressBarEl.title = isPersonal ? "Натисніть або перетягніть, щоб перемотати трек" : "";
 
     heroRefs.songModeBtn.classList.toggle("active", effectiveMode === "song");
     heroRefs.songModeBtn.setAttribute("aria-selected", String(effectiveMode === "song"));
@@ -903,12 +1013,85 @@ export function mountRadioView(container) {
       heroRefs.tvQualityToggleBtn.hidden = true;
     }
 
-    heroRefs.playBtnEl.title = listening ? t.radio.stop : t.radio.play;
-    heroRefs.playBtnEl.setAttribute("aria-label", listening ? t.radio.stop : t.radio.play);
+    const playActionLabel = isPersonal
+      ? listening
+        ? "Пауза"
+        : "Відтворити"
+      : listening
+      ? t.radio.stop
+      : t.radio.play;
+    heroRefs.playBtnEl.title = playActionLabel;
+    heroRefs.playBtnEl.setAttribute("aria-label", playActionLabel);
     heroRefs.playBtnEl.replaceChildren(
-      icon(listening ? "stop" : "play", "sm"),
-      h("span", { class: "hero-play-label" }, loading ? "Завантаження…" : listening ? t.radio.stop : t.radio.play),
+      icon(listening ? (isPersonal ? "pause" : "stop") : "play", "sm"),
+      h("span", { class: "hero-play-label" }, loading ? "Завантаження…" : playActionLabel),
     );
+
+    if (isPersonal) {
+      const pLen = store.personal.tracks?.length || 0;
+      const repeatLabel =
+        store.personal.repeat === "one"
+          ? "Повтор: один трек"
+          : store.personal.repeat === "all"
+          ? "Повтор: увесь список"
+          : "Повтор вимкнено";
+      heroRefs.personalTransportEl.hidden = false;
+      heroRefs.personalTransportEl.replaceChildren(
+        h(
+          "button",
+          {
+            type: "button",
+            class: "btn subtle icon-only",
+            title: "Попередній трек",
+            "aria-label": "Попередній трек",
+            disabled: pLen === 0,
+            onclick: () => personalPrev(),
+          },
+          icon("prev", "sm"),
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            class: "btn subtle icon-only",
+            title: "Наступний трек",
+            "aria-label": "Наступний трек",
+            disabled: pLen === 0,
+            onclick: () => personalNext({ manual: true }),
+          },
+          icon("next", "sm"),
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            class: `btn subtle icon-only${store.personal.shuffle ? " is-active" : ""}`,
+            "aria-pressed": String(store.personal.shuffle),
+            title: store.personal.shuffle ? "Перемішування увімкнено" : "Увімкнути перемішування",
+            "aria-label": "Перемішування",
+            disabled: pLen < 2,
+            onclick: () => togglePersonalShuffle(),
+          },
+          icon("shuffle", "sm"),
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            class: `btn subtle icon-only${store.personal.repeat !== "off" ? " is-active" : ""}`,
+            "aria-pressed": String(store.personal.repeat !== "off"),
+            title: repeatLabel,
+            "aria-label": repeatLabel,
+            disabled: pLen === 0,
+            onclick: () => cyclePersonalRepeat(),
+          },
+          icon(store.personal.repeat === "one" ? "repeatOne" : "repeat", "sm"),
+        ),
+      );
+    } else {
+      heroRefs.personalTransportEl.hidden = true;
+      heroRefs.personalTransportEl.replaceChildren();
+    }
 
     const statusLabel =
       effectiveMode === "tv"
@@ -917,6 +1100,10 @@ export function mountRadioView(container) {
           : t.radio.tvBgLoopStatus
         : loading
         ? "Буферизація потоку…"
+        : isPersonal
+        ? store.personal.source?.title
+          ? `Особистий потік · ${store.personal.source.title} (${store.personal.currentIndex + 1}/${store.personal.tracks.length})`
+          : `Особистий потік (${store.personal.currentIndex + 1}/${store.personal.tracks.length})`
         : listening
         ? cur.audioSource === "local"
           ? "Прямий етер · Локальний файл"
@@ -939,7 +1126,8 @@ export function mountRadioView(container) {
   };
 
   const syncHeroView = () => {
-    const cur = store.radio.current;
+    const isPersonal = isPersonalStreamActive();
+    const cur = getActivePlaybackTrack();
     if (!cur) {
       renderEmptyHero();
       return;
@@ -969,6 +1157,9 @@ export function mountRadioView(container) {
     const favOn = store.session.favoriteTrackIds?.has(cur.id) ? "1" : "0";
     const plOn = store.session.playlistTrackIds?.has(cur.id) ? "1" : "0";
     const metaSig = [
+      isPersonal ? "P" : "L",
+      store.personal.source?.id || "",
+      store.personal.source?.title || "",
       cur.id,
       cur.title,
       cur.artistDisplay,
@@ -1032,11 +1223,13 @@ export function mountRadioView(container) {
               href: ytmHref,
               target: "_blank",
               rel: "noopener noreferrer",
-              class: "hero-ext-pill",
+              class: "hero-ext-pill is-ytm",
               title: "Відкрити у YouTube Music",
+              "aria-label": "Відкрити у YouTube Music",
             },
-            h("span", null, "YTM"),
-            icon("open", "sm"),
+            icon("ytm", "sm"),
+            h("span", { class: "hero-ext-label" }, "YTM"),
+            h("span", { class: "hero-ext-open", "aria-hidden": "true" }, icon("open", "sm")),
           ),
         );
       }
@@ -1060,12 +1253,35 @@ export function mountRadioView(container) {
       const dedicationParts = [];
       if (cur.target) dedicationParts.push(`Для ${cur.target}`);
       if (cur.message) dedicationParts.push(cur.message);
-      if (cur.requestedBy) {
+      if (isPersonal) {
+        const src = store.personal.source;
         heroRefs.dedicationHostEl.hidden = false;
         heroRefs.dedicationHostEl.replaceChildren(
           h(
             "div",
             { class: "hero-dedication-pill" },
+            icon("music", "sm"),
+            h("span", null, "Особистий потік"),
+            src?.type === "playlist" && src?.id
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn subtle sm",
+                    style: { padding: "2px 8px", minHeight: "22px" },
+                    onclick: () => navigate(playlistRoute(src.id)),
+                  },
+                  src.title,
+                )
+              : null,
+          ),
+        );
+      } else if (cur.requestedBy) {
+        heroRefs.dedicationHostEl.hidden = false;
+        heroRefs.dedicationHostEl.replaceChildren(
+          h(
+            "div",
+            { class: "hero-dedication-pill is-order" },
             icon("mail", "sm"),
             h("span", null, "Замовив "),
             createUserMentionEl(cur.requestedBy, cur.requestedByUsername),
@@ -1120,12 +1336,6 @@ export function mountRadioView(container) {
     const headActions = [
       h(
         "button",
-        { type: "button", class: "btn", onclick: () => openChatModal() },
-        icon("chat", "sm"),
-        t.chat.openModal,
-      ),
-      h(
-        "button",
         { type: "button", class: "btn accent cta", onclick: () => openSearchModal() },
         icon("musicPlus", "sm"),
         "Замовити трек",
@@ -1139,11 +1349,12 @@ export function mountRadioView(container) {
             "button",
             {
               type: "button",
-              class: "btn accent",
+              class: "btn accent icon-only",
+              title: t.radio.resumeBroadcast,
+              "aria-label": t.radio.resumeBroadcast,
               onclick: () => toggleBroadcast(true),
             },
             icon("play", "sm"),
-            t.radio.resumeBroadcast,
           ),
         );
       } else {
@@ -1152,11 +1363,12 @@ export function mountRadioView(container) {
             "button",
             {
               type: "button",
-              class: "btn danger",
+              class: "btn danger icon-only",
+              title: t.radio.pauseBroadcast,
+              "aria-label": t.radio.pauseBroadcast,
               onclick: () => toggleBroadcast(false),
             },
             icon("pause", "sm"),
-            t.radio.pauseBroadcast,
           ),
         );
       }
@@ -1166,7 +1378,9 @@ export function mountRadioView(container) {
             "button",
             {
               type: "button",
-              class: "btn",
+              class: "btn icon-only",
+              title: t.radio.skipTrack,
+              "aria-label": t.radio.skipTrack,
               onclick: async () => {
                 try {
                   await apiRequest("/api/admin/radio/skip", { method: "POST" });
@@ -1176,10 +1390,30 @@ export function mountRadioView(container) {
               },
             },
             icon("next", "sm"),
-            t.radio.skipTrack,
           ),
         );
       }
+    }
+
+    const nm = store.radio.nightMode;
+    let nightBanner = null;
+    if (nm?.enabled && nm?.isNight) {
+      const startStr = `${String(nm.startHour ?? 23).padStart(2, "0")}:00`;
+      const endStr = `${String(nm.endHour ?? 7).padStart(2, "0")}:00`;
+      let phaseDesc = "";
+      if (nm.phase === "deep_night") {
+        phaseDesc = `Тиха ніч — хардкор і драйв на паузі до ${nm.deepNightUntil || "06:00"}, щоб не розбудити слухачів 😴`;
+      } else if (nm.phase === "transition_start") {
+        phaseDesc = `Сутінки — Авто-DJ уже грає спокійні треки, гучні замовлення ще дозволені з попередженням`;
+      } else if (nm.phase === "transition_end") {
+        phaseDesc = `Світанок — етер поступово прокидається, гучні замовлення з ранковим попередженням 🌅`;
+      }
+      nightBanner = h(
+        "div",
+        { class: `night-mode-banner is-${nm.phase}` },
+        h("span", { class: "night-mode-banner-title" }, `🌙 Нічний етер (${startStr}–${endStr})`),
+        h("span", { class: "night-mode-banner-sub" }, phaseDesc),
+      );
     }
 
     headerHost.replaceChildren(
@@ -1194,16 +1428,396 @@ export function mountRadioView(container) {
         ),
         h("div", { class: "row-actions" }, ...headActions),
       ),
+      nightBanner,
     );
   };
 
-  const renderQueuePanel = () => {
+  const HOME_FEATURES = [
+    {
+      id: "premium",
+      title: "Підписка SakuraDio Premium",
+      compactTitle: "Premium & Візуалізатори",
+      subtitle: "3 рівні · Сакура, Півонія, Лотос",
+      compactDesc: "14 візуалізаторів, свій колір та особистий потік",
+      desc: "Відкрий 14 аудіо-візуалізаторів, власний акцент-колір інтерфейсу та особистий аудіопотік для плейлистів незалежно від етеру.",
+      chips: ["14 візуалізаторів", "Особистий потік", "Свій колір"],
+      badge: "Premium",
+      badgeAccent: true,
+      hint: "Доступно за бали активності",
+      cta: "Детальніше",
+      ctaAccent: true,
+      route: "/premium",
+      iconClass: "is-accent",
+      renderIcon: () => icon("star"),
+    },
+    {
+      id: "widgets",
+      title: "Віджети для сайтів та OBS",
+      compactTitle: "Віджети для сайтів & OBS",
+      subtitle: "Вбудовуваний плеєр за 1 хвилину",
+      compactDesc: "8 стилів iframe-плеєра та прозорий OBS-оверлей",
+      desc: "Додай живий плеєр SakuraDio на свій аніме-сайт, форум чи стрім в OBS. 8 стилів, світла/темна тема та прозорий фон.",
+      chips: ["iframe код", "OBS Browser Source", "Безкоштовно"],
+      badge: "Embed",
+      badgeAccent: false,
+      hint: "Конструктор у розділі «Віджети»",
+      cta: "Налаштувати",
+      ctaAccent: false,
+      route: "/share",
+      iconClass: "is-cyan",
+      renderIcon: () => icon("widget"),
+    },
+    {
+      id: "playlists",
+      title: "Плейлисти спільноти",
+      compactTitle: "Плейлисти спільноти",
+      subtitle: "Офіційні та користувацькі добірки",
+      compactDesc: "Збирай улюблені OP/ED та ділись добірками в чаті",
+      desc: "Створюй власні тематичні плейлисти, зберігай добірки інших слухачів, вподобуй найкращі та слухай їх в особистому потоці.",
+      chips: ["Свої добірки", "Тематичний етер", "Колажі"],
+      badge: "Музика",
+      badgeAccent: false,
+      hint: "Синхронізується з профілем",
+      cta: "До плейлистів",
+      ctaAccent: false,
+      route: "/playlists",
+      iconClass: "is-gold",
+      renderIcon: () => icon("playlist"),
+    },
+    {
+      id: "hikka",
+      title: "Hikka & Таблиця лідерів",
+      compactTitle: "Hikka & Таблиця лідерів",
+      subtitle: "Швидкий вхід і система пелюсток",
+      compactDesc: "Авторизація Hikka, бали за етер і топ слухачів",
+      desc: "Прив’язуй акаунт Hikka в один клік, отримуй пелюстки за прослуховування й замовлення та змагайся за місце у рейтингу.",
+      chips: ["Hikka OAuth", "Пелюстки", "Рейтинг"],
+      badge: "Спільнота",
+      badgeAccent: false,
+      hint: "Бонус за прив’язку Hikka",
+      cta: "Учасники",
+      ctaAccent: false,
+      route: "/users",
+      iconClass: "is-favicon",
+      renderIcon: () => hikkaIcon(),
+    },
+    {
+      id: "orders",
+      title: "Замовлення та бусти в черзі",
+      compactTitle: "Замовлення та бусти черги",
+      subtitle: "Керуй етером разом зі спільнотою",
+      compactDesc: "Замовляй OP/ED/OST із присвятою та піднімай у черзі",
+      desc: "Обирай треки з каталогу аніме, додавай персональні присвяти в етер та голосуй за треки інших слухачів у спільній черзі.",
+      chips: ["Присвяти", "Голосування", "Каталог"],
+      badge: "Етер",
+      badgeAccent: false,
+      hint: "Миттєво потрапляє в чергу",
+      cta: "Відкрити каталог",
+      ctaAccent: false,
+      route: "/catalog",
+      iconClass: "is-accent",
+      renderIcon: () => icon("orderTrack"),
+    },
+    {
+      id: "chat-tv",
+      title: "Живий чат та TV-size відео",
+      compactTitle: "Живий чат та TV-відео",
+      subtitle: "Спілкування й перегляд опенінгів",
+      compactDesc: "Чат зі згадками @user та перегляд TV OP/ED у плеєрі",
+      desc: "Обговорюй треки наживо у чаті з підтримкою @згадок та перемикай плеєр у режим TV-size відео опенінгів і ендінгів.",
+      chips: ["Живий чат", "TV OP/ED", "Синхронізація"],
+      badge: "Live",
+      badgeAccent: false,
+      hint: "Працює на ПК і мобільних",
+      cta: "Відкрити чат",
+      ctaAccent: false,
+      route: "/chat",
+      iconClass: "is-neutral",
+      renderIcon: () => icon("chat"),
+    },
+  ];
+
+  const renderFeaturesPanel = () => {
+    const modeSwitcher = h(
+      "div",
+      { class: "segmented view-mode-switcher", role: "radiogroup", "aria-label": "Вигляд блоку можливостей" },
+      h(
+        "button",
+        {
+          type: "button",
+          role: "radio",
+          class: "view-mode-btn",
+          "aria-checked": String(featuresViewMode === "cards"),
+          "aria-label": "Детальний огляд",
+          title: "Детальний огляд",
+          onclick: () => {
+            if (featuresViewMode === "cards") return;
+            featuresViewMode = "cards";
+            saveHomeFeaturesMode("cards");
+            renderFeaturesPanel();
+          },
+        },
+        icon("viewGrid", "sm"),
+      ),
+      h(
+        "button",
+        {
+          type: "button",
+          role: "radio",
+          class: "view-mode-btn",
+          "aria-checked": String(featuresViewMode === "compact"),
+          "aria-label": "Компактна сітка",
+          title: "Компактна сітка",
+          onclick: () => {
+            if (featuresViewMode === "compact") return;
+            featuresViewMode = "compact";
+            saveHomeFeaturesMode("compact");
+            renderFeaturesPanel();
+          },
+        },
+        icon("viewCompact", "sm"),
+      ),
+    );
+
+    const openRoute = (path) => (e) => {
+      e.preventDefault();
+      navigate(path);
+    };
+
+    const collapsedLimit = featuresViewMode === "compact" ? 4 : 2;
+    const visibleItems = featuresExpanded ? HOME_FEATURES : HOME_FEATURES.slice(0, collapsedLimit);
+    const hasMore = HOME_FEATURES.length > collapsedLimit;
+
+    const gridEl =
+      featuresViewMode === "compact"
+        ? h(
+            "div",
+            { class: "home-features-grid is-compact" },
+            ...visibleItems.map((item) =>
+              h(
+                "a",
+                { href: routeHref(item.route), class: "card home-feat-tile", onclick: openRoute(item.route) },
+                h("span", { class: `home-feat-icon ${item.iconClass}`, "aria-hidden": "true" }, item.renderIcon()),
+                h(
+                  "span",
+                  { class: "home-feat-tile-main" },
+                  h("strong", null, item.compactTitle),
+                  h("small", null, item.compactDesc),
+                ),
+                h("span", { class: "home-feat-chev", "aria-hidden": "true" }, icon("chevronRight", "sm")),
+              ),
+            ),
+          )
+        : h(
+            "div",
+            { class: "home-features-grid is-cards" },
+            ...visibleItems.map((item) =>
+              h(
+                "article",
+                { class: "card home-feat-card" },
+                h(
+                  "div",
+                  { class: "home-feat-head" },
+                  h("span", { class: `home-feat-icon ${item.iconClass}`, "aria-hidden": "true" }, item.renderIcon()),
+                  h(
+                    "div",
+                    { class: "home-feat-titles" },
+                    h("h3", null, item.title),
+                    h("p", null, item.subtitle),
+                  ),
+                  h("span", { class: item.badgeAccent ? "badge accent" : "badge" }, item.badge),
+                ),
+                h("p", { class: "home-feat-desc" }, item.desc),
+                h(
+                  "div",
+                  { class: "home-feat-chips" },
+                  ...item.chips.map((c) => h("span", { class: "badge" }, c)),
+                ),
+                h(
+                  "div",
+                  { class: "home-feat-foot" },
+                  h("span", { class: "home-feat-hint" }, item.hint),
+                  h(
+                    "a",
+                    {
+                      href: routeHref(item.route),
+                      class: item.ctaAccent ? "btn accent sm" : "btn sm",
+                      onclick: openRoute(item.route),
+                    },
+                    item.cta,
+                    icon("chevronRight", "sm"),
+                  ),
+                ),
+              ),
+            ),
+          );
+
+    const expandBtn = hasMore
+      ? h(
+          "button",
+          {
+            type: "button",
+            class: `btn subtle sm home-feat-expand-btn${featuresExpanded ? " is-expanded" : ""}`,
+            "aria-expanded": String(featuresExpanded),
+            onclick: () => {
+              featuresExpanded = !featuresExpanded;
+              renderFeaturesPanel();
+            },
+          },
+          featuresExpanded ? "Згорнути" : `Показати всі (${HOME_FEATURES.length})`,
+          icon("chevronDown", "sm"),
+        )
+      : null;
+
+    featuresHost.replaceChildren(
+      h(
+        "section",
+        { class: "home-features" },
+        h(
+          "div",
+          { class: "home-section-head" },
+          h("h2", null, icon("layers"), "Можливості SakuraDio"),
+          h("div", { class: "home-feat-controls" }, expandBtn, modeSwitcher),
+        ),
+        gridEl,
+      ),
+    );
+  };
+
+  const renderChatCommunityPanel = () => {
+    const roomUsers = Array.isArray(store.chat.roomUsers) ? store.chat.roomUsers : [];
+    const anonCount = Number(store.chat.anonymousCount || 0);
+    const totalOnline = Math.max(Number(store.radio.listeners || 0), roomUsers.length + anonCount);
+    const visibleUsers = roomUsers.slice(0, 6);
+    const extraCount = Math.max(0, totalOnline - visibleUsers.length);
+    const topListener = store.radio.stats?.topListener || null;
+
+    const leaderEl = topListener?.username
+      ? h(
+          "a",
+          {
+            href: routeHref(profileRoute(topListener.username)),
+            class: "home-leader-card",
+            onclick: (e) => {
+              e.preventDefault();
+              navigate(profileRoute(topListener.username));
+            },
+          },
+          h("span", { class: "home-leader-icon", "aria-hidden": "true" }, icon("trophy", "sm")),
+          h(
+            "span",
+            { class: "home-leader-main" },
+            h("span", { class: "home-leader-lbl" }, "Лідер тижня"),
+            h(
+              "strong",
+              { class: "truncate" },
+              `@${topListener.username}`,
+              h("span", { class: "home-leader-count num" }, ` · ${topListener.tracksListened} трек.`),
+            ),
+          ),
+          h("span", { class: "badge caution home-leader-rank num" }, "#1"),
+        )
+      : h(
+          "a",
+          {
+            href: routeHref("/users"),
+            class: "home-leader-card",
+            onclick: (e) => {
+              e.preventDefault();
+              navigate("/users");
+            },
+          },
+          h("span", { class: "home-leader-icon", "aria-hidden": "true" }, icon("trophy", "sm")),
+          h(
+            "span",
+            { class: "home-leader-main" },
+            h("span", { class: "home-leader-lbl" }, "Таблиця лідерів"),
+            h("strong", null, "Топ слухачів спільноти"),
+          ),
+          icon("chevronRight", "sm"),
+        );
+
+    chatCommunityHost.replaceChildren(
+      h(
+        "section",
+        { class: "card home-chat-card" },
+        h(
+          "div",
+          { class: "home-chat-head" },
+          h("h2", null, icon("chat"), "Спільнота онлайн"),
+          h(
+            "span",
+            { class: "badge accent home-online-pill num", title: "Зараз на хвилі SakuraDio" },
+            h("span", { class: "home-online-dot", "aria-hidden": "true" }),
+            String(totalOnline),
+          ),
+        ),
+        visibleUsers.length
+          ? h(
+              "div",
+              { class: "home-online-chips" },
+              ...visibleUsers.map((u) => {
+                const label = u.username || u.nick || "Слухач";
+                return h(
+                  "span",
+                  { class: "home-online-chip" },
+                  h("span", { class: "home-online-dot", "aria-hidden": "true" }),
+                  u.username ? createUserMentionEl(label, u.username) : h("span", null, label),
+                );
+              }),
+              extraCount > 0 ? h("span", { class: "badge num" }, `+${extraCount}`) : null,
+            )
+          : h(
+              "p",
+              { class: "home-chat-empty-note" },
+              totalOnline > 0
+                ? `Зараз на хвилі ${totalOnline} слухач. — заходь у чат, щоб обговорити етер!`
+                : "Чат спільноти відкритий — приєднуйтесь до обговорення треків!",
+            ),
+        leaderEl,
+        h(
+          "div",
+          { class: "home-chat-actions" },
+          h(
+            "a",
+            {
+              href: routeHref("/chat"),
+              class: "btn accent sm home-chat-enter-btn",
+              onclick: (e) => {
+                e.preventDefault();
+                navigate("/chat");
+              },
+            },
+            icon("chat", "sm"),
+            "Перейти в чат",
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "btn subtle sm icon-only",
+              title: "Відкрити чат у модалці",
+              "aria-label": "Відкрити чат у модалці",
+              onclick: () => openChatModal(),
+            },
+            icon("open", "sm"),
+          ),
+        ),
+      ),
+    );
+  };
+
+  const renderActivityPanel = () => {
     const queue = store.radio.queue || [];
-    const recentReqs = store.radio.stats?.recentRequests || [];
+    const recentReqs = (store.radio.stats?.recentRequests || []).slice(0, 5);
+    const curId = store.radio.current?.id;
+    const recentPlays = (store.radio.stats?.recentPlays || [])
+      .filter((p, idx) => !(idx === 0 && curId && p.trackId === curId))
+      .slice(0, 5);
     const clientHasVote = queue.some((item) => (item.votes || []).some((v) => v.isMine));
 
     let bodyEl;
-    if (queueTab === "queue") {
+    if (activityTab === "queue") {
       if (!queue.length) {
         const activePl = store.radio.activePlaylist;
         bodyEl = h(
@@ -1237,7 +1851,7 @@ export function mountRadioView(container) {
         bodyEl = h(
           "div",
           { class: "queue-list" },
-          ...queue.map((item) => {
+          ...queue.slice(0, 5).map((item) => {
             const isMine = (item.votes || []).some((v) => v.isMine);
             const voterNames = (item.votes || []).map((v) => `@${v.nick}`).join(", ");
             const dedParts = [];
@@ -1278,7 +1892,7 @@ export function mountRadioView(container) {
               h(
                 "div",
                 { class: "row-main" },
-                h("strong", null, item.title),
+                h("strong", { title: item.title }, item.title),
                 h("small", null, renderMetaLinks(item)),
                 dedParts.length
                   ? h("div", { class: "queue-note" }, dedParts.join(" — "))
@@ -1298,9 +1912,9 @@ export function mountRadioView(container) {
           }),
         );
       }
-    } else {
+    } else if (activityTab === "requests") {
       if (!recentReqs.length) {
-        bodyEl = h("div", { class: "empty" }, icon("history"), h("p", null, t.radio.recentEmpty));
+        bodyEl = h("div", { class: "empty" }, icon("requests"), h("p", null, t.radio.recentEmpty));
       } else {
         bodyEl = h(
           "div",
@@ -1315,7 +1929,7 @@ export function mountRadioView(container) {
               h(
                 "div",
                 { class: "row-main" },
-                h("strong", null, r.title),
+                h("strong", { title: r.title }, r.title),
                 h("small", null, renderMetaLinks(r)),
                 dedParts.length ? h("div", { class: "queue-note" }, dedParts.join(" — ")) : null,
               ),
@@ -1329,49 +1943,307 @@ export function mountRadioView(container) {
           }),
         );
       }
+    } else {
+      if (!recentPlays.length) {
+        bodyEl = h("div", { class: "empty" }, icon("history"), h("p", null, "Історія відтворень поки порожня"));
+      } else {
+        bodyEl = h(
+          "div",
+          { class: "activity-list" },
+          ...recentPlays.map((p) =>
+            h(
+              "div",
+              { class: "list-row" },
+              createPosterEl(p.animePoster, p.animeTitle, "thumb poster"),
+              h(
+                "div",
+                { class: "row-main" },
+                h("strong", { title: p.title }, p.title),
+                h("small", { title: `${p.artist} · ${p.animeTitle}` }, renderMetaLinks(p)),
+              ),
+              h(
+                "div",
+                { class: "side-meta" },
+                p.requestedBy
+                  ? createUserMentionEl(p.requestedBy, p.requestedByUsername)
+                  : h("span", null, t.radio.randomTag),
+                h("span", { class: "time" }, fmtRelativeTime(p.playedAt)),
+              ),
+            ),
+          ),
+        );
+      }
     }
 
-    queueHost.replaceChildren(
+    activityHost.replaceChildren(
       h(
         "section",
-        { class: "card" },
+        { class: "card home-activity-card" },
         h(
           "div",
-          { class: "card-head" },
-          h("h2", null, icon("queue"), "Черга етеру"),
+          { class: "home-activity-tabs segmented", role: "tablist", "aria-label": "Етер: черга, замовлення, історія" },
           h(
-            "div",
-            { class: "selector-bar", role: "tablist" },
-            h(
-              "button",
-              {
-                type: "button",
-                role: "tab",
-                "aria-selected": String(queueTab === "queue"),
-                onclick: () => {
-                  queueTab = "queue";
-                  renderQueuePanel();
-                },
+            "button",
+            {
+              type: "button",
+              role: "tab",
+              "aria-selected": String(activityTab === "queue"),
+              onclick: () => {
+                activityTab = "queue";
+                renderActivityPanel();
               },
-              t.radio.tabQueue,
-              h("span", { class: "count" }, String(queue.length)),
-            ),
-            h(
-              "button",
-              {
-                type: "button",
-                role: "tab",
-                "aria-selected": String(queueTab === "recent"),
-                onclick: () => {
-                  queueTab = "recent";
-                  renderQueuePanel();
-                },
+            },
+            icon("queue", "sm"),
+            h("span", null, "Черга"),
+            queue.length ? h("span", { class: "home-tab-count num" }, String(queue.length)) : null,
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              role: "tab",
+              "aria-selected": String(activityTab === "requests"),
+              onclick: () => {
+                activityTab = "requests";
+                renderActivityPanel();
               },
-              t.radio.tabRecent,
-            ),
+            },
+            icon("requests", "sm"),
+            h("span", null, "Замовляли"),
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              role: "tab",
+              "aria-selected": String(activityTab === "history"),
+              onclick: () => {
+                activityTab = "history";
+                renderActivityPanel();
+              },
+            },
+            icon("history", "sm"),
+            h("span", null, "Грали"),
           ),
         ),
         bodyEl,
+      ),
+    );
+  };
+
+  const buildPartnerWidgetEmbedUrl = () => {
+    const origin = window.location.origin;
+    const appBase = String(window.__SAKURADIO_BASE__ || "").replace(/\/+$/, "");
+    const base = appBase ? `${origin}${appBase}/embed.html` : `${origin}/embed`;
+    const params = new URLSearchParams();
+    params.set("style", "compact");
+    params.set("theme", getEffectiveScheme());
+    params.set("hue", String(getAccentHue()));
+    return `${base}?${params.toString()}`;
+  };
+
+  let partnerWidgetIframeEl = null;
+
+  const renderPartnersSection = () => {
+    const visiblePartners = PARTNERS_LIST.slice(0, 4);
+    const showBecomeCard = visiblePartners.length < 4;
+
+    const partnerTiles = visiblePartners.map((p) =>
+      h(
+        "a",
+        {
+          href: p.url,
+          target: "_blank",
+          rel: "noopener noreferrer",
+          class: "partner-tile",
+        },
+        h(
+          "div",
+          { class: "partner-tile-head" },
+          p.useHikkaFavicon
+            ? h("span", { class: "partner-emblem sm is-favicon", "aria-hidden": "true" }, hikkaIcon())
+            : h(
+                "span",
+                {
+                  class: "partner-emblem sm",
+                  style: p.accent ? { "--partner-accent": p.accent } : undefined,
+                  "aria-hidden": "true",
+                },
+                p.iconName ? icon(p.iconName, "sm") : p.name.slice(0, 1).toUpperCase(),
+              ),
+          p.badge ? h("span", { class: "badge accent" }, p.badge) : null,
+        ),
+        h("strong", { class: "partner-tile-name" }, p.name),
+        h("p", { class: "partner-tile-desc" }, p.shortDesc),
+        p.tags?.length
+          ? h(
+              "div",
+              { class: "partner-tile-tags" },
+              ...p.tags.slice(0, 3).map((tag) => h("span", { class: "badge" }, tag)),
+            )
+          : null,
+        h(
+          "div",
+          { class: "partner-tile-foot" },
+          h("span", { class: "partner-tile-link" }, p.domain || p.url.replace(/^https?:\/\//, "")),
+          icon("open", "sm"),
+        ),
+      ),
+    );
+
+    if (showBecomeCard) {
+      partnerTiles.push(
+        h(
+          "div",
+          { class: "partner-tile is-become" },
+          h(
+            "div",
+            { class: "partner-tile-head" },
+            h("span", { class: "partner-emblem sm is-accent", "aria-hidden": "true" }, icon("plus", "sm")),
+            h("span", { class: "badge accent" }, "Співпраця"),
+          ),
+          h("strong", { class: "partner-tile-name" }, "Стати партнером"),
+          h(
+            "p",
+            { class: "partner-tile-desc" },
+            "Маєш аніме-сайт, спільноту чи стрім? Вбудуй наш віджет плеєра та напиши нам — додамо твій проєкт сюди!",
+          ),
+          h(
+            "div",
+            { class: "partner-tile-tags" },
+            h("span", { class: "badge" }, "iframe"),
+            h("span", { class: "badge" }, "OBS"),
+            h("span", { class: "badge" }, "Безкоштовно"),
+          ),
+          h(
+            "div",
+            { class: "partner-tile-become-actions" },
+            h(
+              "a",
+              {
+                href: TELEGRAM_CHANNEL_URL,
+                target: "_blank",
+                rel: "noopener noreferrer",
+                class: "btn accent sm",
+              },
+              icon("send", "sm"),
+              "Telegram",
+            ),
+            h(
+              "a",
+              {
+                href: routeHref("/chat"),
+                class: "btn subtle sm",
+                onclick: (e) => {
+                  e.preventDefault();
+                  navigate("/chat");
+                },
+              },
+              icon("chat", "sm"),
+              "Чат",
+            ),
+          ),
+        ),
+      );
+    }
+
+    partnerWidgetIframeEl = h("iframe", {
+      src: buildPartnerWidgetEmbedUrl(),
+      title: "Приклад живого віджета плеєра SakuraDio",
+      class: "partners-widget-iframe",
+      loading: "lazy",
+      allow: "autoplay",
+    });
+
+    partnersHost.replaceChildren(
+      h(
+        "section",
+        { class: "home-partners" },
+        h(
+          "div",
+          { class: "home-section-head" },
+          h("h2", null, icon("globe"), "Партнери та віджети для сайтів"),
+          h(
+            "a",
+            {
+              href: routeHref("/partners"),
+              class: "btn subtle sm",
+              onclick: (e) => {
+                e.preventDefault();
+                navigate("/partners");
+              },
+            },
+            "Усі партнери",
+            icon("chevronRight", "sm"),
+          ),
+        ),
+        h(
+          "div",
+          { class: "partners-split" },
+          h(
+            "div",
+            { class: "card partners-home-box" },
+            h("span", { class: "partners-eyebrow" }, "Наші партнери"),
+            h("div", { class: "partners-home-grid" }, ...partnerTiles),
+          ),
+          h(
+            "div",
+            { class: "card partners-widget-box" },
+            h(
+              "div",
+              { class: "partners-widget-top" },
+              h("span", { class: "badge accent" }, icon("widget", "sm"), "Віджет для партнерів"),
+              h("h3", null, "Додайте аніме-радіо на свій сайт або стрім"),
+              h(
+                "p",
+                null,
+                "Легкий вбудовуваний плеєр (iframe) із живою обкладинкою, назвою треку, світлою/темною темою та підтримкою OBS. Нижче — живий приклад віджета:",
+              ),
+            ),
+            h("div", { class: "partners-widget-frame-wrap" }, partnerWidgetIframeEl),
+            h(
+              "div",
+              { class: "partners-widget-actions" },
+              h(
+                "a",
+                {
+                  href: routeHref("/share"),
+                  class: "btn accent sm",
+                  onclick: (e) => {
+                    e.preventDefault();
+                    navigate("/share");
+                  },
+                },
+                icon("widget", "sm"),
+                "Конструктор віджета",
+              ),
+              h(
+                "a",
+                {
+                  href: TELEGRAM_CHANNEL_URL,
+                  target: "_blank",
+                  rel: "noopener noreferrer",
+                  class: "btn sm",
+                },
+                icon("send", "sm"),
+                "Telegram-канал",
+              ),
+              h(
+                "a",
+                {
+                  href: routeHref("/chat"),
+                  class: "btn subtle sm",
+                  onclick: (e) => {
+                    e.preventDefault();
+                    navigate("/chat");
+                  },
+                },
+                icon("chat", "sm"),
+                "Чат",
+              ),
+            ),
+          ),
+        ),
       ),
     );
   };
@@ -1383,31 +2255,193 @@ export function mountRadioView(container) {
       (s, n) => s + Number(n || 0),
       0,
     );
+    const registeredUsers = Number(store.radio.stats?.registeredUsersCount || 0);
 
     statsHost.replaceChildren(
       h(
-        "div",
-        { class: "stats-strip" },
+        "section",
+        { class: "home-stats" },
         h(
           "div",
-          { class: "card stat-tile" },
-          h("span", { class: "stat-val" }, String(tracksCount)),
-          h("span", { class: "stat-lbl" }, "Треків у каталозі"),
+          { class: "home-section-head" },
+          h("h2", null, icon("trophy"), "Статистика SakuraDio"),
         ),
         h(
           "div",
-          { class: "card stat-tile" },
-          h("span", { class: "stat-val" }, String(animesCount)),
-          h("span", { class: "stat-lbl" }, "Аніме у базі"),
-        ),
-        h(
-          "div",
-          { class: "card stat-tile", title: "Замовлення та підтримки голосами в черзі" },
-          h("span", { class: "stat-val" }, String(totalReqs)),
-          h("span", { class: "stat-lbl" }, "Голосів слухачів"),
+          { class: "home-stats-grid" },
+          h(
+            "div",
+            { class: "card home-stat-tile" },
+            h("span", { class: "home-stat-icon", "aria-hidden": "true" }, icon("music")),
+            h(
+              "div",
+              { class: "home-stat-body" },
+              h("span", { class: "stat-val num" }, String(tracksCount)),
+              h("span", { class: "stat-lbl" }, "Треків у каталозі"),
+            ),
+          ),
+          h(
+            "div",
+            { class: "card home-stat-tile" },
+            h("span", { class: "home-stat-icon", "aria-hidden": "true" }, icon("library")),
+            h(
+              "div",
+              { class: "home-stat-body" },
+              h("span", { class: "stat-val num" }, String(animesCount)),
+              h("span", { class: "stat-lbl" }, "Аніме у базі"),
+            ),
+          ),
+          h(
+            "div",
+            { class: "card home-stat-tile", title: "Замовлення та підтримки голосами в черзі" },
+            h("span", { class: "home-stat-icon", "aria-hidden": "true" }, icon("requests")),
+            h(
+              "div",
+              { class: "home-stat-body" },
+              h("span", { class: "stat-val num" }, String(totalReqs)),
+              h("span", { class: "stat-lbl" }, "Голосів слухачів"),
+            ),
+          ),
+          h(
+            "div",
+            { class: "card home-stat-tile is-highlight" },
+            h("span", { class: "home-stat-icon is-accent", "aria-hidden": "true" }, icon("user")),
+            h(
+              "div",
+              { class: "home-stat-body" },
+              h("span", { class: "stat-val num" }, String(registeredUsers)),
+              h("span", { class: "stat-lbl" }, "Зареєстрованих користувачів"),
+            ),
+          ),
         ),
       ),
     );
+  };
+
+  const TRACK_TYPE_ORDER = ["OP", "ED", "OST"];
+
+  const formatAddedAgo = (isoOrMs) => {
+    const ms = typeof isoOrMs === "string" ? Date.parse(isoOrMs) : Number(isoOrMs);
+    if (!Number.isFinite(ms) || ms <= 0) return "";
+    const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (diffSec < 3600) return fmtRelativeTime(ms);
+    const hours = Math.floor(diffSec / 3600);
+    if (hours < 24) return `${hours} год тому`;
+    const days = Math.floor(hours / 24);
+    if (days === 1) return "Вчора";
+    if (days < 7) return `${days} дн. тому`;
+    return new Date(ms).toLocaleDateString("uk-UA", { day: "2-digit", month: "short" });
+  };
+
+  const renderLatestAnimeCard = (anime, mode) => {
+    const title = anime.displayTitle || anime.title;
+    const origTitle = getAnimeOriginalTitle(anime, getAnimeTitleLang());
+    const tracksCount = (anime.tracks || []).length;
+    const trackTypes = TRACK_TYPE_ORDER.filter((tp) => (anime.tracks || []).some((tr) => tr.type === tp));
+    const addedAgo = anime.createdAt ? formatAddedAgo(anime.createdAt) : "";
+
+    if (mode === "list") {
+      return renderAnimeLink(title, {
+        className: "card latest-anime-card is-view-list",
+        label: [
+          createPosterEl(anime.poster, "", "latest-anime-poster"),
+          h(
+            "span",
+            { class: "latest-anime-info" },
+            h("strong", { class: "latest-anime-title" }, title),
+            origTitle && origTitle !== title
+              ? h("span", { class: "latest-anime-original" }, origTitle)
+              : null,
+            h(
+              "span",
+              { class: "latest-anime-chips" },
+              anime.year ? h("span", { class: "badge num" }, String(anime.year)) : null,
+              ...trackTypes.map((tp) => h("span", { class: typeChipClass(tp) }, tp)),
+            ),
+          ),
+          h(
+            "span",
+            { class: "latest-anime-list-right" },
+            h(
+              "span",
+              { class: "latest-anime-list-stats num" },
+              h("strong", null, `${tracksCount} трек.`),
+              addedAgo ? h("span", null, addedAgo) : null,
+            ),
+            h("span", { class: "latest-anime-arrow-btn", "aria-hidden": "true" }, icon("chevronRight", "sm")),
+          ),
+        ],
+      });
+    }
+
+    if (mode === "cards") {
+      return renderAnimeLink(title, {
+        className: "card latest-anime-card is-view-cards",
+        label: [
+          h(
+            "span",
+            { class: "latest-anime-media" },
+            createPosterEl(anime.poster, "", "latest-anime-poster"),
+            h("span", { class: "latest-anime-scrim", "aria-hidden": "true" }),
+            h(
+              "span",
+              { class: "latest-anime-media-foot" },
+              h("span", { class: "latest-anime-media-count num" }, `${tracksCount} трек.`),
+              trackTypes.length
+                ? h(
+                    "span",
+                    { class: "latest-anime-media-types" },
+                    ...trackTypes.map((tp) => h("span", { class: "latest-anime-glass-pill" }, tp)),
+                  )
+                : null,
+            ),
+          ),
+          h(
+            "span",
+            { class: "latest-anime-info" },
+            h("strong", { class: "latest-anime-title" }, title),
+            origTitle && origTitle !== title
+              ? h("span", { class: "latest-anime-original" }, origTitle)
+              : null,
+            anime.year || addedAgo
+              ? h(
+                  "span",
+                  { class: "latest-anime-foot" },
+                  anime.year ? h("span", { class: "badge num" }, String(anime.year)) : h("span"),
+                  addedAgo ? h("span", { class: "latest-anime-meta" }, addedAgo) : null,
+                )
+              : null,
+          ),
+        ],
+      });
+    }
+
+    // Default: "compact" (Variant A — compact horizontal Fluent tile)
+    return renderAnimeLink(title, {
+      className: "card latest-anime-card is-view-compact",
+      label: [
+        createPosterEl(anime.poster, "", "latest-anime-poster"),
+        h(
+          "span",
+          { class: "latest-anime-info" },
+          h("strong", { class: "latest-anime-title" }, title),
+          origTitle && origTitle !== title
+            ? h("span", { class: "latest-anime-original" }, origTitle)
+            : null,
+          h(
+            "span",
+            { class: "latest-anime-foot" },
+            h(
+              "span",
+              { class: "latest-anime-chips" },
+              anime.year ? h("span", { class: "badge num" }, String(anime.year)) : null,
+              h("span", { class: "badge accent num" }, icon("music", "sm"), `${tracksCount} трек.`),
+            ),
+            h("span", { class: "latest-anime-chev", "aria-hidden": "true" }, icon("chevronRight", "sm")),
+          ),
+        ),
+      ],
+    });
   };
 
   const renderLatestAnimes = () => {
@@ -1416,72 +2450,32 @@ export function mountRadioView(container) {
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || String(a.id).localeCompare(String(b.id)))
       .slice(0, 6);
 
+    const viewSwitcher = createViewModeSwitcher({
+      value: latestAnimesViewMode,
+      ariaLabel: "Вигляд останніх доданих тайтлів",
+      onChange: (nextMode) => {
+        latestAnimesViewMode = nextMode;
+        saveViewMode(LS_LATEST_ANIMES_VIEW_MODE, nextMode);
+        renderLatestAnimes();
+      },
+    });
+
     latestAnimesHost.replaceChildren(
       h("section", { class: "latest-animes" },
-        h("div", { class: "latest-animes-head" }, h("h2", null, icon("library"), t.radio.latestAnimes)),
+        h(
+          "div",
+          { class: "latest-animes-head" },
+          h("h2", null, icon("library"), t.radio.latestAnimes),
+          animes.length ? viewSwitcher.el : null,
+        ),
         animes.length
-          ? h("div", { class: "latest-animes-grid" }, ...animes.map((anime) => {
-              const title = anime.displayTitle || anime.title;
-              const origTitle = getAnimeOriginalTitle(anime, getAnimeTitleLang());
-              return renderAnimeLink(title, {
-                className: "card latest-anime-card",
-                label: [
-                  createPosterEl(anime.poster, "", "latest-anime-poster"),
-                  h("span", { class: "latest-anime-info" },
-                    h("strong", { class: "latest-anime-title" }, title),
-                    origTitle && origTitle !== title
-                      ? h("span", { class: "latest-anime-original" }, origTitle) : null,
-                    h("span", { class: "latest-anime-meta" },
-                      [anime.year, `Треків: ${(anime.tracks || []).length}`].filter(Boolean).join(" · ")),
-                    h("span", { class: "latest-anime-action" }, "Відкрити в каталозі →"),
-                  ),
-                ],
-              });
-            }))
-          : h("div", { class: "empty" }, h("p", null,
-              store.catalog.loaded ? t.radio.latestAnimesEmpty : t.radio.latestAnimesLoading)),
-      ),
-    );
-  };
-
-  const renderRecentPlays = () => {
-    const curId = store.radio.current?.id;
-    const plays = (store.radio.stats?.recentPlays || [])
-      .filter((p, idx) => !(idx === 0 && curId && p.trackId === curId))
-      .slice(0, 8);
-
-    recentHost.replaceChildren(
-      h(
-        "section",
-        { class: "card" },
-        h("div", { class: "card-head" }, h("h2", null, icon("history"), t.radio.recentlyPlayed)),
-        plays.length
           ? h(
               "div",
-              { class: "activity-list" },
-              ...plays.map((p) =>
-                h(
-                  "div",
-                  { class: "list-row" },
-                  createPosterEl(p.animePoster, p.animeTitle, "thumb poster"),
-                  h(
-                    "div",
-                    { class: "row-main" },
-                    h("strong", { title: p.title }, p.title),
-                    h("small", { title: `${p.artist} · ${p.animeTitle}` }, renderMetaLinks(p)),
-                  ),
-                  h(
-                    "div",
-                    { class: "side-meta" },
-                    p.requestedBy
-                      ? createUserMentionEl(p.requestedBy, p.requestedByUsername)
-                      : h("span", null, t.radio.randomTag),
-                    h("span", { class: "time" }, fmtRelativeTime(p.playedAt)),
-                  ),
-                ),
-              ),
+              { class: `latest-animes-grid is-view-${latestAnimesViewMode}` },
+              ...animes.map((anime) => renderLatestAnimeCard(anime, latestAnimesViewMode)),
             )
-          : h("div", { class: "empty" }, icon("history"), h("p", null, "Історія відтворень поки порожня")),
+          : h("div", { class: "empty" }, h("p", null,
+              store.catalog.loaded ? t.radio.latestAnimesEmpty : t.radio.latestAnimesLoading)),
       ),
     );
   };
@@ -1489,39 +2483,56 @@ export function mountRadioView(container) {
   const renderAll = () => {
     renderHeader();
     syncHeroView();
-    renderQueuePanel();
-    renderStatsStrip();
+    renderFeaturesPanel();
+    renderChatCommunityPanel();
+    renderActivityPanel();
     renderLatestAnimes();
-    renderRecentPlays();
+    renderPartnersSection();
+    renderStatsStrip();
   };
 
   const onRadioChange = () => {
     renderHeader();
     syncHeroView();
-    renderQueuePanel();
+    renderChatCommunityPanel();
+    renderActivityPanel();
     renderStatsStrip();
-    renderRecentPlays();
   };
 
   const onSessionChange = () => {
     renderHeader();
     syncHeroView();
-    renderRecentPlays();
+    renderChatCommunityPanel();
+    renderActivityPanel();
   };
 
   const unsubs = [
     subscribe("radio", onRadioChange),
+    subscribe("roomUsers", renderChatCommunityPanel),
+    subscribe("stream", () => {
+      syncHeroView();
+      syncHeroControls();
+    }),
+    subscribe("personal", () => {
+      if (isPersonalStreamActive()) {
+        syncHeroView();
+        syncHeroControls();
+      }
+    }),
     subscribe("audio", syncHeroControls),
     subscribe("catalog", () => { renderStatsStrip(); renderLatestAnimes(); }),
     subscribe("session", onSessionChange),
     subscribe("favorites", syncHeroView),
     subscribe("playlists", () => {
       syncHeroView();
-      renderRecentPlays();
+      renderActivityPanel();
     }),
     subscribe("progress", updateProgressOnly),
     onThemeChange((info) => {
       if (info?.changed === "animeTitleLang") renderLatestAnimes();
+      if (partnerWidgetIframeEl && (info?.changed === "scheme" || info?.changed === "hue")) {
+        partnerWidgetIframeEl.src = buildPartnerWidgetEmbedUrl();
+      }
     }),
   ];
 

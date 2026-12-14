@@ -1,0 +1,1054 @@
+/* ═══════════════════════════════════════════════════════════════════════
+   SakuraDio — Winter / Christmas / New Year Seasonal Theme (WinUI 3)
+   All holiday styling is strictly scoped under :root[data-holiday="on"].
+   Respects data-perf="lite" and prefers-reduced-motion.
+   ═══════════════════════════════════════════════════════════════════════ */
+
+:root[data-holiday="on"] {
+  --hg-gold: light-dark(#cf8200, #ffe08a);
+  --hg-sakura: light-dark(#d83b84, #ff96ca);
+  --hg-ice: light-dark(#0e88c8, #9ee0ff);
+  --hg-wire: light-dark(rgb(71 85 105 / 0.44), rgb(226 232 240 / 0.34));
+  --hg-wire-soft: light-dark(rgb(100 116 139 / 0.36), rgb(241 245 249 / 0.28));
+  --hg-socket: light-dark(#526072, #8a95a6);
+  --hg-pine-dark: light-dark(#144d33, #154f35);
+  --hg-pine-mid: light-dark(#1c6d48, #20764f);
+  --hg-pine-light: light-dark(#2a8b5e, #349c6c);
+  --hg-frost-tip: light-dark(#d7eeff, #d4f1ff);
+  --hg-berry: light-dark(#c81e3c, #e53955);
+  --hg-berry-alt: light-dark(#e12d4b, #ff5673);
+
+  --hs-rim: light-dark(rgb(184 220 250 / 0.78), rgb(226 244 255 / 0.46));
+
+  /* Smooth non-stretching SVG corner snow cushions with baked-in subtle under-shadow (zero CSS filter passes) */
+  --hs-cap-left: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 15'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0%25' stop-color='%23ffffff'/%3E%3Cstop offset='66%25' stop-color='%23eaf5ff'/%3E%3Cstop offset='100%25' stop-color='%23cbe4fc'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M3 6.8C12 2.6 26 2 39 4.9c9 2 17-.7 28 .9 8 1.2 16 1.7 24 2-9 1.7-19 1.8-29 1.3-10-.4-18 3.4-30 2.8-11-.6-18 1.6-26-1-3.5-1.1-4.8-2.8-3-4.1Z' fill='%235b92c6' opacity='.28'/%3E%3Cpath d='M3 5.4C12 1.2 26 .6 39 3.5c9 2 17-.7 28 .9 8 1.2 16 1.7 24 2-9 1.7-19 1.8-29 1.3-10-.4-18 3.4-30 2.8-11-.6-18 1.6-26-1-3.5-1.1-4.8-2.8-3-4.1Z' fill='url(%23g)'/%3E%3Ccircle cx='88' cy='9.2' r='1.05' fill='%23ffffff' opacity='.75'/%3E%3Ccircle cx='51' cy='11.3' r='.9' fill='%23ffffff' opacity='.65'/%3E%3C/svg%3E");
+  --hs-cap-right: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 15'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0%25' stop-color='%23ffffff'/%3E%3Cstop offset='66%25' stop-color='%23eaf5ff'/%3E%3Cstop offset='100%25' stop-color='%23cbe4fc'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cg transform='translate(96 0) scale(-1 1)'%3E%3Cpath d='M3 6.8C12 2.6 26 2 39 4.9c9 2 17-.7 28 .9 8 1.2 16 1.7 24 2-9 1.7-19 1.8-29 1.3-10-.4-18 3.4-30 2.8-11-.6-18 1.6-26-1-3.5-1.1-4.8-2.8-3-4.1Z' fill='%235b92c6' opacity='.28'/%3E%3Cpath d='M3 5.4C12 1.2 26 .6 39 3.5c9 2 17-.7 28 .9 8 1.2 16 1.7 24 2-9 1.7-19 1.8-29 1.3-10-.4-18 3.4-30 2.8-11-.6-18 1.6-26-1-3.5-1.1-4.8-2.8-3-4.1Z' fill='url(%23g)'/%3E%3Ccircle cx='88' cy='9.2' r='1.05' fill='%23ffffff' opacity='.75'/%3E%3Ccircle cx='51' cy='11.3' r='.9' fill='%23ffffff' opacity='.65'/%3E%3C/g%3E%3C/svg%3E");
+}
+
+:root[data-holiday="on"],
+.ts-preview-stage {
+  --holiday-gold: light-dark(#b46900, #ffd97d);
+  --holiday-gold-bg: light-dark(rgb(217 148 0 / 0.12), rgb(255 217 125 / 0.14));
+  --holiday-gold-stroke: light-dark(rgb(180 105 0 / 0.32), rgb(255 217 125 / 0.36));
+  --holiday-frost: light-dark(#0284c7, #cfefff);
+  --holiday-frost-glow: light-dark(rgb(14 165 233 / 0.42), rgb(125 211 252 / 0.56));
+}
+
+/* Hide all holiday-only elements cleanly when holiday mode is OFF (keep admin /settings/timer preview visible) */
+:root:not([data-holiday="on"]) .holiday-garland-bar,
+:root:not([data-holiday="on"]) .holiday-ambient-canvas,
+:root:not([data-holiday="on"]) #titlebar .holiday-timer-bar,
+:root[data-holiday-timer-enabled="off"] #titlebar .holiday-timer-bar,
+:root:not([data-holiday="on"]) .holiday-snowcap,
+:root:not([data-holiday="on"]) .hero-holiday-fx {
+  display: none !important;
+}
+
+/* ── 1. Ambient Winter Sakura Canvas ─────────────────────────────────── */
+.holiday-ambient-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 55;
+  contain: strict;
+}
+
+/* ── 2. Header Garland (Drapes smoothly from bottom edge of #titlebar) ─ */
+.holiday-garland-bar {
+  position: fixed;
+  top: calc(var(--titlebar-h) - 2px);
+  left: 0;
+  right: 0;
+  z-index: 95;
+  pointer-events: none;
+  overflow: hidden;
+  line-height: 0;
+  contain: layout style paint;
+}
+.holiday-garland-bar .hg-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.holiday-garland-bar .hg-bulb {
+  pointer-events: none;
+  transform-box: fill-box;
+  transform-origin: 50% 0%;
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), filter 200ms ease;
+}
+.holiday-garland-bar .hg-core {
+  pointer-events: auto;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .holiday-garland-bar .hg-bulb:hover {
+    transform: scale(1.22) rotate(7deg);
+    filter: brightness(1.3);
+  }
+}
+.holiday-garland-bar .hg-bulb.is-popped {
+  transform: scale(1.32) rotate(-9deg);
+  filter: brightness(1.45);
+}
+
+/* Gentle breathing lights (opacity-only on halo, halves animated SVG nodes, <= 0.35 Hz WCAG-safe) */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-holiday="on"]:not([data-perf="lite"]) .holiday-garland-bar .hg-halo {
+    animation: hg-breathe var(--hg-dur, 3.6s) ease-in-out var(--hg-delay, 0s) infinite;
+  }
+}
+@keyframes hg-breathe {
+  0%, 100% { opacity: 0.96; }
+  50% { opacity: 0.32; }
+}
+
+/* ── 3. Header New Year Countdown (bridge | classic | Steins;Gate Nixie) ── */
+.holiday-timer-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-width: 480px;
+  color: var(--text-1);
+  white-space: nowrap;
+  user-select: none;
+  contain: layout style;
+}
+
+/* Shared centered celebration greeting (Jan 1–7) */
+.ht-celebrate-center {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+}
+.ht-celebrate-text {
+  font: 700 0.8125rem/1 var(--font-text);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  background: linear-gradient(90deg, var(--accent-text), var(--holiday-gold), var(--holiday-frost));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ht-celebrate-star {
+  color: var(--holiday-gold);
+  font-size: 0.78rem;
+  line-height: 1;
+}
+.ht-mark {
+  display: inline-grid;
+  place-items: center;
+  color: var(--holiday-frost);
+  flex-shrink: 0;
+}
+
+/* ── Style 1 (Default): "bridge" — Borderless Mica 2026 -> 2027 Bridge ── */
+.holiday-timer-bar.is-style-bridge {
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  height: 36px;
+  padding: 0 6px;
+}
+.ht-bridge-row {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ht-bridge-year {
+  font: 600 0.75rem/1 var(--font-mono);
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+.ht-bridge-year.is-target {
+  color: var(--accent-text);
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ht-bridge-clock {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 7px;
+  min-width: 0;
+}
+.ht-bridge-clock .ht-mark {
+  align-self: center;
+}
+.ht-bseg {
+  font: 700 0.875rem/1 var(--font-mono);
+  color: var(--text-1);
+  letter-spacing: -0.01em;
+}
+.ht-bseg.is-secs {
+  color: var(--accent-text);
+}
+.ht-bu {
+  font: 500 0.7rem/1 var(--font-text);
+  color: var(--text-3);
+  margin-left: 1px;
+}
+.ht-bseg.is-secs .ht-bu {
+  color: color-mix(in oklch, var(--accent-text) 78%, var(--text-3));
+}
+.ht-bridge-rail {
+  position: relative;
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--divider);
+  overflow: visible;
+}
+.ht-bridge-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(var(--ht-progress, 0) * 100%);
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), var(--holiday-frost));
+}
+.ht-bridge-dot {
+  position: absolute;
+  top: 50%;
+  left: calc(var(--ht-progress, 0) * 100%);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--holiday-frost);
+  box-shadow: 0 0 8px var(--holiday-frost-glow);
+  transform: translate(-50%, -50%);
+}
+
+/* ── Style 2: "classic" — Fluent Horology Acrylic Bar (Standard) ── */
+.holiday-timer-bar.is-style-classic {
+  gap: 12px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 8px;
+  background:
+    radial-gradient(240px 44px at 50% 0%, color-mix(in oklch, var(--accent) 14%, transparent), transparent 72%),
+    var(--ctl);
+  border: 1px solid var(--ctl-stroke);
+  border-bottom-color: color-mix(in oklch, var(--accent) 26%, var(--ctl-stroke-bottom));
+  box-shadow:
+    inset 0 1px 0 light-dark(rgb(255 255 255 / 0.72), rgb(255 255 255 / 0.08)),
+    0 2px 10px -4px light-dark(rgb(0 0 0 / 0.08), rgb(0 0 0 / 0.42));
+  overflow: hidden;
+}
+.holiday-timer-bar.is-style-classic.is-celebration {
+  border-color: color-mix(in oklch, var(--accent) 44%, var(--ctl-stroke));
+  background:
+    linear-gradient(
+      90deg,
+      color-mix(in oklch, var(--accent) 14%, var(--ctl)),
+      color-mix(in srgb, var(--holiday-gold-bg) 80%, var(--ctl)),
+      color-mix(in oklch, var(--accent) 14%, var(--ctl))
+    );
+}
+.ht-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+.ht-eyebrow {
+  font: 700 0.6875rem/1 var(--font-text);
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--text-2);
+  max-width: 136px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ht-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--divider);
+  flex-shrink: 0;
+}
+.ht-units {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ht-unit {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.ht-val {
+  display: inline-grid;
+  place-items: center;
+  min-width: 28px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: light-dark(rgb(0 0 0 / 0.045), rgb(255 255 255 / 0.065));
+  border: 1px solid light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.08));
+  font: 600 0.8125rem/1 var(--font-mono);
+  letter-spacing: 0.02em;
+  color: var(--text-1);
+}
+.ht-unit.is-secs .ht-val {
+  color: var(--accent-text);
+  background: var(--accent-subtle);
+  border-color: color-mix(in oklch, var(--accent) 28%, transparent);
+}
+.ht-lbl {
+  font: 500 0.6875rem/1 var(--font-text);
+  color: var(--text-3);
+}
+.ht-colon {
+  font: 600 0.75rem/1 var(--font-mono);
+  color: var(--text-3);
+  opacity: 0.55;
+  margin-inline: -1px;
+}
+.ht-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: transparent;
+  pointer-events: none;
+}
+.ht-progress::before {
+  content: "";
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  transform: scaleX(var(--ht-progress, 0));
+  background: linear-gradient(90deg, var(--accent), var(--holiday-frost));
+  opacity: 0.78;
+}
+
+/* ── Style 3: "divergence" — Steins;Gate IN-14 Nixie Tube Meter ── */
+.holiday-timer-bar.is-style-divergence {
+  max-width: 472px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background:
+    radial-gradient(280px 38px at 50% 58%, rgb(255 106 0 / 0.2), transparent 72%),
+    linear-gradient(180deg, #1b1817 0%, #100d0c 100%);
+  border: 1px solid rgb(255 152 64 / 0.24);
+  border-bottom-color: rgb(255 110 26 / 0.42);
+  box-shadow:
+    inset 0 1px 0 rgb(255 212 168 / 0.14),
+    inset 0 -4px 10px rgb(0 0 0 / 0.65),
+    0 3px 14px -4px rgb(0 0 0 / 0.55),
+    0 0 18px -8px rgb(255 102 0 / 0.42);
+  overflow: hidden;
+  cursor: pointer;
+}
+.ht-nixie-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.ht-nixie-pair {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 3px;
+}
+.ht-nixie-unit {
+  font: 600 0.5625rem/1 var(--font-mono);
+  color: rgb(255 170 96 / 0.46);
+  margin: 0 1px 2px 1px;
+  letter-spacing: 0.02em;
+}
+.ht-nixie-tube {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 27px;
+  border-radius: 7px 7px 3px 3px;
+  background:
+    repeating-linear-gradient(
+      60deg,
+      transparent 0 3px,
+      rgb(255 176 110 / 0.045) 3px 3.6px
+    ),
+    repeating-linear-gradient(
+      -60deg,
+      transparent 0 3px,
+      rgb(255 176 110 / 0.045) 3px 3.6px
+    ),
+    radial-gradient(ellipse 75% 65% at 50% 52%, rgb(255 96 0 / 0.22), rgb(14 10 9 / 0.92) 78%);
+  border: 1px solid rgb(255 190 130 / 0.16);
+  border-bottom: 2px solid #2b2320;
+  box-shadow:
+    inset 0 1px 3px rgb(255 255 255 / 0.14),
+    inset 0 -2px 4px rgb(0 0 0 / 0.72),
+    0 0 8px -2px rgb(255 96 0 / 0.32);
+  overflow: hidden;
+}
+/* Glass dome specular reflection streak */
+.ht-nixie-tube::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2.5px;
+  width: 3px;
+  height: 15px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.28), transparent);
+  pointer-events: none;
+}
+.ht-nixie-ghost {
+  position: absolute;
+  font: 400 1.05rem/1 var(--font-mono);
+  color: rgb(255 160 80 / 0.085);
+  pointer-events: none;
+}
+.ht-nixie-digit {
+  position: relative;
+  z-index: 1;
+  font: 500 1.02rem/1 var(--font-mono);
+  color: #fff1cc;
+  text-shadow:
+    0 0 2px #ffb866,
+    0 0 6px #ff7b1a,
+    0 0 13px #ff4500,
+    0 0 22px rgb(255 60 0 / 0.55);
+}
+.ht-nixie-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  margin-bottom: 3px;
+  align-self: flex-end;
+  background: #ffcf87;
+  box-shadow:
+    0 0 3px #ff8a24,
+    0 0 8px #ff4d00;
+  flex-shrink: 0;
+}
+.ht-nixie-dot.is-decimal {
+  margin: 0 1px 3px;
+}
+.ht-progress.is-nixie::before {
+  background: linear-gradient(90deg, #b83b00, #ff851b, #ffe0a3);
+  box-shadow: 0 0 8px rgb(255 110 0 / 0.75);
+  opacity: 0.92;
+}
+.holiday-timer-bar.is-style-divergence.is-shifting .ht-nixie-digit {
+  color: #ffffff;
+  text-shadow:
+    0 0 4px #ffd28a,
+    0 0 10px #ff841f,
+    0 0 18px #ff4500;
+}
+/* Centered Steins;Gate Jan 1–7 celebration (1.048596 worldline reached) */
+.ht-nixie-celebrate {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.ht-nixie-tubes.is-mini {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+}
+.ht-nixie-tubes.is-mini .ht-nixie-tube {
+  width: 17px;
+  height: 23px;
+}
+.ht-nixie-tubes.is-mini .ht-nixie-digit,
+.ht-nixie-tubes.is-mini .ht-nixie-ghost {
+  font-size: 0.85rem;
+}
+.ht-nixie-greet {
+  font: 700 0.75rem/1 var(--font-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #ffebd0;
+  text-shadow:
+    0 0 4px #ff8c2e,
+    0 0 12px #ff4800;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ht-bridge-fill { transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1); }
+  .ht-bridge-dot { transition: left 320ms cubic-bezier(0.22, 1, 0.36, 1); }
+}
+
+@media (width < 1180px) {
+  .holiday-timer-bar.is-style-classic {
+    gap: 8px;
+    padding: 0 10px;
+  }
+  .ht-unit.is-secs,
+  .ht-colon.is-secs-colon,
+  .ht-nixie-pair.is-secs,
+  .ht-nixie-dot.is-secs-sep {
+    display: none;
+  }
+}
+@media (width < 940px) {
+  .ht-eyebrow,
+  .ht-divider,
+  .ht-bseg.is-secs,
+  .ht-nixie-tubes.is-mini {
+    display: none;
+  }
+  .ht-val {
+    min-width: 24px;
+    padding: 0 4px;
+    font-size: 0.75rem;
+  }
+}
+@media (width < 760px) {
+  .holiday-timer-bar.is-style-classic {
+    height: 32px;
+    padding: 0 8px;
+    gap: 6px;
+  }
+  .holiday-timer-bar.is-style-bridge {
+    height: 32px;
+    padding: 0 4px;
+  }
+  .holiday-timer-bar.is-style-divergence {
+    height: 32px;
+    padding: 0 8px;
+  }
+  .ht-nixie-tube {
+    width: 19px;
+    height: 23px;
+  }
+  .ht-nixie-digit,
+  .ht-nixie-ghost {
+    font-size: 0.88rem;
+  }
+  .ht-bseg { font-size: 0.78rem; }
+  .ht-bridge-year { font-size: 0.68rem; }
+  .ht-celebrate-text,
+  .ht-nixie-greet {
+    font-size: 0.7rem;
+    letter-spacing: 0.08em;
+  }
+  .ht-units { gap: 4px; }
+  .ht-unit { gap: 2px; }
+  .ht-lbl { font-size: 0.625rem; }
+}
+@media (width < 520px) {
+  .holiday-timer-bar { display: none; }
+}
+
+/* ── 4. Universal Pillowy Snowcaps on ALL .page .card Blocks & Player ── */
+:where(:root[data-holiday="on"] .page .card) {
+  position: relative;
+}
+:root[data-holiday="on"] .page .card::before {
+  content: "";
+  position: absolute;
+  top: -4px;
+  left: 8px;
+  right: 8px;
+  height: 14px;
+  pointer-events: none;
+  z-index: 6;
+  background-image:
+    var(--hs-cap-left),
+    var(--hs-cap-right),
+    linear-gradient(
+      90deg,
+      transparent 56px,
+      var(--hs-rim) 84px,
+      var(--hs-rim) calc(100% - 84px),
+      transparent calc(100% - 56px)
+    );
+  background-repeat: no-repeat, no-repeat, no-repeat;
+  background-position: left top, right top, center 4px;
+  background-size: min(44%, 82px) 13px, min(44%, 82px) 13px, 100% 2px;
+}
+/* Only outer cards get snowcaps — never nested sub-cards */
+:root[data-holiday="on"] .page .card .card::before {
+  display: none;
+}
+/* Cards with overflow:hidden hug the snowcap flush inside their rounded upper border */
+:root[data-holiday="on"] .page :is(.partners-widget-box, .profile-hero, .artist-hero, .chat-page-main, .pl-card, .premium-hero, .ach-section)::before {
+  top: 0;
+  left: 4px;
+  right: 4px;
+  height: 12px;
+  background-size: min(44%, 78px) 12px, min(44%, 78px) 12px, 100% 2px;
+}
+
+/* Floating Player Snowcap (single lightweight div reusing cached SVG data-URIs) */
+.holiday-snowcap {
+  position: absolute;
+  top: -4px;
+  left: 6px;
+  right: 6px;
+  height: 13px;
+  pointer-events: none;
+  z-index: 6;
+  background-image:
+    var(--hs-cap-left),
+    var(--hs-cap-right),
+    linear-gradient(
+      90deg,
+      transparent 54px,
+      var(--hs-rim) 80px,
+      var(--hs-rim) calc(100% - 80px),
+      transparent calc(100% - 54px)
+    );
+  background-repeat: no-repeat, no-repeat, no-repeat;
+  background-position: left top, right top, center 4px;
+  background-size: min(44%, 78px) 12px, min(44%, 78px) 12px, 100% 2px;
+}
+:root[data-player-layout="docked"] .holiday-snowcap.is-player,
+.fp-queue-dock[data-open="true"] ~ .fp-stage .holiday-snowcap.is-player {
+  opacity: 0;
+}
+
+/* Allow Hero player card to display outer pillowy snowcap without clipping */
+:root[data-holiday="on"] .hero-player-card {
+  overflow: visible;
+  border-color: color-mix(in srgb, var(--holiday-gold) 28%, var(--card-stroke));
+}
+:root[data-holiday="on"] .hero-player-card .hero-stage {
+  border-radius: var(--r-card) var(--r-card) 0 0;
+}
+:root[data-holiday="on"] .hero-player-card .hero-controls {
+  border-radius: 0 0 var(--r-card) var(--r-card);
+}
+
+/* ── 5. Hero Player: Snowglobe + Festive Bokeh Stage (Branchless) ────── */
+:root[data-holiday="on"] .hero-stage {
+  box-shadow:
+    inset 0 0 44px rgb(186 230 255 / 0.14),
+    inset 0 0 56px rgb(255 214 130 / 0.10),
+    inset 0 1px 0 rgb(255 255 255 / 0.28);
+}
+
+.hero-holiday-fx {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  overflow: hidden;
+  border-radius: inherit;
+  contain: layout style paint;
+}
+.hero-stage:has(.hero-video-wrap:not([hidden])) .hero-holiday-fx {
+  display: none;
+}
+
+.hero-holiday-frost {
+  position: absolute;
+  top: 0;
+  width: 112px;
+  height: 112px;
+  opacity: 0.85;
+}
+.hero-holiday-frost.is-left { left: 0; }
+.hero-holiday-frost.is-right { right: 0; transform: scaleX(-1); }
+
+.hero-holiday-bokeh {
+  position: absolute;
+  border-radius: 50%;
+  opacity: 0.44;
+  transform: translate(-50%, -50%);
+}
+.hero-holiday-bokeh.is-gold {
+  background: radial-gradient(circle, rgb(255 218 128 / 0.42) 0%, rgb(255 200 96 / 0.12) 48%, transparent 72%);
+}
+.hero-holiday-bokeh.is-sakura {
+  background: radial-gradient(circle, rgb(255 154 206 / 0.38) 0%, rgb(255 130 192 / 0.10) 48%, transparent 72%);
+}
+.hero-holiday-bokeh.is-ice {
+  background: radial-gradient(circle, rgb(165 228 255 / 0.34) 0%, rgb(125 211 252 / 0.08) 48%, transparent 72%);
+}
+
+.hero-holiday-flake {
+  position: absolute;
+  top: -8px;
+  width: var(--f-sz, 3px);
+  height: var(--f-sz, 3px);
+  border-radius: 50%;
+  background: rgb(235 248 255 / 0.85);
+  box-shadow: 0 0 6px rgb(186 230 255 / 0.55);
+  opacity: 0;
+}
+.hero-holiday-flake.is-petal {
+  width: calc(var(--f-sz, 3.5px) * 1.45);
+  height: calc(var(--f-sz, 3.5px) * 0.9);
+  border-radius: 75% 15% 75% 15%;
+  background: rgb(255 186 220 / 0.86);
+  box-shadow: 0 0 6px rgb(255 154 206 / 0.45);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-holiday="on"]:not([data-perf="lite"]) .hero-holiday-bokeh {
+    animation: hero-bokeh-drift var(--b-dur, 7.5s) ease-in-out var(--b-delay, 0s) infinite;
+  }
+  :root[data-holiday="on"]:not([data-perf="lite"]) .hero-holiday-flake {
+    animation: hero-snowglobe-fall var(--f-dur, 7s) linear var(--f-delay, 0s) infinite;
+  }
+}
+@keyframes hero-bokeh-drift {
+  0%, 100% { transform: translate(-50%, -50%) scale(1); opacity: 0.38; }
+  50% { transform: translate(calc(-50% + 8px), calc(-50% - 10px)) scale(1.14); opacity: 0.68; }
+}
+@keyframes hero-snowglobe-fall {
+  0% { transform: translate3d(0, 0, 0) rotate(0deg); opacity: 0; }
+  12% { opacity: 0.78; }
+  84% { opacity: 0.65; }
+  100% { transform: translate3d(18px, 310px, 0) rotate(140deg); opacity: 0; }
+}
+
+:root[data-holiday="on"] .hero-cover-wrap {
+  box-shadow:
+    0 16px 40px rgb(0 0 0 / 0.62),
+    0 0 0 1.5px rgb(220 243 255 / 0.48),
+    0 0 26px rgb(165 224 255 / 0.24),
+    0 0 38px rgb(255 214 128 / 0.16);
+}
+:root[data-holiday="on"] .hero-player-card.is-listening .hero-cover-wrap {
+  box-shadow:
+    0 18px 44px rgb(0 0 0 / 0.68),
+    0 0 0 1.5px color-mix(in oklch, var(--accent) 55%, #ffe6a8),
+    0 0 32px color-mix(in oklch, var(--accent) 34%, rgb(165 224 255 / 0.32));
+}
+
+:root[data-holiday="on"] .hero-progress-fill {
+  background: linear-gradient(
+    90deg,
+    var(--accent) 0%,
+    color-mix(in oklch, var(--accent) 55%, #ffd97d) 68%,
+    var(--holiday-frost) 100%
+  );
+}
+:root[data-holiday="on"] .hero-progress-knob {
+  width: 16px;
+  height: 16px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  display: grid;
+  place-items: center;
+}
+:root[data-holiday="on"] .hero-progress-knob::before {
+  content: "❄";
+  font-size: 13px;
+  line-height: 1;
+  color: var(--holiday-frost);
+  text-shadow: 0 0 8px var(--holiday-frost-glow);
+}
+
+:root[data-holiday="on"] .hero-play-btn {
+  background: linear-gradient(
+    135deg,
+    var(--accent) 0%,
+    color-mix(in oklch, var(--accent) 68%, #f0b442) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.28),
+    0 4px 16px -4px color-mix(in oklch, var(--accent) 52%, rgb(240 180 66 / 0.38));
+}
+
+/* ── 6. Festive Floating Bottom Player Bar ───────────────────────────── */
+:root[data-holiday="on"] .fp-stage {
+  position: relative;
+}
+:root[data-holiday="on"] .fp-surface {
+  border-color: color-mix(in srgb, var(--holiday-gold) 36%, var(--surface-stroke));
+  box-shadow:
+    inset 0 1px 0 light-dark(rgb(255 255 255 / 0.72), rgb(225 245 255 / 0.14)),
+    0 0 22px -6px color-mix(in srgb, var(--holiday-gold) 24%, transparent),
+    var(--shadow-dialog-2),
+    var(--shadow-flyout);
+}
+:root[data-holiday="on"] .fp-progress-fill {
+  background: linear-gradient(
+    90deg,
+    var(--accent) 0%,
+    color-mix(in oklch, var(--accent) 55%, #ffd97d) 72%,
+    var(--holiday-frost) 100%
+  );
+}
+:root[data-holiday="on"] .fp-queue-pill {
+  border-color: color-mix(in srgb, var(--holiday-gold) 38%, var(--surface-stroke));
+  box-shadow:
+    0 3px 12px color-mix(in srgb, var(--holiday-gold) 18%, light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.28))),
+    inset 0 1px 0 light-dark(rgb(255 255 255 / 0.72), rgb(255 255 255 / 0.12));
+}
+:root[data-holiday="on"] .fp-play-btn {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--holiday-gold) 44%, transparent), 0 4px 12px -3px color-mix(in oklch, var(--accent) 52%, transparent);
+}
+
+/* ── 7. Festive Accents in Chat, Dedications & Sidebar Petals ────────── */
+:root[data-holiday="on"] .hero-dedication-pill.is-order {
+  background: linear-gradient(
+    135deg,
+    rgb(22 20 28 / 0.86) 0%,
+    color-mix(in srgb, #ffd97d 14%, rgb(22 20 28 / 0.86)) 100%
+  );
+  border-color: rgb(255 217 125 / 0.46);
+  box-shadow: 0 4px 16px -4px rgb(255 204 102 / 0.28);
+}
+:root[data-holiday="on"] .hero-dedication-pill.is-order::before {
+  content: "🎁";
+  font-size: 0.82rem;
+  line-height: 1;
+}
+:root[data-holiday="on"] .hero-dedication-pill.is-order > .icon {
+  display: none;
+}
+
+:root[data-holiday="on"] .queue-note {
+  display: inline-block;
+  max-width: 100%;
+  margin-top: 2px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--holiday-gold-stroke);
+  background: linear-gradient(
+    135deg,
+    var(--accent-subtle) 0%,
+    var(--holiday-gold-bg) 100%
+  );
+}
+:root[data-holiday="on"] .queue-note::before {
+  content: "🎁 ";
+}
+
+:root[data-holiday="on"] .chat-msg-order {
+  border-color: color-mix(in srgb, var(--holiday-gold) 34%, var(--card-stroke));
+  box-shadow: inset 0 1px 0 light-dark(rgb(255 255 255 / 0.6), rgb(255 224 140 / 0.12));
+}
+:root[data-holiday="on"] .chat-order-head-text::after {
+  content: "❄";
+  margin-left: 4px;
+  color: var(--holiday-frost);
+  font-size: 0.78rem;
+  opacity: 0.85;
+}
+
+:root[data-holiday="on"] .home-leader-card {
+  border-color: var(--holiday-gold-stroke);
+  background: linear-gradient(
+    135deg,
+    var(--card-secondary) 0%,
+    color-mix(in srgb, var(--holiday-gold-bg) 75%, var(--card-secondary)) 100%
+  );
+}
+:root[data-holiday="on"] .home-leader-icon {
+  position: relative;
+  background: var(--holiday-gold-bg);
+  color: var(--holiday-gold);
+  box-shadow: 0 0 12px -2px color-mix(in srgb, var(--holiday-gold) 45%, transparent);
+}
+:root[data-holiday="on"] .home-leader-icon::after {
+  content: "✦";
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  font-size: 0.65rem;
+  line-height: 1;
+  color: var(--holiday-gold);
+}
+
+:root[data-holiday="on"] .nav-profile-petals::before {
+  content: "❄ ";
+  color: var(--holiday-frost);
+}
+
+/* ── 8. Settings Holiday Garland Picker & Seasonal Visualizer Badge ──── */
+.holiday-season-badge {
+  margin-left: 6px;
+}
+.holiday-garland-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.holiday-garland-picker-label {
+  font: var(--t-caption);
+  color: var(--text-3);
+}
+
+/* ── 9. Dedicated Admin Timer Settings Page (/settings/timer) ────────── */
+.ts-stack {
+  display: grid;
+  gap: 16px;
+}
+.ts-preview-card {
+  padding: 16px 18px;
+  display: grid;
+  gap: 12px;
+}
+.ts-preview-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ts-preview-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: var(--t-body-strong);
+}
+.ts-preview-stage {
+  display: grid;
+  place-items: center;
+  min-height: 68px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--mica-bar, var(--card-secondary));
+  border: 1px solid var(--card-stroke);
+  overflow-x: auto;
+}
+.ts-preview-stage.is-disabled {
+  opacity: 0.68;
+}
+.ts-preview-disabled-note {
+  font: var(--t-caption);
+  color: var(--text-3);
+  text-align: center;
+}
+.ts-preview-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font: var(--t-caption);
+  color: var(--text-3);
+}
+.ts-section-card {
+  padding: 16px 18px;
+  display: grid;
+  gap: 14px;
+}
+.ts-section-head {
+  display: grid;
+  gap: 2px;
+}
+.ts-section-head h2 {
+  margin: 0;
+  font: var(--t-subtitle);
+}
+.ts-section-head p {
+  margin: 0;
+  font: var(--t-caption);
+  color: var(--text-3);
+}
+.ts-style-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+}
+.ts-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.ts-choice-card {
+  position: relative;
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  text-align: left;
+  border-radius: 10px;
+  background: var(--ctl);
+  border: 1px solid var(--ctl-stroke);
+  color: var(--text-1);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-std), border-color var(--dur-fast) var(--ease-std), box-shadow var(--dur-fast) var(--ease-std);
+}
+.ts-choice-card:hover {
+  background: var(--ctl-hover);
+}
+.ts-choice-card[aria-checked="true"] {
+  border-color: var(--accent);
+  background: color-mix(in oklch, var(--accent) 9%, var(--ctl));
+  box-shadow: 0 0 0 1px color-mix(in oklch, var(--accent) 45%, transparent);
+}
+.ts-choice-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font: var(--t-body-strong);
+}
+.ts-choice-icon {
+  font-size: 1.05rem;
+  line-height: 1;
+}
+.ts-choice-desc {
+  font: var(--t-caption);
+  color: var(--text-3);
+  line-height: 1.38;
+}
+.ts-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+.ts-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ts-quick-label {
+  font: var(--t-caption);
+  color: var(--text-3);
+  margin-right: 2px;
+}
+.ts-dirty-badge {
+  font: var(--t-caption);
+  color: var(--accent-text);
+}
+@media (width < 520px) {
+  /* Keep preview visible even on narrow mobile screens inside /settings/timer */
+  .ts-preview-stage .holiday-timer-bar {
+    display: flex;
+  }
+}
+.vs-choice-card.is-seasonal {
+  border-color: color-mix(in srgb, var(--holiday-frost, #7dd3fc) 42%, var(--card-stroke));
+}
+
+/* Lite perf mode: keep static festive accents crisp, disable heavy shadows/motion */
+:root[data-perf="lite"] .hero-holiday-flake,
+:root[data-perf="lite"] .hero-holiday-bokeh {
+  display: none;
+}
+:root[data-perf="lite"] .holiday-timer-bar.is-style-divergence,
+:root[data-perf="lite"] .ht-nixie-tube {
+  box-shadow: none;
+}
+:root[data-perf="lite"] .ht-nixie-digit {
+  text-shadow: 0 0 4px #ff7b1a;
+}

@@ -6,7 +6,7 @@
 import { fmtDuration, h, icon, syncSliderFill } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
 import { mediaUrl } from "../core/config.js";
-import { hasPremiumAccess, store, subscribe } from "../core/store.js";
+import { getPremiumTierRank, store, subscribe } from "../core/store.js";
 import { navigate } from "../core/router.js";
 import { toggleListening } from "../core/audio.js";
 import {
@@ -29,6 +29,7 @@ import {
   getStyleMeta,
   getVisualizerConfig,
   getVisualizerFavorites,
+  getVisualizerStyleTier,
   onVisualizerChange,
   PREVIEW_MOODS,
   toggleVisualizerFavorite,
@@ -108,12 +109,16 @@ export function mountVisualizerSettingsView(container) {
 
   const saveLock = icon("lock", "sm");
   const saveLabel = h("span", null, "Зберегти");
-  const saveNote = h("small", { class: "vs-save-note" }, "Дізнатися більше про Premium");
+  const saveNote = h("small", { class: "vs-save-note" }, "Дізнатися більше про Blossom");
   const saveBtn = h("button", {
     class: "btn accent",
     type: "button",
     onclick: () => {
-      if (!hasPremiumAccess()) {
+      const rank = getPremiumTierRank();
+      const styleTier = getVisualizerStyleTier(config.style);
+      const placementTier = config.placement === DEFAULT_VISUALIZER_CONFIG.placement ? 0 : 1;
+      const requiredTier = Math.max(styleTier, placementTier);
+      if (rank < requiredTier) {
         navigate("/premium");
         return;
       }
@@ -122,12 +127,18 @@ export function mountVisualizerSettingsView(container) {
     },
   }, saveLock, saveLabel);
   const syncSaveAccess = () => {
-    const canSave = hasPremiumAccess();
+    const rank = getPremiumTierRank();
+    const styleTier = getVisualizerStyleTier(config.style);
+    const placementTier = config.placement === DEFAULT_VISUALIZER_CONFIG.placement ? 0 : 1;
+    const requiredTier = Math.max(styleTier, placementTier);
+    const canSave = rank >= requiredTier;
+    const tierBadge = requiredTier === 2 ? "🪻 Peony" : "🌸 Sakura";
     saveBtn.classList.toggle("vs-save-premium", !canSave);
-    saveBtn.title = canSave ? "Зберегти налаштування" : "Перейти на сторінку Premium";
-    saveLabel.textContent = canSave ? "Зберегти" : "Зберегти з Premium";
+    saveBtn.title = canSave ? "Зберегти налаштування" : `Потрібен рівень Blossom ${tierBadge}`;
+    saveLabel.textContent = canSave ? "Зберегти" : `Зберегти з ${tierBadge}`;
     saveLock.style.display = canSave ? "none" : "";
     saveNote.hidden = canSave;
+    saveNote.textContent = `Потрібен рівень Blossom ${tierBadge}`;
   };
   syncSaveAccess();
 
@@ -150,7 +161,7 @@ export function mountVisualizerSettingsView(container) {
           icon("chevronRight", "sm"),
           t.visualizer.backToSettings,
         ),
-        h("span", { class: "badge accent vs-premium-badge" }, icon("star", "sm"), t.visualizer.premiumBadge),
+        h("span", { class: "badge accent vs-premium-badge" }, "🌸", "🪻", t.visualizer.premiumBadge),
       ),
       h("h1", null, t.visualizer.title),
       h("p", null, t.visualizer.subtitle),
@@ -337,13 +348,22 @@ export function mountVisualizerSettingsView(container) {
   }
 
   for (const s of VISUALIZER_STYLES) {
+    const styleTier = getVisualizerStyleTier(s.id);
+    const tierIcon = styleTier === 0 ? "❄️" : styleTier === 1 ? "🌸" : "🪻";
+    const tierTitle =
+      styleTier === 0
+        ? "Безкоштовний сезонний стиль для всіх ❄️"
+        : styleTier === 1
+        ? "Доступно з Blossom Sakura 🌸"
+        : "Доступно з Blossom Peony 🪻";
     styleGrid.appendChild(
       h(
         "button",
         {
           type: "button",
-          class: "vs-choice-card",
-          dataset: { styleId: s.id },
+          class: `vs-choice-card${s.seasonal ? " is-seasonal" : ""}`,
+          dataset: { styleId: s.id, tier: String(styleTier) },
+          title: tierTitle,
           onclick: () => {
             config = applyDraft({ style: s.id });
             syncUI();
@@ -353,7 +373,7 @@ export function mountVisualizerSettingsView(container) {
           "div",
           { class: "vs-choice-head" },
           h("strong", null, s.name),
-          h("span", { class: "vs-choice-tag" }, s.tag),
+          h("span", { class: "vs-choice-tag", title: tierTitle }, `${tierIcon} ${s.tag}`),
         ),
         h("small", null, s.desc),
       ),
@@ -378,13 +398,13 @@ export function mountVisualizerSettingsView(container) {
     h(
       "div",
       { class: "vs-picker-block" },
-      h("div", { class: "vs-picker-head" }, h("span", null, `Розташування у плеєрі (${VISUALIZER_PLACEMENTS.length} варіантів)`), placementNoteEl),
+      h("div", { class: "vs-picker-head" }, h("span", null, `🌸 Розташування у плеєрі (${VISUALIZER_PLACEMENTS.length} варіантів)`), placementNoteEl),
       placementGrid,
     ),
     h(
       "div",
       { class: "vs-picker-block" },
-      h("div", { class: "vs-picker-head" }, h("span", null, `Стиль візуалізації (${VISUALIZER_STYLES.length} варіантів)`), styleNoteEl),
+      h("div", { class: "vs-picker-head" }, h("span", null, `❄️/🌸/🪻 Стиль візуалізації (${VISUALIZER_STYLES.length} варіантів, 3 сезонні безкоштовно)`), styleNoteEl),
       styleGrid,
     ),
     insightsGrid,
@@ -686,6 +706,7 @@ export function mountVisualizerSettingsView(container) {
   for (const g of galleryItems) io.observe(g.stageEl);
 
   const syncUI = () => {
+    syncSaveAccess();
     const effSurface = getEffSurface();
     const layout = getPlayerLayout();
     palette = buildVisualizerPalette(previewHue, effSurface === "light");

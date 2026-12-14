@@ -1,14 +1,47 @@
 import { h, icon } from "../core/dom.js";
 import { apiRequest, exchangePremiumApi, fetchSession, redeemPromoApi } from "../core/api.js";
-import { hasPremiumAccess, store, subscribe } from "../core/store.js";
+import { getActualBlossomTier, hasPremiumAccess, store, subscribe } from "../core/store.js";
 import { openAuthDialog } from "../components/auth-dialog.js";
 import { showToast } from "../components/toast.js";
 import { navigate, profileRoute, routeHref } from "../core/router.js";
 
 const TIERS = [
-  { id: "sakura", flower: "🌸", name: "Sakura", votes: 3, description: "Ніжний початок для ваших улюблених треків." },
-  { id: "peony", flower: "🪻", name: "Peony", votes: 5, description: "Більше підтримки для музики, яка вам подобається." },
-  { id: "lotus", flower: "🪷", name: "Lotus", votes: 10, description: "Найбільша вага голосу серед Premium-рівнів." },
+  {
+    id: "sakura",
+    flower: "🌸",
+    name: "Sakura",
+    votes: 3,
+    description: "Ніжний початок: персональний колір, базові стилі візуалізатора та ×3 голос.",
+    perks: [
+      { icon: "🌸", text: "Вільний вибір акцентного кольору" },
+      { icon: "🌸", text: "Розташування візуалізатора + 3 стилі (Смуги, Горизонт, Призми)" },
+      { icon: "🌸", text: "Бейдж 🌸 Sakura у профілі та чаті" },
+    ],
+  },
+  {
+    id: "peony",
+    flower: "🪻",
+    name: "Peony",
+    votes: 5,
+    description: "Повна студія візуалізації та ще більше підтримки для улюблених OST.",
+    perks: [
+      { icon: "🌸", text: "Усі можливості рівня Sakura" },
+      { icon: "🪻", text: "Усі 14 стилів візуалізатора без обмежень" },
+      { icon: "🪻", text: "Бейдж 🪻 Peony у профілі та чаті" },
+    ],
+  },
+  {
+    id: "lotus",
+    flower: "🪷",
+    name: "Lotus",
+    votes: 10,
+    description: "Максимальна свобода: найбільша вага голосу та особистий потік без черг.",
+    perks: [
+      { icon: "🪻", text: "Усі можливості рівня Peony" },
+      { icon: "🪷", text: "Особистий потік: вільні OST і плейлисти без черг" },
+      { icon: "🪷", text: "Бейдж 🪷 Lotus у профілі та чаті" },
+    ],
+  },
 ];
 
 export function mountPremiumView(container) {
@@ -18,8 +51,168 @@ export function mountPremiumView(container) {
   let referralHasMore = false;
   let referralState = "idle";
   let referralHost = null;
+  let showcaseTier = getActualBlossomTier()?.id || "lotus";
+  let showcaseHost = null;
   let requestVersion = 0;
   let disposed = false;
+
+  const createEqBars = (count = 10) => {
+    const delays = [0, 0.18, 0.42, 0.1, 0.55, 0.25, 0.65, 0.15, 0.35, 0.5, 0.2, 0.48];
+    return h(
+      "div",
+      { class: "blossom-eq", "aria-hidden": "true" },
+      ...Array.from({ length: count }, (_, i) =>
+        h("span", {
+          class: "blossom-eq-bar",
+          style: {
+            height: `${38 + ((i * 29) % 62)}%`,
+            animationDelay: `${delays[i % delays.length]}s`,
+          },
+        }),
+      ),
+    );
+  };
+
+  const renderShowcase = () => {
+    if (!showcaseHost) return;
+    const tabs = TIERS.map((tier) => {
+      const isActive = showcaseTier === tier.id;
+      return h(
+        "button",
+        {
+          type: "button",
+          role: "tab",
+          class: `blossom-tab-pill${isActive ? " is-active" : ""}`,
+          "aria-selected": String(isActive),
+          onclick: () => {
+            if (showcaseTier === tier.id) return;
+            showcaseTier = tier.id;
+            renderShowcase();
+          },
+        },
+        h("span", { "aria-hidden": "true" }, tier.flower),
+        h("span", null, tier.name),
+      );
+    });
+
+    let cardBody;
+    if (showcaseTier === "sakura") {
+      cardBody = h(
+        "div",
+        { class: "blossom-preview-card" },
+        h(
+          "div",
+          { class: "blossom-preview-head" },
+          h("div", { class: "blossom-preview-icon", "aria-hidden": "true" }, "🌸"),
+          h(
+            "div",
+            { class: "blossom-preview-meta" },
+            h("strong", null, "Вільний акцентний колір"),
+            h("span", null, "Повна OKLCH-палітра та 3 стилі візуалізатора"),
+          ),
+          h("span", { class: "badge accent num" }, "×3"),
+        ),
+        h("div", { class: "blossom-spectrum-strip", "aria-hidden": "true" }, h("span", { class: "blossom-spectrum-thumb" })),
+        h(
+          "div",
+          { class: "blossom-preview-foot" },
+          h(
+            "div",
+            { class: "blossom-preview-tags" },
+            h("span", { class: "badge" }, "Смуги"),
+            h("span", { class: "badge" }, "Горизонт"),
+            h("span", { class: "badge" }, "Призми"),
+          ),
+          h(
+            "button",
+            { type: "button", class: "btn subtle sm", onclick: () => navigate("/settings") },
+            "Налаштувати",
+            icon("chevronRight", "sm"),
+          ),
+        ),
+      );
+    } else if (showcaseTier === "peony") {
+      cardBody = h(
+        "div",
+        { class: "blossom-preview-card" },
+        h(
+          "div",
+          { class: "blossom-preview-head" },
+          h("div", { class: "blossom-preview-icon", "aria-hidden": "true" }, "🪻"),
+          h(
+            "div",
+            { class: "blossom-preview-meta" },
+            h("strong", null, "Повна студія візуалізації"),
+            h("span", null, "Усі 14 анімованих стилів і 6 розташувань"),
+          ),
+          h("span", { class: "badge accent num" }, "×5"),
+        ),
+        h("div", { class: "blossom-preview-viz" }, createEqBars(14)),
+        h(
+          "div",
+          { class: "blossom-preview-foot" },
+          h(
+            "div",
+            { class: "blossom-preview-tags" },
+            h("span", { class: "badge" }, "Шовк"),
+            h("span", { class: "badge" }, "Пелюстки"),
+            h("span", { class: "badge" }, "Спіраль"),
+            h("span", { class: "badge" }, "+11"),
+          ),
+          h(
+            "button",
+            { type: "button", class: "btn subtle sm", onclick: () => navigate("/settings/visualizer") },
+            "Студія",
+            icon("chevronRight", "sm"),
+          ),
+        ),
+      );
+    } else {
+      cardBody = h(
+        "div",
+        { class: "blossom-preview-card" },
+        h(
+          "div",
+          { class: "blossom-preview-head" },
+          h("div", { class: "blossom-preview-icon", "aria-hidden": "true" }, icon("headphones")),
+          h(
+            "div",
+            { class: "blossom-preview-meta" },
+            h("strong", null, "Особистий потік · Ваш вайб"),
+            h("span", null, "Слухайте будь-які OST і плейлисти без черг"),
+          ),
+          createEqBars(8),
+        ),
+        h(
+          "div",
+          { class: "blossom-preview-progress", "aria-hidden": "true" },
+          h("div", { class: "blossom-preview-progress-fill" }),
+        ),
+        h(
+          "div",
+          { class: "blossom-preview-foot" },
+          h(
+            "div",
+            { class: "blossom-preview-tags" },
+            h("span", { class: "badge accent num" }, "🪷 ×10"),
+            h("span", { class: "badge" }, "Без черг"),
+            h("span", { class: "badge" }, "Перемотування"),
+          ),
+          h(
+            "button",
+            { type: "button", class: "btn subtle sm", onclick: () => navigate("/playlists") },
+            "Плейлисти",
+            icon("chevronRight", "sm"),
+          ),
+        ),
+      );
+    }
+
+    showcaseHost.replaceChildren(
+      h("div", { class: "blossom-showcase-tabs", role: "tablist", "aria-label": "Прев'ю можливостей рівнів Blossom" }, ...tabs),
+      cardBody,
+    );
+  };
 
   const renderReferrals = () => {
     if (!referralHost) return;
@@ -68,14 +261,16 @@ export function mountPremiumView(container) {
 
   const render = () => {
     const user = store.session.user;
-    const activeTier = hasPremiumAccess() ? user?.premiumTier : null;
+    const actualTier = getActualBlossomTier();
+    const activeTier = actualTier?.id || null;
+    const isBetaFree = Boolean(store.session.betaFreeBlossom);
     const exchange = h("button", { class: "btn accent", type: "button", disabled: Boolean(user && Number(user.blossomBalance || 0) < 10), onclick: async (event) => {
       if (!store.session.user) return openAuthDialog({ initialTab: "login" });
       const button = event.currentTarget;
       button.disabled = true;
       try {
         await exchangePremiumApi();
-        showToast("Додано 7 днів Premium", "ok");
+        showToast("Додано 7 днів Blossom", "ok");
       } catch (err) {
         showToast(err.message, "err");
         button.disabled = false;
@@ -105,19 +300,28 @@ export function mountPremiumView(container) {
     container.replaceChildren(h("section", { class: "premium-page" },
       h("header", { class: "premium-hero" },
         h("div", { class: "premium-hero-copy" },
-          h("span", { class: "premium-eyebrow" }, icon("star", "sm"), "SAKURADIO PREMIUM"),
-          h("h1", null, "Більше музики, ", h("span", null, "більше можливостей")),
-          h("p", null, "Підтримуйте улюблені треки, налаштовуйте візуалізацію та діліться музикою з друзями."),
-          h("div", { class: "premium-hero-status" }, icon("star", "sm"), activeTier ? `Ваш рівень: ${TIERS.find((tier) => tier.id === activeTier)?.name || activeTier}` : hasPremiumAccess() ? "Premium-доступ активний" : "Оберіть свій рівень Premium"),
+          h("span", { class: "premium-eyebrow" }, icon("star", "sm"), "SAKURADIO BLOSSOM"),
+          h("h1", null, "Розквітни ", h("span", null, "на повну")),
+          h("p", null, "Більше музики, більше барв: обирайте власний акцентний колір, налаштовуйте візуалізатор та слухайте плейлисти в особистому потоці."),
+          h("div", { class: "premium-hero-status" },
+            actualTier ? h("span", { "aria-hidden": "true" }, actualTier.icon) : icon("star", "sm"),
+            actualTier
+              ? `Ваш рівень: ${actualTier.name}`
+              : isBetaFree
+              ? "Бета-доступ: усі функції Blossom тимчасово відкриті для всіх!"
+              : hasPremiumAccess()
+              ? "Доступ Blossom активний"
+              : "Оберіть свій рівень Blossom",
+          ),
         ),
-        h("div", { class: "premium-hero-art", "aria-hidden": "true" }, h("span", null, "🌸")),
+        showcaseHost = h("div", { class: "blossom-showcase" }),
       ),
-      h("div", { class: "premium-section-heading" }, h("div", null, h("span", { class: "premium-kicker" }, "ОБЕРІТЬ СВІЙ РІВЕНЬ"), h("h2", null, "Premium для вашої музики")), h("p", null, "Кожен рівень відкриває налаштування візуалізації та збільшує вагу вашого голосу.")),
+      h("div", { class: "premium-section-heading" }, h("div", null, h("span", { class: "premium-kicker" }, "ОБЕРІТЬ СВІЙ РІВЕНЬ"), h("h2", null, "Blossom для вашої музики")), h("p", null, "Три рівні розквіту: від власного кольору та базової візуалізації до особистого потоку без черг.")),
       h("div", { class: "premium-tier-grid" }, ...TIERS.map((tier) => h("article", { class: `card premium-tier premium-tier--${tier.id}${activeTier === tier.id ? " is-active" : ""}` },
         h("div", { class: "premium-tier-top" }, h("span", { class: "premium-tier-flower", "aria-hidden": "true" }, tier.flower), activeTier === tier.id ? h("span", { class: "premium-tier-active" }, "ВАШ РІВЕНЬ") : null),
         h("h3", null, tier.name), h("p", { class: "premium-tier-description" }, tier.description),
         h("div", { class: "premium-tier-votes" }, h("strong", null, `×${tier.votes}`), h("span", null, "вага голосу")),
-        h("div", { class: "premium-tier-foot" }, icon("star", "sm"), "Персональна візуалізація"),
+        h("div", { class: "premium-tier-perks" }, ...tier.perks.map((perk) => h("div", { class: "premium-tier-foot" }, h("span", { "aria-hidden": "true" }, perk.icon), h("span", null, perk.text)))),
         h("small", null, tier.id === "sakura" ? "7 днів за пелюстки · 30 днів від адміністратора" : "На 30 днів · видає адміністратор"),
       ))),
       h("div", { class: "premium-details-grid" },
@@ -125,7 +329,7 @@ export function mountPremiumView(container) {
           h("div", { class: "premium-panel-heading" }, h("span", { class: "premium-panel-icon", "aria-hidden": "true" }, "🌸"), h("div", null, h("span", { class: "premium-kicker" }, "ВАША ВИНАГОРОДА"), h("h2", null, "Пелюстки"))),
           h("p", null, "Використовуйте пелюстки, щоб підтримати улюблений трек: одна пелюстка додає +99 до ваги голосу."),
           h("div", { class: "premium-balance" }, h("span", null, "Ваш баланс"), h("strong", null, user ? String(user.blossomBalance ?? 0) : "—")),
-          h("div", { class: "premium-exchange" }, h("strong", null, "10 пелюсток → 7 днів Premium"), h("p", null, activeTier ? `Продовжіть свій рівень ${TIERS.find((tier) => tier.id === activeTier)?.name || activeTier} на 7 днів.` : "Отримайте Premium Sakura на 7 днів."), exchange, user && Number(user.blossomBalance || 0) < 10 ? h("small", null, "Для обміну потрібно щонайменше 10 пелюсток.") : null),
+          h("div", { class: "premium-exchange" }, h("strong", null, "10 пелюсток → 7 днів Blossom"), h("p", null, actualTier ? `Продовжіть свій рівень ${actualTier.name} на 7 днів.` : "Отримайте Blossom Sakura на 7 днів."), exchange, user && Number(user.blossomBalance || 0) < 10 ? h("small", null, "Для обміну потрібно щонайменше 10 пелюсток.") : null),
           h("small", null, "Отримуйте пелюстки за Hikka та запрошення друзів."),
         ),
         h("div", { class: "premium-side-stack" }, h("article", { class: "card premium-panel" },
@@ -149,6 +353,7 @@ export function mountPremiumView(container) {
               : h("button", { class: "btn accent", type: "button", onclick: () => openAuthDialog({ initialTab: "login" }) }, "Увійти, щоб запросити")),
       ),
     ));
+    renderShowcase();
     renderReferrals();
   };
   const syncSession = () => {

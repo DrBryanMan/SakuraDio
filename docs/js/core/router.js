@@ -4,8 +4,8 @@ import { emit, hasPremiumAccess, store } from "./store.js";
 import { t } from "../i18n/uk.js";
 import { showToast } from "../components/toast.js";
 
-const STATIC_ROUTES = new Set(["/", "/catalog", "/artists", "/playlists", "/chat", "/requests", "/users", "/admin", "/settings", "/settings/visualizer", "/profile", "/premium", "/share", "/auth/hikka"]);
-const TOP_SEGMENTS = new Set(["catalog", "artists", "playlists", "chat", "requests", "users", "admin", "settings", "profile", "premium", "share", "u", "artist", "auth"]);
+const STATIC_ROUTES = new Set(["/", "/catalog", "/artists", "/playlists", "/chat", "/requests", "/users", "/admin", "/settings", "/settings/visualizer", "/settings/timer", "/profile", "/premium", "/share", "/partners", "/auth/hikka"]);
+const TOP_SEGMENTS = new Set(["catalog", "artists", "playlists", "chat", "requests", "users", "admin", "settings", "profile", "premium", "share", "partners", "u", "artist", "auth"]);
 let basePath = "";
 
 function detectBasePath() {
@@ -122,9 +122,9 @@ export function navigate(route, { replace = false } = {}) {
   let searchPart = qIdx >= 0 ? raw.slice(qIdx) : "";
 
   let target = isValidRoute(pathPart) ? pathPart : "/";
-  if (target === "/admin" && !store.session.isAdmin) {
+  if ((target === "/admin" || target === "/settings/timer") && !store.session.isAdmin) {
     showToast(t.admin.denied, "err");
-    target = "/";
+    target = target === "/settings/timer" ? "/settings" : "/";
     searchPart = "";
     replace = true;
   }
@@ -150,10 +150,10 @@ export function navigate(route, { replace = false } = {}) {
 export function initRouter() {
   basePath = detectBasePath();
   let initial = getLogicalRoute();
-  if (initial === "/admin" && !store.session.isAdmin) {
+  if ((initial === "/admin" || initial === "/settings/timer") && !store.session.isAdmin) {
     showToast(t.admin.denied, "err");
-    initial = "/";
-    window.history.replaceState({ route: "/" }, "", routeHref("/"));
+    initial = initial === "/settings/timer" ? "/settings" : "/";
+    window.history.replaceState({ route: initial }, "", routeHref(initial));
   }
   store.route = initial;
   const isInitialCatalog = initial === "/catalog" || initial === "/artists";
@@ -164,10 +164,10 @@ export function initRouter() {
 
   window.addEventListener("popstate", () => {
     let next = getLogicalRoute();
-    if (next === "/admin" && !store.session.isAdmin) {
+    if ((next === "/admin" || next === "/settings/timer") && !store.session.isAdmin) {
       showToast(t.admin.denied, "err");
-      next = "/";
-      window.history.replaceState({ route: "/" }, "", routeHref("/"));
+      next = next === "/settings/timer" ? "/settings" : "/";
+      window.history.replaceState({ route: next }, "", routeHref(next));
     }
     store.route = next;
     const isNextCatalog = next === "/catalog" || next === "/artists";

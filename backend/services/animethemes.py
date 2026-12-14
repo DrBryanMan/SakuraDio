@@ -16,6 +16,7 @@ from backend.services.theme_sources import (
     fetch_mal_themes_by_mal_id,
     merge_theme_lists,
     person_names_match,
+    search_anisongdb_by_artist,
 )
 
 logger = logging.getLogger(__name__)
@@ -30,12 +31,16 @@ VALID_SEASONS = {"Winter", "Spring", "Summer", "Fall"}
 SLUG_NUM_RE = re.compile(r"^(OP|ED)(\d+)?", re.IGNORECASE)
 _ANIMETHEMES_CIRCUIT_COOLDOWN_SEC = 120.0
 _animethemes_down_until: float = 0.0
+_ANILIST_COVER_CACHE_TTL_SEC = 30 * 60.0
+_ANILIST_COVER_CACHE_MAX = 2000
+_anilist_cover_cache: dict[int, tuple[float, dict[str, Any]]] = {}
 
 
 def reset_animethemes_circuit() -> None:
-    """Reset AnimeThemes 5xx cooldown timer (primarily for tests)."""
+    """Reset AnimeThemes 5xx cooldown timer and cover cache (primarily for tests)."""
     global _animethemes_down_until
     _animethemes_down_until = 0.0
+    _anilist_cover_cache.clear()
 
 
 def _extract_mal_id(resources: list[dict[str, Any]] | None) -> int | None:
@@ -564,3 +569,254 @@ async def fetch_anilist_staff_photo(name: str, *, alias: str | None = None) -> s
     except Exception as exc:
         logger.warning("AniList staff search failed for %r: %s", queries[0], exc)
     return None
+
+
+async def fetch_anilist_covers_by_mal_ids(mal_ids: list[int]) -> dict[int, dict[str, Any]]:
+    """Batch-fetch anime cover images and basic metadata from AniList GraphQL by MAL IDs."""
+    unique_ids = list(dict.fromkeys(int(mid) for mid in mal_ids if mid and int(mid) > 0))
+    if not unique_ids:
+        return {}
+
+    now = time.monotonic()
+    result: dict[int, dict[str, Any]] = {}
+    missing: list[int] = []
+    for mid in unique_ids:
+        cached = _anilist_cover_cache.get(mid)
+        if cached is not None and now - cached[0] <= _ANILIST_COVER_CACHE_TTL_SEC:
+            result[mid] = dict(cached[1])
+        else:
+            if cached is not None:
+                _anilist_cover_cache.pop(mid, None)
+            missing.append(mid)
+
+    if not missing:
+        return result
+
+    gql = """
+    query ($ids: [Int], $perPage: Int) {
+      Page(page: 1, perPage: $perPage) {
+        media(idMal_in: $ids, type: ANIME) {
+          id
+          idMal
+          seasonYear
+          season
+          format
+          coverImage { large medium }
+        }
+      }
+    }
+    """
+    chunk_size = 50
+    try:
+        async with httpx.AsyncClient(timeout=12.0, headers=HTTP_HEADERS) as client:
+            for i in range(0, len(missing), chunk_size):
+                chunk = missing[i : i + chunk_size]
+                resp = await client.post(
+                    ANILIST_GRAPHQL_URL,
+                    json={"query": gql, "variables": {"ids": chunk, "perPage": len(chunk)}},
+                )
+                resp.raise_for_status()
+                payload = resp.json()
+                media_list = ((payload.get("data") or {}).get("Page") or {}).get("media") or []
+                found_in_chunk: set[int] = set()
+                for m in media_list:
+                    if not isinstance(m, dict):
+                        continue
+                    raw_mal = m.get("idMal")
+                    if not raw_mal:
+                        continue
+                    mid = int(raw_mal)
+                    found_in_chunk.add(mid)
+                    cover_obj = m.get("coverImage") or {}
+                    poster = str(cover_obj.get("large") or cover_obj.get("medium") or "").strip() or None
+                    raw_season = str(m.get("season") or "").strip().capitalize()
+                    season = raw_season if raw_season in VALID_SEASONS else None
+                    raw_year = m.get("seasonYear")
+                    year = int(raw_year) if isinstance(raw_year, int) and raw_year >= 1900 else None
+                    info = {
+                        "anilistId": m.get("id"),
+                        "poster": poster,
+                        "year": year,
+                        "season": season,
+                        "mediaType": _ANILIST_FORMAT_MAP.get(str(m.get("format") or "").upper()),
+                    }
+                    result[mid] = info
+                    if len(_anilist_cover_cache) >= _ANILIST_COVER_CACHE_MAX:
+                        for old_key in list(_anilist_cover_cache.keys())[: _ANILIST_COVER_CACHE_MAX // 5]:
+                            _anilist_cover_cache.pop(old_key, None)
+                    _anilist_cover_cache[mid] = (time.monotonic(), dict(info))
+                # Negative-cache missing IDs briefly to avoid redundant lookups
+                for mid in chunk:
+                    if mid not in found_in_chunk:
+                        _anilist_cover_cache[mid] = (time.monotonic(), {"poster": None})
+    except Exception as exc:
+        logger.warning("AniList batch cover fetch failed for %d MAL IDs: %s", len(missing), exc)
+
+    return result
+
+
+async def search_animethemes_by_artist(
+    query: str,
+    *,
+    artist_id: int | None = None,
+    limit: int = 10,
+) -> dict[str, Any]:
+    """Fallback artist search via AnimeThemes.moe /artist endpoint."""
+    global _animethemes_down_until
+    cleaned = query.strip()
+    if not cleaned or time.monotonic() < _animethemes_down_until:
+        return {
+            "query": cleaned,
+            "source": "animethemes",
+            "usedPartialFallback": False,
+            "selectedArtistId": artist_id,
+            "matchedArtists": [],
+            "items": [],
+        }
+
+    safe_limit = max(1, min(int(limit or 10), 20))
+    async with httpx.AsyncClient(timeout=14.0, headers=HTTP_HEADERS, follow_redirects=True) as client:
+        try:
+            data = await _get_json(
+                client,
+                "/artist",
+                {
+                    "q": cleaned,
+                    "include": "songs.animethemes.anime.images,songs.animethemes.anime.resources",
+                    "page[size]": str(safe_limit),
+                },
+            )
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code >= 500:
+                _animethemes_down_until = time.monotonic() + _ANIMETHEMES_CIRCUIT_COOLDOWN_SEC
+            raise
+
+    raw_artists = [a for a in (data.get("artists") or []) if isinstance(a, dict)]
+    matched_artists: list[dict[str, Any]] = []
+    anime_buckets: dict[int, dict[str, Any]] = {}
+    seen_theme_keys: dict[int, set[tuple[str, str]]] = {}
+
+    for art in raw_artists:
+        aid = art.get("id")
+        try:
+            pid = int(aid)
+        except (TypeError, ValueError):
+            continue
+        art_name = str(art.get("name") or "").strip()
+        if not art_name:
+            continue
+
+        art_mal_ids: set[int] = set()
+        art_song_keys: set[tuple[int, str, str]] = set()
+        include_this_artist = artist_id is None or int(artist_id) == pid
+
+        for song in art.get("songs") or []:
+            if not isinstance(song, dict):
+                continue
+            song_title = str(song.get("title") or "").strip()
+            if not song_title:
+                continue
+            for raw_th in song.get("animethemes") or []:
+                if not isinstance(raw_th, dict):
+                    continue
+                raw_anime = raw_th.get("anime")
+                if not isinstance(raw_anime, dict):
+                    continue
+                mal_id = _extract_mal_id(raw_anime.get("resources"))
+                if not mal_id:
+                    continue
+
+                parsed_th = _parse_theme({**raw_th, "song": {"title": song_title, "artists": [{"name": art_name}]}})
+                if not parsed_th:
+                    continue
+                t_key = (parsed_th["type"], parsed_th["title"].lower())
+                art_mal_ids.add(mal_id)
+                art_song_keys.add((mal_id, *t_key))
+
+                if not include_this_artist:
+                    continue
+
+                seen = seen_theme_keys.setdefault(mal_id, set())
+                if t_key in seen:
+                    continue
+                seen.add(t_key)
+
+                bucket = anime_buckets.get(mal_id)
+                if bucket is None:
+                    bucket = {
+                        "animethemesId": raw_anime.get("id"),
+                        "anilistId": None,
+                        "slug": raw_anime.get("slug"),
+                        "malId": mal_id,
+                        "title": str(raw_anime.get("name") or "").strip() or f"MAL #{mal_id}",
+                        "titleJa": None,
+                        "year": raw_anime.get("year"),
+                        "season": raw_anime.get("season"),
+                        "mediaType": None,
+                        "poster": _extract_poster(raw_anime.get("images")),
+                        "source": "animethemes",
+                        "themes": [],
+                    }
+                    anime_buckets[mal_id] = bucket
+                bucket["themes"].append(parsed_th)
+
+        if art_mal_ids:
+            matched_artists.append(
+                {
+                    "id": pid,
+                    "name": art_name,
+                    "aliases": [art_name],
+                    "animeCount": len(art_mal_ids),
+                    "songCount": len(art_song_keys),
+                    "isExact": person_names_match([cleaned], [art_name]),
+                }
+            )
+
+    items = list(anime_buckets.values())
+    for it in items:
+        it["matchedSongsCount"] = len(it["themes"])
+    items.sort(key=lambda it: (-(int(it["year"]) if it.get("year") else 0), str(it.get("title") or "").casefold()))
+    matched_artists.sort(
+        key=lambda a: (-int(a["isExact"]), -int(a["animeCount"]), -int(a["songCount"]), str(a["name"]).casefold())
+    )
+
+    return {
+        "query": cleaned,
+        "source": "animethemes",
+        "usedPartialFallback": False,
+        "selectedArtistId": artist_id,
+        "matchedArtists": matched_artists,
+        "items": items,
+    }
+
+
+async def search_anime_by_artist(
+    query: str,
+    *,
+    partial_match: bool = False,
+    include_composer: bool = False,
+    artist_id: int | None = None,
+) -> dict[str, Any]:
+    """Search anime titles by artist/composer (AnisongDB primary -> AnimeThemes.moe fallback)."""
+    cleaned = query.strip()
+    if not cleaned:
+        return {
+            "query": "",
+            "source": "anisongdb",
+            "usedPartialFallback": False,
+            "selectedArtistId": artist_id,
+            "matchedArtists": [],
+            "items": [],
+        }
+
+    try:
+        return await search_anisongdb_by_artist(
+            cleaned,
+            partial_match=partial_match,
+            include_composer=include_composer,
+            artist_id=artist_id,
+        )
+    except Exception as exc:
+        logger.warning("AnisongDB artist search failed for %r (%s), falling back to AnimeThemes", cleaned, exc)
+
+    return await search_animethemes_by_artist(cleaned, artist_id=artist_id)

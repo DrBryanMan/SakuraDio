@@ -15,7 +15,7 @@ import {
   shouldShowEmptyMentionState,
   splitTextWithMentions,
 } from "../core/chat-logic.js";
-import { emit, getDisplayNick, markChatActive, store, subscribe } from "../core/store.js";
+import { emit, getBlossomTierMeta, getDisplayNick, markChatActive, store, subscribe } from "../core/store.js";
 import { wsDeleteChatMessage, wsRequestTrack, wsSendChatMessage, wsUnvote } from "../core/ws.js";
 import { navigate, playlistRoute, profileRoute, routeHref } from "../core/router.js";
 import { formatTotalDuration } from "../core/playlist-logic.js";
@@ -688,6 +688,12 @@ export function mountChatWidget(
           { class: "chat-msg-head" },
           h("span", { class: "chat-msg-author" },
             renderAuthorName(msg.nick, msg.username),
+            (() => {
+              const tm = getBlossomTierMeta(msg.premiumTier);
+              return tm
+                ? h("span", { class: "badge accent chat-role-badge blossom-tier-badge", title: `Blossom · ${tm.name}` }, tm.icon)
+                : null;
+            })(),
             msg.role === "admin" ? h("span", { class: "badge accent chat-role-badge" }, "Адмін") : null),
           h("div", { class: "chat-msg-actions" }, replyMentionBtn, deleteBtn),
         ),

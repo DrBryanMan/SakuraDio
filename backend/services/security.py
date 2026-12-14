@@ -40,6 +40,63 @@ def _sign(payload_b64: str) -> str:
     ).hexdigest()
 
 
+def _derive_secret_keys() -> tuple[bytes, bytes]:
+    master = settings.session_secret.encode("utf-8")
+    enc_key = hmac.new(master, b"sakuradio:token-enc:v1", hashlib.sha256).digest()
+    mac_key = hmac.new(master, b"sakuradio:token-mac:v1", hashlib.sha256).digest()
+    return enc_key, mac_key
+
+
+def _hmac_keystream(enc_key: bytes, nonce: bytes, length: int) -> bytes:
+    out = bytearray()
+    counter = 0
+    while len(out) < length:
+        block = hmac.new(enc_key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest()
+        out.extend(block)
+        counter += 1
+    return bytes(out[:length])
+
+
+def encrypt_secret_value(plaintext: str | None) -> str | None:
+    """Encrypt a sensitive token at rest using Encrypt-then-MAC (HMAC-SHA256 CTR + MAC)."""
+    if not plaintext:
+        return None
+    raw = plaintext.encode("utf-8")
+    enc_key, mac_key = _derive_secret_keys()
+    nonce = secrets.token_bytes(16)
+    ks = _hmac_keystream(enc_key, nonce, len(raw))
+    ct = bytes(a ^ b for a, b in zip(raw, ks))
+    tag = hmac.new(mac_key, b"enc1:" + nonce + ct, hashlib.sha256).digest()
+    return f"enc1${_b64url_encode(nonce)}${_b64url_encode(ct)}${_b64url_encode(tag)}"
+
+
+def decrypt_secret_value(token_enc: str | None) -> str | None:
+    """Verify MAC and decrypt a token encrypted with `encrypt_secret_value`."""
+    if not token_enc or not isinstance(token_enc, str):
+        return None
+    parts = token_enc.split("$")
+    if len(parts) != 4 or parts[0] != "enc1":
+        return None
+    try:
+        nonce = _b64url_decode(parts[1])
+        ct = _b64url_decode(parts[2])
+        tag = _b64url_decode(parts[3])
+    except Exception:
+        return None
+    if len(nonce) != 16 or len(tag) != 32:
+        return None
+    enc_key, mac_key = _derive_secret_keys()
+    expected_tag = hmac.new(mac_key, b"enc1:" + nonce + ct, hashlib.sha256).digest()
+    if not hmac.compare_digest(tag, expected_tag):
+        return None
+    ks = _hmac_keystream(enc_key, nonce, len(ct))
+    raw = bytes(a ^ b for a, b in zip(ct, ks))
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
 def verify_admin_credentials(
     username: str = "",
     password: str = "",

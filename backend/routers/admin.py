@@ -20,6 +20,8 @@ from backend.schemas.api import (
     ArtistLinkTrackRequest,
     CooldownSettingsRequest,
     FileRenameRequest,
+    MoodAnalyzeBatchRequest,
+    NightModeSettingsRequest,
     ProposalRejectRequest,
     TrackBanRequest,
     TrackBindFileRequest,
@@ -28,6 +30,8 @@ from backend.schemas.api import (
     TrackYtmVersionRequest,
     AdminBlossomRequest,
     AdminPremiumRequest,
+    BetaBlossomRequest,
+    HolidayTimerStyleRequest,
     PromoCampaignRequest,
 )
 from backend.services.animethemes import fetch_anime_by_mal_id
@@ -610,6 +614,22 @@ async def update_track(
     )
     await set_track_artists(session, track, artists)
 
+    if "mood" in body.model_fields_set or "moodLocked" in body.model_fields_set:
+        from backend.services.mood import normalize_mood
+
+        if "mood" in body.model_fields_set:
+            if body.mood is None or not str(body.mood).strip():
+                track.mood = None
+                track.mood_locked = False
+            else:
+                norm_mood = normalize_mood(body.mood)
+                if norm_mood is None:
+                    raise HTTPException(status_code=400, detail="Непідтримуване значення настрою треку")
+                track.mood = norm_mood
+                track.mood_locked = True if body.moodLocked is None else bool(body.moodLocked)
+        elif body.moodLocked is not None:
+            track.mood_locked = bool(body.moodLocked)
+
     await session.commit()
     reloaded = await load_track_with_relations(session, track.id)
     assert reloaded is not None
@@ -1169,6 +1189,116 @@ async def admin_update_cooldown_settings(body: CooldownSettingsRequest) -> dict:
         anime_cooldown_seconds=body.animeCooldownSeconds,
     )
     return {"ok": True, **(await radio_engine.get_cooldowns_overview())}
+
+
+@router.put("/admin/settings/beta-blossom")
+async def admin_set_beta_blossom(body: BetaBlossomRequest) -> dict:
+    enabled = await radio_engine.set_beta_free_blossom(body.enabled)
+    return {"ok": True, "betaFreeBlossom": enabled}
+
+
+@router.put("/admin/settings/holiday-timer")
+async def admin_set_holiday_timer(body: HolidayTimerStyleRequest) -> dict:
+    fields = body.model_fields_set
+    kwargs: dict = {}
+    if "enabled" in fields and body.enabled is not None:
+        kwargs["enabled"] = body.enabled
+    if "style" in fields and body.style is not None:
+        kwargs["style"] = body.style
+    if "preset" in fields and body.preset is not None:
+        kwargs["preset"] = body.preset
+    if "targetAt" in fields:
+        kwargs["target_at"] = body.targetAt
+    if "targetLabel" in fields:
+        kwargs["target_label"] = body.targetLabel
+    if "celebrationText" in fields:
+        kwargs["celebration_text"] = body.celebrationText
+    if "autoSchedule" in fields and body.autoSchedule is not None:
+        kwargs["auto_schedule"] = body.autoSchedule
+    if "autoLeadDays" in fields and body.autoLeadDays is not None:
+        kwargs["auto_lead_days"] = body.autoLeadDays
+    if "autoPresets" in fields and body.autoPresets is not None:
+        kwargs["auto_presets"] = body.autoPresets
+    cfg = await radio_engine.update_holiday_timer_config(**kwargs)
+    return {"ok": True, "holidayTimerStyle": cfg["style"], "holidayTimer": cfg}
+
+
+@router.get("/admin/night-mode")
+async def admin_get_night_mode() -> dict:
+    return {"ok": True, "nightMode": radio_engine.get_night_mode_state()}
+
+
+@router.put("/admin/night-mode")
+async def admin_update_night_mode(body: NightModeSettingsRequest) -> dict:
+    state = await radio_engine.set_night_mode_settings(
+        enabled=body.enabled,
+        start_hour=body.startHour,
+        end_hour=body.endHour,
+        transition_minutes=body.transitionMinutes,
+        policy=body.policy,
+        timezone_name=body.timezone,
+    )
+    return {"ok": True, "nightMode": state}
+
+
+@router.get("/admin/mood/status")
+async def admin_get_mood_status(session: AsyncSession = Depends(get_session)) -> dict:
+    from backend.services.mood import mood_batch_runner
+
+    return {"ok": True, **(await mood_batch_runner.get_status(session))}
+
+
+@router.post("/admin/mood/analyze-batch")
+async def admin_start_mood_batch(body: MoodAnalyzeBatchRequest) -> dict:
+    from backend.db.database import async_session_factory
+    from backend.services.mood import mood_batch_runner
+
+    async def _on_done() -> None:
+        await radio_engine.on_catalog_changed("mood batch analysis completed")
+
+    try:
+        res = await mood_batch_runner.start(
+            async_session_factory,
+            force=body.force,
+            limit=body.limit,
+            on_finished=_on_done,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"ok": True, **res}
+
+
+@router.post("/admin/mood/analyze-stop")
+async def admin_stop_mood_batch() -> dict:
+    from backend.services.mood import mood_batch_runner
+
+    stopped = mood_batch_runner.request_stop()
+    return {"ok": True, "stopRequested": stopped}
+
+
+@router.post("/tracks/{track_id}/analyze-mood")
+async def admin_analyze_single_track_mood(
+    track_id: str,
+    force: bool = True,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    from backend.services.mood import analyze_track_mood
+
+    track = await load_track_with_relations(session, track_id)
+    if not track:
+        raise HTTPException(status_code=404, detail="Трек не знайдено")
+
+    res = await analyze_track_mood(session, track, force=force)
+    if res is None:
+        raise HTTPException(
+            status_code=422,
+            detail="Не вдалося проаналізувати аудіо цього треку (немає доступного джерела або ffmpeg)",
+        )
+    await session.commit()
+    reloaded = await load_track_with_relations(session, track.id)
+    assert reloaded is not None
+    await radio_engine.on_catalog_changed(f"track mood analyzed {track.id}")
+    return {"ok": True, **res, "item": serialize_track(reloaded)}
 
 
 @router.put("/admin/radio/cooldowns/{track_id}")

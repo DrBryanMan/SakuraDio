@@ -534,6 +534,258 @@ export function createAdminCooldownsCard() {
   );
   trackListHost = h("div", { class: "cooldown-list" });
 
+  // ── Night Mode & Track Mood Analyzer Controls ────────────────────────────
+  let nightControlsDirty = false;
+  const markNightDirty = () => {
+    nightControlsDirty = true;
+  };
+  const nightEnabledCheck = h("input", { type: "checkbox", onchange: markNightDirty });
+  const nightStartSel = h(
+    "select",
+    { class: "select", style: { width: "92px", flex: "none" }, "aria-label": "Початок нічного етеру", onchange: markNightDirty },
+    ...Array.from({ length: 24 }, (_, hr) => h("option", { value: String(hr) }, `${String(hr).padStart(2, "0")}:00`)),
+  );
+  const nightEndSel = h(
+    "select",
+    { class: "select", style: { width: "92px", flex: "none" }, "aria-label": "Кінець нічного етеру", onchange: markNightDirty },
+    ...Array.from({ length: 24 }, (_, hr) => h("option", { value: String(hr) }, `${String(hr).padStart(2, "0")}:00`)),
+  );
+  const nightTransSel = h(
+    "select",
+    { class: "select", style: { width: "130px", flex: "none" }, "aria-label": "Перехідна зона", onchange: markNightDirty },
+    h("option", { value: "0" }, "Без переходу"),
+    h("option", { value: "30" }, "30 хв переходу"),
+    h("option", { value: "60" }, "60 хв (1 год)"),
+    h("option", { value: "90" }, "90 хв переходу"),
+  );
+  const nightPolicySel = h(
+    "select",
+    { class: "select", style: { minWidth: "210px", flex: "1" }, "aria-label": "Політика обмежень", onchange: markNightDirty },
+    h("option", { value: "block_energetic" }, "Блокувати драйв + хардкор (energetic + intense)"),
+    h("option", { value: "block_intense" }, "Блокувати лише хардкор (intense)"),
+  );
+  const nightStatusBadge = h("span", { class: "badge" }, "Вимкнено");
+  const moodPillsHost = h("div", { class: "night-mood-pills" }, h("span", { class: "t-caption text-3" }, "Завантаження…"));
+  const moodProgressEl = h("div", { class: "night-mood-progress", hidden: true });
+  const nightSaveBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn accent sm",
+      onclick: async () => {
+        nightSaveBtn.disabled = true;
+        try {
+          await apiRequest("/api/admin/night-mode", {
+            method: "PUT",
+            body: {
+              enabled: nightEnabledCheck.checked,
+              startHour: Number(nightStartSel.value),
+              endHour: Number(nightEndSel.value),
+              transitionMinutes: Number(nightTransSel.value),
+              policy: nightPolicySel.value,
+            },
+          });
+          nightControlsDirty = false;
+          showToast("Налаштування Нічного етеру збережено!", "ok");
+        } catch (err) {
+          showToast(err.message || "Не вдалося зберегти Нічний етер", "err");
+        } finally {
+          nightSaveBtn.disabled = false;
+        }
+      },
+    },
+    "Зберегти",
+  );
+
+  let moodPollTimer = null;
+  const moodStartBtn = h("button", { type: "button", class: "btn sm" }, icon("sync", "sm"), "Проаналізувати нові");
+  const moodStopBtn = h("button", { type: "button", class: "btn danger sm", hidden: true }, "Зупинити");
+
+  const syncNightModeControls = () => {
+    const nm = store.radio.nightMode;
+    if (!nm) return;
+    if (!nightControlsDirty) {
+      nightEnabledCheck.checked = Boolean(nm.enabled);
+      nightStartSel.value = String(nm.startHour ?? 23);
+      nightEndSel.value = String(nm.endHour ?? 7);
+      nightTransSel.value = String(nm.transitionMinutes ?? 60);
+      nightPolicySel.value = nm.policy || "block_energetic";
+    }
+    if (!nm.enabled) {
+      nightStatusBadge.className = "badge";
+      nightStatusBadge.textContent = "Вимкнено";
+    } else if (nm.phase === "deep_night") {
+      nightStatusBadge.className = "badge night-blocked-badge";
+      nightStatusBadge.textContent = `🌙 Глибока ніч (${nm.localTime}) · блок до ${nm.deepNightUntil}`;
+    } else if (nm.phase === "transition_start") {
+      nightStatusBadge.className = "badge caution";
+      nightStatusBadge.textContent = `🌙 Сутінки (${nm.localTime}) · попередження`;
+    } else if (nm.phase === "transition_end") {
+      nightStatusBadge.className = "badge caution";
+      nightStatusBadge.textContent = `🌅 Світанок (${nm.localTime}) · попередження до ${nm.nightEnd}`;
+    } else {
+      nightStatusBadge.className = "badge success";
+      nightStatusBadge.textContent = `☀️ Денний етер (${nm.localTime}) · ніч ${String(nm.startHour).padStart(2, "0")}:00–${String(nm.endHour).padStart(2, "0")}:00`;
+    }
+  };
+
+  const refreshMoodStatus = async () => {
+    try {
+      const st = await apiRequest("/api/admin/mood/status");
+      const c = st.counts || {};
+      moodPillsHost.replaceChildren(
+        h("span", { class: "badge mood-chip mood-calm" }, `🌙 Спокійні: ${c.calm || 0}`),
+        h("span", { class: "badge mood-chip mood-balanced" }, `🌸 Помірні: ${c.balanced || 0}`),
+        h("span", { class: "badge mood-chip mood-energetic" }, `⚡ Драйв: ${c.energetic || 0}`),
+        h("span", { class: "badge mood-chip mood-intense" }, `🔥 Хардкор: ${c.intense || 0}`),
+        h("span", { class: "badge" }, `Без аналізу: ${c.unanalyzed || 0}`),
+      );
+      if (st.running) {
+        moodStartBtn.disabled = true;
+        moodStopBtn.hidden = false;
+        const pct = st.total > 0 ? Math.round(((st.processed || 0) / st.total) * 100) : 0;
+        moodProgressEl.hidden = false;
+        moodProgressEl.textContent = `Аналіз: ${st.processed || 0}/${st.total || 0} (${pct}%) · успішно: ${st.succeeded || 0}, помилок: ${st.failed || 0}${st.currentTrackTitle ? ` · ${st.currentTrackTitle}` : ""}`;
+        if (!moodPollTimer) {
+          moodPollTimer = setInterval(refreshMoodStatus, 2500);
+        }
+      } else {
+        moodStartBtn.disabled = !st.ffmpegAvailable;
+        moodStartBtn.title = st.ffmpegAvailable
+          ? "Автоматично проаналізувати настрій усіх непроаналізованих треків"
+          : "ffmpeg недоступний у PATH сервера";
+        moodStopBtn.hidden = true;
+        if (!st.ffmpegAvailable) {
+          moodProgressEl.hidden = false;
+          moodProgressEl.textContent = "⚠️ ffmpeg не знайдено у PATH сервера — перезапустіть сервер або встановіть ffmpeg.";
+        } else if (st.processed > 0) {
+          moodProgressEl.hidden = false;
+          moodProgressEl.textContent = `Останній запуск: оброблено ${st.processed} (успішно: ${st.succeeded || 0}, помилок: ${st.failed || 0})`;
+        } else {
+          moodProgressEl.hidden = true;
+          moodProgressEl.textContent = "";
+        }
+        if (moodPollTimer) {
+          clearInterval(moodPollTimer);
+          moodPollTimer = null;
+        }
+      }
+    } catch {
+      moodPillsHost.replaceChildren(h("span", { class: "t-caption text-3" }, "Не вдалося завантажити статистику настроїв"));
+    }
+  };
+
+  moodStartBtn.onclick = async () => {
+    moodStartBtn.disabled = true;
+    try {
+      const res = await apiRequest("/api/admin/mood/analyze-batch", {
+        method: "POST",
+        body: { force: false, limit: 500 },
+      });
+      if (res.started) {
+        showToast(`Запущено аналіз настрою для ${res.total} треків`, "ok");
+      } else if (res.alreadyRunning) {
+        showToast("Аналіз уже виконується", "info");
+      } else {
+        showToast("Усі треки вже проаналізовано!", "info");
+      }
+      await refreshMoodStatus();
+    } catch (err) {
+      showToast(err.message || "Не вдалося запустити аналіз настрою", "err");
+      moodStartBtn.disabled = false;
+    }
+  };
+
+  moodStopBtn.onclick = async () => {
+    try {
+      await apiRequest("/api/admin/mood/analyze-stop", { method: "POST" });
+      showToast("Запит на зупинку аналізу надіслано", "info");
+    } catch (err) {
+      showToast(err.message || "Помилка зупинки", "err");
+    }
+  };
+
+  const nightModeSection = h(
+    "div",
+    { class: "night-mode-admin-box" },
+    h(
+      "div",
+      { class: "night-mode-admin-head" },
+      h(
+        "div",
+        { class: "night-mode-admin-title" },
+        h("strong", { class: "t-body-strong" }, "🌙 Нічний етер"),
+        nightStatusBadge,
+      ),
+      h(
+        "div",
+        { class: "row-actions" },
+        h("label", { class: "check-row" }, nightEnabledCheck, "Увімкнути"),
+        nightSaveBtn,
+      ),
+    ),
+    h(
+      "div",
+      { class: "night-mode-fields-grid" },
+      h("label", { class: "night-mode-field" }, h("span", { class: "t-caption text-3" }, "Початок"), nightStartSel),
+      h("label", { class: "night-mode-field" }, h("span", { class: "t-caption text-3" }, "Кінець"), nightEndSel),
+      h("label", { class: "night-mode-field" }, h("span", { class: "t-caption text-3" }, "Перехідна зона"), nightTransSel),
+      h("label", { class: "night-mode-field is-wide" }, h("span", { class: "t-caption text-3" }, "Обмеження замовлень"), nightPolicySel),
+    ),
+    h(
+      "div",
+      { class: "night-mood-panel" },
+      h(
+        "div",
+        { class: "night-mood-panel-head" },
+        h("span", { class: "t-body-strong" }, "Настрій треків у каталозі"),
+        h("div", { class: "row-actions" }, moodStartBtn, moodStopBtn),
+      ),
+      moodPillsHost,
+      moodProgressEl,
+    ),
+  );
+
+  // Collapsible active cooldown sections (collapsed by default to keep page compact)
+  let animeCdOpen = false;
+  let trackCdOpen = false;
+  animeListHost.hidden = true;
+  trackListHost.hidden = true;
+
+  const animeCdToggleBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "cooldown-collapse-toggle",
+      "aria-expanded": "false",
+      onclick: () => {
+        animeCdOpen = !animeCdOpen;
+        animeListHost.hidden = !animeCdOpen;
+        animeCdToggleBtn.setAttribute("aria-expanded", String(animeCdOpen));
+      },
+    },
+    icon("chevronDown", "sm"),
+    h("strong", { class: "t-body-strong" }, "Активні кулдауни тайтлів"),
+    animeCountBadge,
+  );
+
+  const trackCdToggleBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "cooldown-collapse-toggle",
+      "aria-expanded": "false",
+      onclick: () => {
+        trackCdOpen = !trackCdOpen;
+        trackListHost.hidden = !trackCdOpen;
+        trackCdToggleBtn.setAttribute("aria-expanded", String(trackCdOpen));
+      },
+    },
+    icon("chevronDown", "sm"),
+    h("strong", { class: "t-body-strong" }, "Активні кулдауни треків"),
+    trackCountBadge,
+  );
+
   const el = h(
     "div",
     { class: "card" },
@@ -633,30 +885,25 @@ export function createAdminCooldownsCard() {
       h("span", { class: "t-caption text-3" }, "Швидко:"),
       ...animePresetBtns.map((x) => x.btn),
     ),
-    // Active anime cooldowns
-    h(
-      "div",
-      { class: "cooldown-active-head" },
-      h("strong", { class: "t-body-strong" }, "Активні кулдауни тайтлів", animeCountBadge),
-      animeClearAllBtn,
-    ),
+    nightModeSection,
+    // Active anime cooldowns (collapsible, collapsed by default)
+    h("div", { class: "cooldown-active-head" }, animeCdToggleBtn, animeClearAllBtn),
     animeListHost,
-    // Active track cooldowns
-    h(
-      "div",
-      { class: "cooldown-active-head" },
-      h("strong", { class: "t-body-strong" }, "Активні кулдауни треків", trackCountBadge),
-      trackClearAllBtn,
-    ),
+    // Active track cooldowns (collapsible, collapsed by default)
+    h("div", { class: "cooldown-active-head" }, trackCdToggleBtn, trackClearAllBtn),
     trackListHost,
   );
 
   const unsubs = [
     subscribe("radio", () => {
       syncBroadcastPlaylistControls();
+      syncNightModeControls();
       renderLists(false);
     }),
-    subscribe("catalog", () => renderLists(true)),
+    subscribe("catalog", () => {
+      renderLists(true);
+      refreshMoodStatus();
+    }),
     subscribe("playlists", () => loadPlaylistsForBroadcast()),
   ];
 
@@ -683,17 +930,22 @@ export function createAdminCooldownsCard() {
   }, 1000);
 
   syncBroadcastPlaylistControls();
+  syncNightModeControls();
   loadPlaylistsForBroadcast();
+  refreshMoodStatus();
   renderLists(true);
 
   return {
     el,
     refresh: () => {
+      syncNightModeControls();
       loadPlaylistsForBroadcast();
+      refreshMoodStatus();
       renderLists(true);
     },
     destroy: () => {
       clearInterval(timer);
+      if (moodPollTimer) clearInterval(moodPollTimer);
       unsubs.forEach((fn) => fn());
     },
   };

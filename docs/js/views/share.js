@@ -449,7 +449,7 @@ export function mountShareView(container) {
           h(
             "div",
             { class: "share-head-copy" },
-            h("h2", null, icon("layers"), "Віджети для сайтів та OBS"),
+            h("h2", null, icon("widget"), "Віджети для сайтів та OBS"),
             h(
               "p",
               { class: "share-hint" },

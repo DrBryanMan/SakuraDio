@@ -8,6 +8,7 @@ import {
   pruneFinishedOrderMessages,
 } from "./chat-logic.js";
 import { applyGuestState, emit, getDisplayNick, store, subscribe } from "./store.js";
+import { applyHolidayTimerConfig, applyHolidayTimerStyle } from "./theme.js";
 import { showToast } from "../components/toast.js";
 
 const MAX_CHAT_MESSAGES_IN_STORE = 150;
@@ -213,6 +214,15 @@ export function connectWs() {
       if (typeof msg.serverTime === "number") {
         store.clockOffsetMs = msg.serverTime - Date.now();
       }
+      if (typeof msg.betaFreeBlossom === "boolean" && store.session.betaFreeBlossom !== msg.betaFreeBlossom) {
+        store.session.betaFreeBlossom = msg.betaFreeBlossom;
+        emit("session");
+      }
+      if (msg.holidayTimer && typeof msg.holidayTimer === "object") {
+        applyHolidayTimerConfig(msg.holidayTimer);
+      } else if (typeof msg.holidayTimerStyle === "string") {
+        applyHolidayTimerStyle(msg.holidayTimerStyle);
+      }
       store.radio = {
         broadcastPaused: Boolean(msg.broadcastPaused),
         current: msg.current || null,
@@ -231,6 +241,7 @@ export function connectWs() {
         catalogVersion: Number(msg.catalogVersion || 0),
         listenersCount: Number(msg.listenersCount || 0),
         activePlaylist: msg.activePlaylist || null,
+        nightMode: msg.nightMode || null,
       };
       if (store.chat.messages.length > 0) {
         const pruned = pruneFinishedOrderMessages(store.chat.messages, store.radio);

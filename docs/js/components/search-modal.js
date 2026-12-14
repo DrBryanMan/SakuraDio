@@ -12,7 +12,7 @@ import { createFavoriteButton } from "./auth-dialog.js";
 import { createPlaylistAddButton } from "./playlist-picker.js";
 import { createPreviewButton, stopTrackPreview } from "../core/preview.js";
 import { openOrderDialog, quickOrderTrack } from "./order-dialog.js";
-import { renderMetaLinks, tickCooldownBadges } from "./anime-cards.js";
+import { createPersonalTrackActions, renderMetaLinks, tickCooldownBadges } from "./anime-cards.js";
 
 let openModalRef = null;
 
@@ -234,6 +234,7 @@ export function openSearchModal() {
       h(
         "div",
         { class: "search-card-actions" },
+        ...createPersonalTrackActions(track, { size: "sm" }),
         orderBtn,
         createPreviewButton(track, { size: "sm" }),
         dedBtn,

@@ -23,8 +23,10 @@ from backend.schemas.api import (
     ImportOstTracksRequest,
 )
 from backend.services.animethemes import (
+    fetch_anilist_covers_by_mal_ids,
     fetch_anime_by_mal_id,
     fetch_season_anime,
+    search_anime_by_artist,
     search_animethemes,
 )
 from backend.services.catalog import (
@@ -169,6 +171,139 @@ async def admin_fetch_animethemes_season(
     for it in res["items"]:
         it["alreadyExists"] = bool(it.get("malId") and it["malId"] in existing_mal)
     return res
+
+
+@router.get("/admin/animethemes/by-artist")
+async def admin_search_animethemes_by_artist(
+    q: str = Query(default="", max_length=120),
+    artistId: int | None = Query(default=None, ge=1),
+    partial: bool = Query(default=False),
+    includeComposer: bool = Query(default=False),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Search anime titles by artist (and optionally composer), enriched with local DB status and covers."""
+    cleaned = q.strip()
+    if not cleaned:
+        return {
+            "query": "",
+            "source": "anisongdb",
+            "usedPartialFallback": False,
+            "selectedArtistId": artistId,
+            "matchedArtists": [],
+            "total": 0,
+            "items": [],
+        }
+
+    try:
+        res = await search_anime_by_artist(
+            cleaned,
+            partial_match=partial,
+            include_composer=includeComposer,
+            artist_id=artistId,
+        )
+    except Exception as exc:
+        logger.warning("Artist anime search failed for %r: %s", cleaned, exc)
+        raise HTTPException(
+            status_code=502,
+            detail="Не вдалося завантажити тайтли виконавця (AnisongDB / AnimeThemes тимчасово недоступні)",
+        ) from exc
+
+    items = res.get("items") or []
+    mal_ids = list(dict.fromkeys(int(it["malId"]) for it in items if it.get("malId")))
+
+    existing_by_mal: dict[int, Anime] = {}
+    ignored_by_mal: dict[int, IgnoredAnime] = {}
+    track_counts: dict[str, int] = {}
+
+    if mal_ids:
+        existing_animes = (
+            await session.execute(select(Anime).where(Anime.mal_id.in_(mal_ids)))
+        ).scalars().all()
+        existing_by_mal = {int(a.mal_id): a for a in existing_animes if a.mal_id is not None}
+
+        if existing_animes:
+            a_ids = [a.id for a in existing_animes]
+            cnt_rows = (
+                await session.execute(
+                    select(Track.anime_id, func.count(Track.id))
+                    .where(Track.anime_id.in_(a_ids), Track.is_banned.is_(False))
+                    .group_by(Track.anime_id)
+                )
+            ).all()
+            track_counts = {str(aid): int(cnt) for aid, cnt in cnt_rows}
+
+        ignored_rows = (
+            await session.execute(select(IgnoredAnime).where(IgnoredAnime.mal_id.in_(mal_ids)))
+        ).scalars().all()
+        ignored_by_mal = {int(ig.mal_id): ig for ig in ignored_rows if ig.mal_id is not None}
+
+    missing_cover_mal_ids = [
+        int(it["malId"])
+        for it in items
+        if it.get("malId")
+        and not it.get("poster")
+        and not (
+            (int(it["malId"]) in existing_by_mal and existing_by_mal[int(it["malId"])].poster)
+            or (int(it["malId"]) in ignored_by_mal and ignored_by_mal[int(it["malId"])].poster)
+        )
+    ]
+    anilist_covers = (
+        await fetch_anilist_covers_by_mal_ids(missing_cover_mal_ids)
+        if missing_cover_mal_ids
+        else {}
+    )
+
+    for it in items:
+        mid = int(it["malId"]) if it.get("malId") else None
+        existing = existing_by_mal.get(mid) if mid is not None else None
+        ignored = ignored_by_mal.get(mid) if mid is not None else None
+        cover_info = anilist_covers.get(mid) if mid is not None else None
+
+        if existing is not None:
+            it["alreadyExists"] = True
+            it["existingAnimeId"] = existing.id
+            it["existingTracksCount"] = track_counts.get(existing.id, 0)
+            if existing.title_ua:
+                it["titleUa"] = existing.title_ua
+            if existing.hikka_slug:
+                it["hikkaSlug"] = existing.hikka_slug
+            if existing.poster:
+                it["poster"] = existing.poster
+        else:
+            it["alreadyExists"] = False
+            it["existingAnimeId"] = None
+            it["existingTracksCount"] = 0
+
+        if ignored is not None and existing is None:
+            it["isIgnored"] = True
+            it["ignoredReason"] = ignored.reason
+            if ignored.title_ua and not it.get("titleUa"):
+                it["titleUa"] = ignored.title_ua
+            if ignored.poster and not it.get("poster"):
+                it["poster"] = ignored.poster
+        else:
+            it["isIgnored"] = False
+            it["ignoredReason"] = None
+
+        if cover_info:
+            if not it.get("poster") and cover_info.get("poster"):
+                it["poster"] = cover_info["poster"]
+            if not it.get("year") and cover_info.get("year"):
+                it["year"] = cover_info["year"]
+            if not it.get("season") and cover_info.get("season"):
+                it["season"] = cover_info["season"]
+            if not it.get("mediaType") and cover_info.get("mediaType"):
+                it["mediaType"] = cover_info["mediaType"]
+
+    return {
+        "query": res.get("query") or cleaned,
+        "source": res.get("source") or "anisongdb",
+        "usedPartialFallback": bool(res.get("usedPartialFallback")),
+        "selectedArtistId": res.get("selectedArtistId"),
+        "matchedArtists": res.get("matchedArtists") or [],
+        "total": len(items),
+        "items": items,
+    }
 
 
 @router.post("/admin/animethemes/import-mal-list")

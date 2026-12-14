@@ -6,7 +6,7 @@
 
 import { getAudioGraph } from "../core/audio.js";
 import { getAccentHue, getEffectiveScheme, onThemeChange } from "../core/theme.js";
-import { hasPremiumAccess, store, subscribe } from "../core/store.js";
+import { getPremiumTierRank, store, subscribe } from "../core/store.js";
 import {
   buildVisualizerPalette,
   createAudioFrameState,
@@ -94,7 +94,7 @@ export function mountPlayerVisualizer({ barEl, surfaceEl, centerSlot, bgSlot, cr
     [slots.crown.canvas, slots.crown],
   ]);
 
-  let config = getEffectiveVisualizerConfig(hasPremiumAccess());
+  let config = getEffectiveVisualizerConfig(getPremiumTierRank());
   let palette = buildVisualizerPalette(getAccentHue(), getEffectiveScheme() === "light");
   let rafId = null;
   let lastTs = performance.now();
@@ -262,7 +262,7 @@ export function mountPlayerVisualizer({ barEl, surfaceEl, centerSlot, bgSlot, cr
   };
 
   const syncDomAndState = () => {
-    config = getEffectiveVisualizerConfig(hasPremiumAccess());
+    config = getEffectiveVisualizerConfig(getPremiumTierRank());
     const playing = isLiveAudioPlaying();
     if (barEl) {
       barEl.dataset.vizPlacement = config.placement;

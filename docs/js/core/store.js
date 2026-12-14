@@ -26,6 +26,7 @@ export const store = {
   session: {
     isAdmin: false,
     isPremium: false,
+    betaFreeBlossom: false,
     user: null,
     favoriteTrackIds: new Set(),
     myPlaylists: [],
@@ -41,6 +42,7 @@ export const store = {
     upcoming: null,
     queue: [],
     activePlaylist: null,
+    nightMode: null,
     cooldownTrackIds: [],
     cooldowns: {},
     cooldownSeconds: 600,
@@ -50,6 +52,8 @@ export const store = {
       recentRequests: [],
       recentPlays: [],
       trackRequestCounts: {},
+      registeredUsersCount: 0,
+      topListener: null,
       trackPlayCounts: {},
     },
     catalogVersion: 0,
@@ -66,6 +70,20 @@ export const store = {
     loading: false,
     volume: 0.8,
     muted: false,
+    elapsed: 0,
+    duration: 0,
+  },
+  stream: {
+    activeId: "live", // "live" | "personal" (extensible for future streams like "covers")
+  },
+  personal: {
+    tracks: [],
+    currentIndex: -1,
+    playing: false,
+    loading: false,
+    shuffle: false,
+    repeat: "all", // "off" | "all" | "one"
+    source: null, // { type: "playlist" | "track" | "favorites" | "anime", id, title }
     elapsed: 0,
     duration: 0,
   },
@@ -137,15 +155,56 @@ export function isPlaylistLiked(playlistId) {
   return Boolean(playlistId && store.session.likedPlaylistIds?.has(playlistId));
 }
 
+export const BLOSSOM_TIERS = Object.freeze({
+  sakura: Object.freeze({ id: "sakura", rank: 1, name: "Sakura", icon: "🌸", label: "🌸 Sakura" }),
+  peony: Object.freeze({ id: "peony", rank: 2, name: "Peony", icon: "🪻", label: "🪻 Peony" }),
+  lotus: Object.freeze({ id: "lotus", rank: 3, name: "Lotus", icon: "🪷", label: "🪷 Lotus" }),
+});
+
+export function getBlossomTierMeta(tierId) {
+  const key = String(tierId || "").toLowerCase();
+  return Object.prototype.hasOwnProperty.call(BLOSSOM_TIERS, key) ? BLOSSOM_TIERS[key] : null;
+}
+
+export function getActualBlossomTier(session = store.session) {
+  if (!session) return null;
+  return getBlossomTierMeta(session.user?.premiumTier);
+}
+
+export function getPremiumTierRank(session = store.session) {
+  if (!session) return 0;
+  if (session.betaFreeBlossom) return 3;
+  if (session.isAdmin || session.user?.isAdmin || session.user?.role === "admin") return 3;
+  const meta = getActualBlossomTier(session);
+  if (meta) return meta.rank;
+  if (session.isPremium || session.user?.isPremium) return 1;
+  return 0;
+}
+
 export function hasPremiumAccess(session = store.session) {
-  if (!session) return false;
-  return Boolean(
-    session.isAdmin ||
-      session.isPremium ||
-      session.user?.isAdmin ||
-      session.user?.isPremium ||
-      session.user?.role === "admin",
-  );
+  return getPremiumTierRank(session) >= 1;
+}
+
+export function hasTier2Access(session = store.session) {
+  return getPremiumTierRank(session) >= 2;
+}
+
+export function hasPersonalStreamAccess(session = store.session) {
+  return getPremiumTierRank(session) >= 3;
+}
+
+export function isPersonalStreamActive() {
+  return store.stream?.activeId === "personal";
+}
+
+export function getCurrentPersonalTrack() {
+  const { tracks, currentIndex } = store.personal || {};
+  if (!Array.isArray(tracks) || currentIndex < 0 || currentIndex >= tracks.length) return null;
+  return tracks[currentIndex] || null;
+}
+
+export function getActivePlaybackTrack() {
+  return isPersonalStreamActive() ? getCurrentPersonalTrack() : store.radio.current;
 }
 
 export function getDisplayNick() {
