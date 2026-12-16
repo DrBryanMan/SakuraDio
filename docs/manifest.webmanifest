@@ -1,0 +1,27 @@
+{
+  "name": "SakuraDio — Аніме онлайн-радіо",
+  "short_name": "SakuraDio",
+  "description": "Спільне онлайн-радіо з аніме-музикою, замовленнями, плейлистами та чатом",
+  "lang": "uk",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#e63973",
+  "background_color": "#18181f",
+  "categories": ["music", "entertainment"],
+  "icons": [
+    {
+      "src": "./assets/logo.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

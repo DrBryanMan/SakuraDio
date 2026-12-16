@@ -1426,6 +1426,41 @@ class RadioEngine:
                         else:
                             self.current["playLogId"] = None
                         deleted_order_msg_ids = await self._cleanup_finished_order_chat_messages(session)
+                        pending_notifs: list[tuple[str, dict[str, Any]]] = []
+                        from backend.services.notifications import create_notification
+
+                        if requested_by_user_id:
+                            n_play = await create_notification(
+                                session,
+                                user_id=requested_by_user_id,
+                                kind="order_playing",
+                                title="Твоє замовлення зараз в етері!",
+                                body=f"{serialized['title']} — {serialized['artistDisplay']}",
+                                link="/",
+                            )
+                            if n_play:
+                                pending_notifs.append((requested_by_user_id, n_play))
+
+                        remaining_q = await self._load_sorted_queue(session)
+                        if remaining_q:
+                            next_qi = remaining_q[0]
+                            next_votes = list(next_qi.votes or [])
+                            if next_votes:
+                                next_first = min(next_votes, key=lambda v: v.voted_at)
+                                if next_first.user_id and next_first.user_id != requested_by_user_id:
+                                    next_title = next_qi.track.title if next_qi.track else ""
+                                    if next_title:
+                                        n_next = await create_notification(
+                                            session,
+                                            user_id=next_first.user_id,
+                                            kind="order_next",
+                                            title="Твій трек вийде в етер наступним!",
+                                            body=next_title,
+                                            link="/",
+                                        )
+                                        if n_next:
+                                            pending_notifs.append((next_first.user_id, n_next))
+
                         await session.commit()
 
                         if self._started:
@@ -1444,6 +1479,8 @@ class RadioEngine:
             await self._broadcast_chat_deletes(deleted_order_msg_ids)
         if broadcast_needed:
             await self.broadcast_state()
+        for uid, notif_payload in locals().get("pending_notifs", []):
+            await self.send_to_user(uid, {"type": "notification", "notification": notif_payload})
 
     async def on_catalog_changed(self, reason: str = "") -> None:
         """Rebuild pool after catalog mutations, clean invalid queue entries, recover from silence."""
@@ -1848,6 +1885,33 @@ class RadioEngine:
                     message=clean_message if existing_item is None else None,
                     event_type="order" if is_own_order else "vote",
                 )
+                dedication_notif: tuple[str, dict[str, Any]] | None = None
+                if existing_item is None and clean_target:
+                    target_norm = clean_target.strip().lower()
+                    target_user = (
+                        await session.execute(select(User).where(User.username_normalized == target_norm))
+                    ).scalar_one_or_none()
+                    if target_user is not None and (acting_user is None or target_user.id != acting_user.id):
+                        from backend.services.notifications import create_notification
+
+                        ded_body = (
+                            f"{serialized['title']} — {clean_message}"
+                            if clean_message
+                            else f"{serialized['title']} — {serialized['artistDisplay']}"
+                        )
+                        n_ded = await create_notification(
+                            session,
+                            user_id=target_user.id,
+                            kind="dedication",
+                            title=f"{clean_nick} присвятив(ла) тобі трек 💌",
+                            body=ded_body,
+                            link=f"/u/{target_user.username}",
+                            actor_username=clean_nick,
+                            actor_avatar=acting_user.avatar if acting_user else None,
+                        )
+                        if n_ded:
+                            dedication_notif = (target_user.id, n_ded)
+
                 await session.commit()
 
                 if self.current is None and self._started and not self.broadcast_paused:
@@ -1873,6 +1937,9 @@ class RadioEngine:
 
         if event_text:
             await self.broadcast_event(event_text)
+        if locals().get("dedication_notif"):
+            d_uid, d_payload = dedication_notif
+            await self.send_to_user(d_uid, {"type": "notification", "notification": d_payload})
         return {"ok": True, "message": event_text}
 
     async def unvote(self, *, client_id: str, user_id: str | None = None) -> dict[str, Any]:
@@ -2255,6 +2322,29 @@ class RadioEngine:
                 text=clean_text,
                 mentions=mentions,
             )
+            mention_notifs: list[tuple[str, dict[str, Any]]] = []
+            if mentions:
+                from backend.services.notifications import create_notification
+
+                notified_uids: set[str] = set()
+                for m in mentions:
+                    m_uid = str(m.get("userId") or "").strip()
+                    if not m_uid or m_uid == str(user_id or "") or m_uid in notified_uids:
+                        continue
+                    notified_uids.add(m_uid)
+                    n_m = await create_notification(
+                        session,
+                        user_id=m_uid,
+                        kind="chat_mention",
+                        title=f"{clean_nick} згадав(ла) тебе в чаті",
+                        body=clean_text[:140],
+                        link="/chat",
+                        actor_username=clean_nick,
+                        actor_avatar=acting_user.avatar if acting_user else None,
+                    )
+                    if n_m:
+                        mention_notifs.append((m_uid, n_m))
+
             await session.commit()
 
         if acting_guest is not None:
@@ -2268,6 +2358,8 @@ class RadioEngine:
                 )
 
         await self.broadcast_chat_message(msg)
+        for m_uid, m_payload in locals().get("mention_notifs", []):
+            await self.send_to_user(m_uid, {"type": "notification", "notification": m_payload})
         return {
             "ok": True,
             "message": serialize_chat_message(
@@ -2440,6 +2532,25 @@ class RadioEngine:
                 dead.append(ws)
         for ws in dead:
             self._clients.pop(ws, None)
+
+    async def send_to_user(self, user_id: str, payload: dict[str, Any]) -> int:
+        """Send a JSON event to all active WebSocket connections belonging to user_id."""
+        if not self._clients or not user_id:
+            return 0
+        target_uid = str(user_id)
+        sent = 0
+        dead: list[WebSocket] = []
+        for ws, meta in list(self._clients.items()):
+            if str(meta.get("userId") or "") != target_uid:
+                continue
+            try:
+                await ws.send_json(payload)
+                sent += 1
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self._clients.pop(ws, None)
+        return sent
 
     async def broadcast_chat_message(self, msg: ChatMessage) -> None:
         if not self._clients:

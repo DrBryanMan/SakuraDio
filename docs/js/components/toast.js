@@ -1,9 +1,28 @@
-/** Popover="manual" stackable toast notifications with ARIA announcement (Modern Web Guidance). */
+/** Popover="manual" stackable toast notifications with ARIA announcement & deduplication (Modern Web Guidance). */
 
 import { h, icon } from "../core/dom.js";
 
 const activeToasts = [];
 const SUPPORTS_POPOVER = typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
+const TOAST_BUMP_COOLDOWN_MS = 180;
+const TOAST_SR_THROTTLE_MS = 2000;
+
+export function buildToastKey(message, variant = "info") {
+  const text = String(message || "").trim();
+  if (!text) return "";
+  return `${String(variant || "info")}::${text}`;
+}
+
+export function formatToastRepeatCount(count) {
+  const n = Math.floor(Number(count) || 0);
+  if (n <= 1) return "";
+  return n > 99 ? "×99+" : `×${n}`;
+}
+
+export function findDuplicateToastIndex(entries, key) {
+  if (!key || !Array.isArray(entries)) return -1;
+  return entries.findIndex((entry) => entry && entry.key === key);
+}
 
 function reflowToasts() {
   let offsetY = 0;
@@ -38,6 +57,32 @@ export function showToast(message, variant = "info", durationMs = 3200) {
   const region = document.getElementById("toast-region");
   if (!region) return;
 
+  const key = buildToastKey(text, variant);
+  const now = Date.now();
+  const dupIdx = findDuplicateToastIndex(activeToasts, key);
+  if (dupIdx !== -1) {
+    const existing = activeToasts[dupIdx];
+    const wasSingle = existing.count === 1;
+    existing.count += 1;
+    existing.countEl.textContent = formatToastRepeatCount(existing.count);
+    existing.countEl.hidden = false;
+    if (wasSingle) reflowToasts();
+    existing.resetTimer(durationMs);
+    if (now - existing.lastBumpAt >= TOAST_BUMP_COOLDOWN_MS) {
+      existing.lastBumpAt = now;
+      existing.el.classList.remove("is-bumped");
+      void existing.el.offsetWidth;
+      existing.el.classList.add("is-bumped");
+    }
+    if (now - existing.lastAnnouncedAt >= TOAST_SR_THROTTLE_MS) {
+      existing.lastAnnouncedAt = now;
+      announceSR(text);
+    }
+    return;
+  }
+
+  const countEl = h("span", { class: "toast-count num", hidden: true, "aria-hidden": "true" });
+
   const toastEl = h(
     "div",
     {
@@ -46,10 +91,12 @@ export function showToast(message, variant = "info", durationMs = 3200) {
       role: "status",
     },
     h("span", { class: "toast-msg" }, text),
+    countEl,
   );
 
   let timer = null;
   let paused = false;
+  let currentDurationMs = durationMs;
 
   const dismiss = () => {
     clearTimeout(timer);
@@ -76,10 +123,11 @@ export function showToast(message, variant = "info", durationMs = 3200) {
   );
   toastEl.appendChild(closeBtn);
 
-  const scheduleDismiss = () => {
+  const scheduleDismiss = (nextDurationMs = currentDurationMs) => {
+    currentDurationMs = nextDurationMs;
     clearTimeout(timer);
-    if (durationMs > 0 && !paused) {
-      timer = setTimeout(dismiss, durationMs);
+    if (currentDurationMs > 0 && !paused) {
+      timer = setTimeout(dismiss, currentDurationMs);
     }
   };
 
@@ -99,6 +147,9 @@ export function showToast(message, variant = "info", durationMs = 3200) {
     paused = false;
     scheduleDismiss();
   });
+  toastEl.addEventListener("animationend", () => {
+    toastEl.classList.remove("is-bumped");
+  });
 
   region.appendChild(toastEl);
   if (SUPPORTS_POPOVER) {
@@ -110,7 +161,16 @@ export function showToast(message, variant = "info", durationMs = 3200) {
     toastEl.style.opacity = "1";
   }
 
-  activeToasts.push({ el: toastEl, dismiss });
+  activeToasts.push({
+    key,
+    el: toastEl,
+    countEl,
+    count: 1,
+    lastBumpAt: now,
+    lastAnnouncedAt: now,
+    dismiss,
+    resetTimer: (nextMs) => scheduleDismiss(Math.max(currentDurationMs, nextMs)),
+  });
   while (activeToasts.length > 4) {
     activeToasts[0].dismiss();
   }

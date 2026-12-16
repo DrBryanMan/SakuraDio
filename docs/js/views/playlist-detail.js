@@ -19,14 +19,16 @@ import {
   pickRandomAvailablePlaylistTrack,
 } from "../core/playlist-logic.js";
 import { getServerNowMs, hasPersonalStreamAccess, isPlaylistLiked, store, subscribe } from "../core/store.js";
-import { playPersonalPlaylist } from "../core/audio.js";
+import { appendToPersonalQueue, playPersonalPlaylist } from "../core/audio.js";
+import { isTrackPlayableForPersonal } from "../core/personal-player-logic.js";
 import { navigate, playlistRoute } from "../core/router.js";
 import { createFavoriteButton, createUserMentionEl, openAuthDialog } from "../components/auth-dialog.js";
-import { openConfirmDialog } from "../components/dialog.js";
+import { openActionSheetDialog, openConfirmDialog } from "../components/dialog.js";
 import { openOrderDialog, quickOrderTrack } from "../components/order-dialog.js";
 import {
   availabilityReason,
-  createPersonalTrackActions,
+  createPersonalPlayButton,
+  createPersonalQueueButton,
   renderAnimeTrackCards,
   renderMetaLinks,
   renderTrackStatusBadge,
@@ -40,6 +42,7 @@ import {
   openAddTracksToPlaylistDialog,
   openBroadcastPlaylistDialog,
   openPlaylistFormDialog,
+  openPlaylistPickerDialog,
   openSharePlaylistToChatDialog,
 } from "../components/playlist-picker.js";
 import { showToast } from "../components/toast.js";
@@ -136,12 +139,71 @@ export function mountPlaylistDetailView(container, playlistId) {
     }
   };
 
+  const markDesktopAction = (el) => {
+    if (el) el.classList.add("pl-track-desktop-action");
+    return el;
+  };
+
   const renderTrackRow = (tr, idx, totalFiltered, nowMs) => {
     const avail = getTrackAvailability(tr, store.radio, nowMs);
     const reasonText = availabilityReason(avail.status);
     const isPlaying = avail.status === "playing";
     const isPlayed = avail.status === "cooldown";
     const canReorder = Boolean(playlist?.canEdit && !filterText.trim());
+    const canPersonal = hasPersonalStreamAccess() && isTrackPlayableForPersonal(tr);
+
+    const openTrackMoreSheet = () => {
+      const subParts = [tr.artist, tr.animeTitle].filter(Boolean).join(" · ");
+      openActionSheetDialog({
+        title: tr.title,
+        subtitle: subParts,
+        items: [
+          canPersonal
+            ? {
+                icon: "queueAdd",
+                label: "Додати в чергу особистого потоку",
+                onClick: () => appendToPersonalQueue(tr),
+              }
+            : null,
+          {
+            icon: "mail",
+            label: "Замовити в етер з повідомленням",
+            hint: avail.canOrder ? "" : reasonText,
+            disabled: !avail.canOrder,
+            onClick: () => openOrderDialog(tr),
+          },
+          {
+            icon: "playlistAdd",
+            label: "Додати в плейлист",
+            onClick: () => openPlaylistPickerDialog(tr),
+          },
+          canReorder
+            ? {
+                icon: "arrowUp",
+                label: "Перемістити вище",
+                disabled: idx === 0 || reordering,
+                onClick: () => handleMoveTrack(idx, -1),
+              }
+            : null,
+          canReorder
+            ? {
+                icon: "arrowDown",
+                label: "Перемістити нижче",
+                disabled: idx >= totalFiltered - 1 || reordering,
+                onClick: () => handleMoveTrack(idx, 1),
+              }
+            : null,
+          playlist?.canEdit
+            ? {
+                icon: "x",
+                label: "Прибрати з плейлиста",
+                danger: true,
+                onClick: () => handleRemoveTrack(tr),
+              }
+            : null,
+        ],
+      });
+    };
 
     return h(
       "div",
@@ -156,15 +218,15 @@ export function mountPlaylistDetailView(container, playlistId) {
         },
       },
       h("span", { class: "pl-track-num num" }, String(idx + 1)),
-      createPosterEl(tr.animePoster, tr.animeTitle, "thumb poster"),
+      createPosterEl(tr.animePoster, tr.animeTitle, "thumb poster pl-track-poster"),
       h(
         "div",
-        { class: "catalog-track-main-wrap" },
+        { class: "catalog-track-main-wrap pl-track-main" },
         h(
           "button",
           {
             type: "button",
-            class: "catalog-track-trigger",
+            class: "catalog-track-trigger pl-track-title-btn",
             disabled: !avail.canOrder,
             title: reasonText,
             onclick: () => quickOrderTrack(tr),
@@ -174,21 +236,26 @@ export function mountPlaylistDetailView(container, playlistId) {
             { class: "row-main" },
             h("strong", { title: tr.title }, tr.title),
           ),
-          tr.typeLabel ? h("span", { class: typeChipClass(tr.type) }, tr.typeLabel) : null,
-          renderTrackStatusBadge(tr, avail, { showAnimeCooldown: true }),
-          h("span", { class: "duration" }, fmtDuration(tr.duration)),
         ),
         h("div", { class: "catalog-track-sub truncate" }, renderMetaLinks(tr)),
       ),
       h(
         "div",
-        { class: "row-actions catalog-track-actions" },
-        ...createPersonalTrackActions(tr, { size: "sm" }),
+        { class: "pl-track-meta" },
+        tr.typeLabel ? h("span", { class: typeChipClass(tr.type) }, tr.typeLabel) : null,
+        renderTrackStatusBadge(tr, avail, { showAnimeCooldown: true }),
+        h("span", { class: "duration" }, fmtDuration(tr.duration)),
+      ),
+      h(
+        "div",
+        { class: "row-actions catalog-track-actions pl-track-actions" },
+        createPersonalPlayButton(tr, { size: "sm" }),
+        markDesktopAction(createPersonalQueueButton(tr, { size: "sm" })),
         h(
           "button",
           {
             type: "button",
-            class: "btn subtle sm icon-only",
+            class: "btn subtle sm icon-only pl-track-desktop-action",
             disabled: !avail.canOrder,
             title: avail.canOrder ? "Замовити з повідомленням" : reasonText,
             "aria-label": "Замовити з повідомленням",
@@ -197,13 +264,13 @@ export function mountPlaylistDetailView(container, playlistId) {
           icon("mail", "sm"),
         ),
         createFavoriteButton(tr, { size: "sm" }),
-        createPlaylistAddButton(tr, { size: "sm" }),
+        markDesktopAction(createPlaylistAddButton(tr, { size: "sm" })),
         canReorder
           ? h(
               "button",
               {
                 type: "button",
-                class: "btn subtle sm icon-only",
+                class: "btn subtle sm icon-only pl-track-desktop-action",
                 disabled: idx === 0 || reordering,
                 title: "Перемістити вище",
                 "aria-label": "Перемістити вище",
@@ -220,7 +287,7 @@ export function mountPlaylistDetailView(container, playlistId) {
               "button",
               {
                 type: "button",
-                class: "btn subtle sm icon-only",
+                class: "btn subtle sm icon-only pl-track-desktop-action",
                 disabled: idx >= totalFiltered - 1 || reordering,
                 title: "Перемістити нижче",
                 "aria-label": "Перемістити нижче",
@@ -237,7 +304,7 @@ export function mountPlaylistDetailView(container, playlistId) {
               "button",
               {
                 type: "button",
-                class: "btn subtle sm icon-only",
+                class: "btn subtle sm icon-only pl-track-desktop-action",
                 title: "Прибрати з плейлиста",
                 "aria-label": "Прибрати з плейлиста",
                 onclick: (e) => {
@@ -248,6 +315,20 @@ export function mountPlaylistDetailView(container, playlistId) {
               icon("x", "sm"),
             )
           : null,
+        h(
+          "button",
+          {
+            type: "button",
+            class: "btn subtle sm icon-only pl-track-more-btn",
+            title: "Ще дії з треком",
+            "aria-label": `Ще дії для «${tr.title}»`,
+            onclick: (e) => {
+              e.stopPropagation();
+              openTrackMoreSheet();
+            },
+          },
+          icon("more", "sm"),
+        ),
       ),
     );
   };
@@ -351,39 +432,139 @@ export function mountPlaylistDetailView(container, playlistId) {
       ? h("span", { class: "pl-official-author" }, "SakuraDio")
       : null;
 
-    const broadcastBtn = store.session.isAdmin
-      ? isActiveLive
-        ? h(
-            "button",
-            {
-              type: "button",
-              class: "btn",
-              onclick: async () => {
-                try {
-                  await setActiveBroadcastPlaylistApi(null);
-                  showToast("Ротацію за плейлистом зупинено — етер повернувся до всього каталогу", "info");
+    const canPersonalStream = hasPersonalStreamAccess();
+
+    const handleStopBroadcast = async () => {
+      try {
+        await setActiveBroadcastPlaylistApi(null);
+        showToast("Ротацію за плейлистом зупинено — етер повернувся до всього каталогу", "info");
+        render();
+      } catch (err) {
+        showToast(err.message || "Не вдалося зупинити ротацію", "err");
+      }
+    };
+
+    const handleClonePlaylist = async () => {
+      try {
+        const res = await clonePlaylistApi(playlist.id);
+        showToast(`Скопійовано як «${res.item?.title || "копію"}»!`, "ok");
+        if (res?.item?.id) navigate(playlistRoute(res.item.id));
+      } catch (err) {
+        showToast(err.message || "Не вдалося скопіювати плейлист", "err");
+      }
+    };
+
+    const handleDeletePlaylist = async () => {
+      const ok = await openConfirmDialog({
+        title: "Видалити плейлист?",
+        message: `Плейлист «${playlist.title}» буде видалено назавжди. Треки в каталозі залишаться недоторканими.`,
+        confirmLabel: "Видалити",
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        await deletePlaylistApi(playlist.id);
+        showToast("Плейлист видалено", "info");
+        navigate("/playlists");
+      } catch (err) {
+        showToast(err.message || "Не вдалося видалити плейлист", "err");
+      }
+    };
+
+    const heroOverflowSpecs = [
+      playlist.isPublic
+        ? {
+            icon: "share",
+            label: "Скопіювати посилання",
+            title: "Скопіювати посилання",
+            btnClass: "btn subtle icon-only",
+            iconOnly: true,
+            onClick: () => copyPlaylistLink(playlist.id),
+          }
+        : null,
+      canClone && playlist.isPublic
+        ? {
+            icon: "copy",
+            label: "Зберегти копію",
+            title: "Зберегти власну копію цього плейлиста",
+            btnClass: "btn",
+            onClick: handleClonePlaylist,
+          }
+        : null,
+      playlist.canEdit
+        ? {
+            icon: "add",
+            label: "Додати треки",
+            btnClass: "btn",
+            onClick: () =>
+              openAddTracksToPlaylistDialog(playlist, {
+                onUpdated: (updated) => {
+                  playlist = updated;
                   render();
-                } catch (err) {
-                  showToast(err.message || "Не вдалося зупинити ротацію", "err");
-                }
-              },
-            },
-            icon("stop", "sm"),
-            "Зупинити етер за плейлистом",
-          )
-        : h(
-            "button",
-            {
-              type: "button",
-              class: "btn",
-              disabled: !tracks.length,
+                },
+              }),
+          }
+        : null,
+      playlist.canEdit || playlist.canModerate
+        ? {
+            icon: "edit",
+            label: playlist.canEdit ? "Редагувати" : "Модерація",
+            btnClass: "btn subtle",
+            onClick: () =>
+              openPlaylistFormDialog({
+                playlist,
+                onSaved: (updated) => {
+                  playlist = updated;
+                  render();
+                },
+              }),
+          }
+        : null,
+      store.session.isAdmin
+        ? isActiveLive
+          ? {
+              icon: "stop",
+              label: "Зупинити етер за плейлистом",
+              btnClass: "btn",
+              onClick: handleStopBroadcast,
+            }
+          : {
+              icon: "radio",
+              label: "Запустити в етер",
               title: tracks.length ? "Запустити автопідбір етеру з цього плейлиста" : "Спочатку додайте треки",
-              onclick: () => openBroadcastPlaylistDialog(playlist, { onUpdated: () => render() }),
-            },
-            icon("radio", "sm"),
-            "Запустити в етер",
-          )
-      : null;
+              btnClass: "btn",
+              disabled: !tracks.length,
+              onClick: () => openBroadcastPlaylistDialog(playlist, { onUpdated: () => render() }),
+            }
+        : null,
+      playlist.canDelete
+        ? {
+            icon: "delete",
+            label: "Видалити плейлист",
+            title: "Видалити плейлист",
+            btnClass: "btn subtle icon-only",
+            iconOnly: true,
+            danger: true,
+            onClick: handleDeletePlaylist,
+          }
+        : null,
+    ].filter(Boolean);
+
+    const useHeroOverflowSheet = heroOverflowSpecs.length >= 2;
+    const renderOverflowSpecBtn = (spec, extraClass = "") =>
+      h(
+        "button",
+        {
+          type: "button",
+          class: `${spec.btnClass}${extraClass ? ` ${extraClass}` : ""}`,
+          disabled: Boolean(spec.disabled),
+          title: spec.title || spec.label,
+          "aria-label": spec.iconOnly ? spec.label : undefined,
+          onclick: spec.onClick,
+        },
+        icon(spec.icon, "sm"),
+        spec.iconOnly ? null : spec.label,
+      );
 
     const likeBtn = playlist.isPublic
       ? h(
@@ -417,6 +598,18 @@ export function mountPlaylistDetailView(container, playlistId) {
           h("span", { class: "num" }, String(playlist.likesCount || 0)),
         )
       : null;
+
+    const orderRandomBtn = h(
+      "button",
+      {
+        type: "button",
+        class: `${canPersonalStream ? "btn" : "btn accent"} pl-hero-order-btn`,
+        disabled: !tracks.length,
+        onclick: handleOrderRandom,
+      },
+      icon("musicPlus", "sm"),
+      "Замовити випадковий",
+    );
 
     const viewToggleBtns = [
       { id: "list", label: "Список" },
@@ -498,159 +691,83 @@ export function mountPlaylistDetailView(container, playlistId) {
           h(
             "div",
             { class: "pl-hero-actions" },
-            hasPersonalStreamAccess()
-              ? h(
-                  "button",
-                  {
-                    type: "button",
-                    class: "btn accent",
-                    disabled: !tracks.length,
-                    title: "Слухати плейлист в особистому потоці без черг (Blossom Lotus 🪷)",
-                    onclick: () => playPersonalPlaylist(playlist, { shuffle: false }),
-                  },
-                  icon("headphones", "sm"),
-                  "🪷 Слухати плейлист",
-                )
-              : null,
-            hasPersonalStreamAccess()
-              ? h(
-                  "button",
-                  {
-                    type: "button",
-                    class: "btn",
-                    disabled: !tracks.length,
-                    title: "Запустити плейлист у перемішаному порядку в особистому потоці",
-                    onclick: () => playPersonalPlaylist(playlist, { shuffle: true }),
-                  },
-                  icon("shuffle", "sm"),
-                  "Перемішати",
-                )
-              : null,
             h(
-              "button",
-              {
-                type: "button",
-                class: hasPersonalStreamAccess() ? "btn" : "btn accent",
-                disabled: !tracks.length,
-                onclick: handleOrderRandom,
-              },
-              icon("musicPlus", "sm"),
-              "Замовити випадковий",
+              "div",
+              { class: "pl-hero-actions-primary" },
+              canPersonalStream
+                ? h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "btn accent pl-hero-play-btn",
+                      disabled: !tracks.length,
+                      title: "Слухати плейлист в особистому потоці без черг (Blossom Lotus 🪷)",
+                      onclick: () => playPersonalPlaylist(playlist, { shuffle: false }),
+                    },
+                    icon("headphones", "sm"),
+                    "🪷 Слухати плейлист",
+                  )
+                : orderRandomBtn,
+              canPersonalStream
+                ? h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "btn pl-hero-shuffle-btn",
+                      disabled: !tracks.length,
+                      title: "Запустити плейлист у перемішаному порядку в особистому потоці",
+                      "aria-label": "Перемішати плейлист",
+                      onclick: () => playPersonalPlaylist(playlist, { shuffle: true }),
+                    },
+                    icon("shuffle", "sm"),
+                    h("span", { class: "pl-hero-btn-label" }, "Перемішати"),
+                  )
+                : null,
             ),
-            likeBtn,
-            playlist.isPublic
-              ? h(
-                  "button",
-                  {
-                    type: "button",
-                    class: "btn",
-                    title: "Надіслати картку плейлиста в чат кімнати",
-                    onclick: () => openSharePlaylistToChatDialog(playlist),
-                  },
-                  icon("chat", "sm"),
-                  "У чат",
-                )
-              : null,
-            playlist.isPublic
-              ? h(
-                  "button",
-                  {
-                    type: "button",
-                    class: "btn subtle icon-only",
-                    title: "Скопіювати посилання",
-                    "aria-label": "Скопіювати посилання",
-                    onclick: () => copyPlaylistLink(playlist.id),
-                  },
-                  icon("share", "sm"),
-                )
-              : null,
-            canClone && playlist.isPublic
-              ? h(
-                  "button",
-                  {
-                    type: "button",
-                    class: "btn",
-                    title: "Зберегти власну копію цього плейлиста",
-                    onclick: async () => {
-                      try {
-                        const res = await clonePlaylistApi(playlist.id);
-                        showToast(`Скопійовано як «${res.item?.title || "копію"}»!`, "ok");
-                        if (res?.item?.id) navigate(playlistRoute(res.item.id));
-                      } catch (err) {
-                        showToast(err.message || "Не вдалося скопіювати плейлист", "err");
-                      }
+            h(
+              "div",
+              { class: "pl-hero-actions-secondary" },
+              canPersonalStream ? orderRandomBtn : null,
+              likeBtn,
+              playlist.isPublic
+                ? h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "btn pl-hero-chat-btn",
+                      title: "Надіслати картку плейлиста в чат кімнати",
+                      "aria-label": "Надіслати плейлист у чат",
+                      onclick: () => openSharePlaylistToChatDialog(playlist),
                     },
-                  },
-                  icon("copy", "sm"),
-                  "Зберегти копію",
-                )
-              : null,
-            playlist.canEdit
-              ? h(
-                  "button",
-                  {
-                    type: "button",
-                    class: "btn",
-                    onclick: () =>
-                      openAddTracksToPlaylistDialog(playlist, {
-                        onUpdated: (updated) => {
-                          playlist = updated;
-                          render();
-                        },
-                      }),
-                  },
-                  icon("add", "sm"),
-                  "Додати треки",
-                )
-              : null,
-            playlist.canEdit || playlist.canModerate
-              ? h(
-                  "button",
-                  {
-                    type: "button",
-                    class: "btn subtle",
-                    onclick: () =>
-                      openPlaylistFormDialog({
-                        playlist,
-                        onSaved: (updated) => {
-                          playlist = updated;
-                          render();
-                        },
-                      }),
-                  },
-                  icon("edit", "sm"),
-                  playlist.canEdit ? "Редагувати" : "Модерація",
-                )
-              : null,
-            broadcastBtn,
-            playlist.canDelete
-              ? h(
-                  "button",
-                  {
-                    type: "button",
-                    class: "btn subtle icon-only",
-                    title: "Видалити плейлист",
-                    "aria-label": "Видалити плейлист",
-                    onclick: async () => {
-                      const ok = await openConfirmDialog({
-                        title: "Видалити плейлист?",
-                        message: `Плейлист «${playlist.title}» буде видалено назавжди. Треки в каталозі залишаться недоторканими.`,
-                        confirmText: "Видалити",
-                        danger: true,
-                      });
-                      if (!ok) return;
-                      try {
-                        await deletePlaylistApi(playlist.id);
-                        showToast("Плейлист видалено", "info");
-                        navigate("/playlists");
-                      } catch (err) {
-                        showToast(err.message || "Не вдалося видалити плейлист", "err");
-                      }
+                    icon("chat", "sm"),
+                    h("span", { class: "pl-hero-btn-label" }, "У чат"),
+                  )
+                : null,
+              !useHeroOverflowSheet && heroOverflowSpecs.length === 1
+                ? renderOverflowSpecBtn(heroOverflowSpecs[0])
+                : null,
+              useHeroOverflowSheet
+                ? h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "btn icon-only pl-hero-more-btn",
+                      title: "Ще дії з плейлистом",
+                      "aria-label": "Ще дії з плейлистом",
+                      onclick: () =>
+                        openActionSheetDialog({
+                          title: playlist.title,
+                          subtitle: "Дії з плейлистом",
+                          items: heroOverflowSpecs,
+                        }),
                     },
-                  },
-                  icon("delete", "sm"),
-                )
-              : null,
+                    icon("more", "sm"),
+                  )
+                : null,
+            ),
+            ...(useHeroOverflowSheet
+              ? heroOverflowSpecs.map((spec) => renderOverflowSpecBtn(spec, "pl-hero-desktop-only"))
+              : []),
           ),
         ),
       ),

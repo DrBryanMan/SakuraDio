@@ -40,6 +40,7 @@ import {
 } from "./admin-modals.js";
 import { createOstOverviewController } from "./admin-ost-overview.js";
 import { mountAdminRewards } from "./admin-rewards.js";
+import { mountAdminAchievements } from "./admin-achievements.js";
 
 export function mountAdminView(container) {
   let activeTab = "animes"; // animes | overview | artists | unbound | rewards
@@ -2663,6 +2664,7 @@ export function mountAdminView(container) {
       { id: "animes", label: t.admin.tabAnimes, count: (store.catalog.animes || []).length },
       { id: "overview", label: t.admin.tabOstOverview, count: overviewIgnoredTotal > 0 ? overviewIgnoredTotal : null },
       { id: "rewards", label: "Premium і пелюстки", count: null },
+      { id: "achievements", label: "Досягнення", count: null },
       { id: "artists", label: t.admin.tabArtists, count: (store.catalog.artists || []).length },
       { id: "unbound", label: t.admin.tabUnbound, count: (unboundData.files || []).length },
       { id: "cooldowns", label: "Кулдауни / Ніч", count: cdCount > 0 ? cdCount : null },
@@ -2710,6 +2712,13 @@ export function mountAdminView(container) {
       if (tabContent.dataset.activeView !== "rewards") {
         tabContent.dataset.activeView = "rewards";
         mountAdminRewards(tabContent);
+      }
+      return;
+    }
+    if (activeTab === "achievements") {
+      if (tabContent.dataset.activeView !== "achievements") {
+        tabContent.dataset.activeView = "achievements";
+        mountAdminAchievements(tabContent);
       }
       return;
     }

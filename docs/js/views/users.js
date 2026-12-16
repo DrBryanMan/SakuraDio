@@ -6,6 +6,7 @@ import { mediaUrl } from "../core/config.js";
 import { getAllTracksFlat, getBlossomTierMeta, getServerNowMs, store, subscribe } from "../core/store.js";
 import { apiRequest } from "../core/api.js";
 import { getTrackAvailability } from "../core/catalog-logic.js";
+import { formatLastSeenVerb } from "../core/profile-logic.js";
 import { filterAndSortUsers, filterTopStatsItems } from "../core/stats-logic.js";
 import { navigate, profileRoute } from "../core/router.js";
 import { createFavoriteButton, createUserMentionEl } from "../components/auth-dialog.js";
@@ -25,6 +26,14 @@ function rankBadgeEl(index, isRanked) {
 }
 
 function presencePillEl(user) {
+  if (user.presence === "hidden") {
+    return h(
+      "span",
+      { class: "presence-pill is-offline" },
+      h("span", { class: "presence-dot" }),
+      "Приховано",
+    );
+  }
   if (user.presence === "listening") {
     return h(
       "span",
@@ -41,7 +50,7 @@ function presencePillEl(user) {
       "Онлайн",
     );
   }
-  const seen = user.lastSeenAt ? ` · ${fmtRelativeTime(user.lastSeenAt)}` : "";
+  const seen = user.lastSeenAt ? ` · ${formatLastSeenVerb(user.gender)} ${fmtRelativeTime(user.lastSeenAt)}` : "";
   return h(
     "span",
     { class: "presence-pill is-offline" },
@@ -66,6 +75,7 @@ export function mountUsersView(container) {
   let activeTab = "users"; // users | top
   let topKind = "tracks"; // tracks | animes
   let userSort = "orders"; // orders | listens | online | alpha
+  let onlyFollowing = false;
   let userQuery = "";
   let topQuery = "";
   let usersData = null;
@@ -183,7 +193,14 @@ export function mountUsersView(container) {
   const renderUsersListOnly = () => {
     if (!listHost) return;
     const allUsers = usersData?.items || [];
-    const items = filterAndSortUsers(allUsers, { query: userQuery, sortBy: userSort });
+    const followingSet = new Set(usersData?.myFollowingIds || []);
+    const followerSet = new Set(usersData?.myFollowerIds || []);
+    const items = filterAndSortUsers(allUsers, {
+      query: userQuery,
+      sortBy: userSort,
+      onlyFollowing,
+      followingIds: followingSet,
+    });
 
     if (!items.length) {
       listHost.replaceChildren(
@@ -260,6 +277,13 @@ export function mountUsersView(container) {
                 })(),
                 u.hasHikka
                   ? h("span", { class: "badge hikka-badge", title: `Hikka: @${u.hikkaUsername || ""}` }, hikkaIcon("sm"), "Hikka")
+                  : null,
+                followingSet.has(u.id)
+                  ? h(
+                      "span",
+                      { class: "badge accent" },
+                      followerSet.has(u.id) ? "🤝 Взаємно" : "✓ Ви підписані",
+                    )
                   : null,
               ),
               h("div", { class: "leaderboard-sub-row" }, presencePillEl(u)),
@@ -479,6 +503,23 @@ export function mountUsersView(container) {
         },
       });
 
+      const myFollowingCount = (usersData?.myFollowingIds || []).length;
+      const followingBtn = store.session.user
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: `btn sm${onlyFollowing ? " accent" : ""}`,
+              onclick: () => {
+                onlyFollowing = !onlyFollowing;
+                followingBtn.classList.toggle("accent", onlyFollowing);
+                renderUsersListOnly();
+              },
+            },
+            `Мої підписки · ${myFollowingCount}`,
+          )
+        : null;
+
       bodyHost.replaceChildren(
         h(
           "section",
@@ -487,7 +528,12 @@ export function mountUsersView(container) {
             "div",
             { class: "card-head fav-card-head" },
             h("div", { class: "textbox-wrap search-inline" }, searchIn, icon("search")),
-            h("div", { class: "segmented", role: "radiogroup", "aria-label": "Сортування учасників" }, ...sortBtns),
+            h(
+              "div",
+              { class: "row-actions" },
+              followingBtn,
+              h("div", { class: "segmented", role: "radiogroup", "aria-label": "Сортування учасників" }, ...sortBtns),
+            ),
           ),
           listHost,
         ),

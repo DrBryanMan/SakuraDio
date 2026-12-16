@@ -407,6 +407,34 @@ async def get_user_playlists_for_profile(
     ]
 
 
+async def get_user_liked_playlists_for_profile(
+    session: AsyncSession,
+    target_user_id: str,
+    *,
+    current_user_id: str | None = None,
+    is_admin: bool = False,
+    active_playlist_id: str | None = None,
+) -> list[dict[str, Any]]:
+    stmt = (
+        select(Playlist)
+        .join(PlaylistLike, PlaylistLike.playlist_id == Playlist.id)
+        .where(PlaylistLike.user_id == target_user_id)
+        .options(*_playlist_load_options(include_track_details=False))
+        .order_by(desc(PlaylistLike.created_at))
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    return [
+        serialize_playlist_summary(
+            pl,
+            current_user_id=current_user_id,
+            is_admin=is_admin,
+            active_playlist_id=active_playlist_id,
+        )
+        for pl in rows
+        if can_view_playlist(pl, user_id=current_user_id, is_admin=is_admin)
+    ]
+
+
 async def _resolve_cover_value(
     session: AsyncSession,
     *,

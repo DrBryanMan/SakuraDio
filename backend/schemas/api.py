@@ -272,3 +272,44 @@ class HikkaWatchlistSettingsRequest(BaseModel):
 class HikkaWatchlistUpdateRequest(BaseModel):
     status: str = Field(default="planned", min_length=1, max_length=16)
     watchlistMode: str | None = Field(default=None, max_length=16)
+
+
+class AchievementTierSchema(BaseModel):
+    target: int = Field(ge=1, le=1_000_000)
+    rewardPetals: int = Field(default=0, ge=0, le=1000)
+    label: str = Field(default="", max_length=80)
+
+
+class AchievementDefinitionUpsertRequest(BaseModel):
+    id: str | None = Field(default=None, max_length=64)
+    title: str = Field(min_length=1, max_length=100)
+    description: str = Field(default="", max_length=300)
+    category: str = Field(default="radio", max_length=32)
+    icon: str = Field(default="", max_length=255)
+    rarity: str = Field(default="common", max_length=20)
+    isSecret: bool = False
+    status: str = Field(default="draft", max_length=20)
+    sortOrder: int = Field(default=100, ge=-9999, le=9999)
+    triggerMode: str = Field(default="metric", max_length=20)
+    metricKey: str | None = Field(default=None, max_length=64)
+    params: dict[str, Any] = Field(default_factory=dict)
+    tiers: list[AchievementTierSchema] = Field(min_length=1, max_length=5)
+
+
+class AchievementManualGrantRequest(BaseModel):
+    userId: str = Field(min_length=1, max_length=64)
+    tier: int | None = Field(default=None, ge=1, le=5)
+
+
+class WallPostCreateRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=300)
+
+
+class LevelTitleItem(BaseModel):
+    minLevel: int = Field(..., ge=1, le=200)
+    title: str = Field(..., min_length=2, max_length=48)
+
+
+class LevelsConfigRequest(BaseModel):
+    maxLevel: int = Field(..., ge=1, le=200)
+    titles: list[LevelTitleItem] = Field(..., min_length=1, max_length=50)

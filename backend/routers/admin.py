@@ -30,8 +30,11 @@ from backend.schemas.api import (
     TrackYtmVersionRequest,
     AdminBlossomRequest,
     AdminPremiumRequest,
+    AchievementDefinitionUpsertRequest,
+    AchievementManualGrantRequest,
     BetaBlossomRequest,
     HolidayTimerStyleRequest,
+    LevelsConfigRequest,
     PromoCampaignRequest,
 )
 from backend.services.animethemes import fetch_anime_by_mal_id
@@ -79,6 +82,17 @@ from backend.services.radio import radio_engine
 from backend.services.security import clean_optional_str, require_admin, validate_optional_url
 from backend.services.ytm import extract_video_id, ytm_service, ytm_watch_url
 from backend.services.rewards import add_ledger, grant_premium, premium_payload
+from backend.services.achievements import (
+    CUSTOM_HANDLERS,
+    METRIC_REGISTRY,
+    create_achievement_definition,
+    delete_achievement_definition,
+    grant_manual_achievement,
+    list_achievement_definitions,
+    save_uploaded_achievement_svg,
+    update_achievement_definition,
+)
+from backend.services.levels import XP_WEIGHTS, load_levels_config, save_levels_config
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["admin"], dependencies=[Depends(require_admin)])
@@ -464,6 +478,7 @@ async def sync_missing_anime_metadata(
                 Anime.genres_json.is_(None),
                 Anime.year.is_(None),
                 Anime.studio.is_(None),
+                Anime.has_franchise.is_(None),
             )
         )
     animes = list((await session.execute(stmt)).scalars().all())
@@ -1352,3 +1367,95 @@ async def admin_delete_chat_message(message_id: str) -> dict:
 async def admin_reset_stats() -> dict:
     deleted = await radio_engine.reset_statistics()
     return {"ok": True, **deleted}
+
+
+# ── Achievements Forge (/admin -> Досягнення) ────────────────────────────────
+
+
+@router.get("/admin/achievements")
+async def admin_list_achievements(session: AsyncSession = Depends(get_session)) -> dict:
+    items = await list_achievement_definitions(session)
+    return {
+        "items": items,
+        "metrics": METRIC_REGISTRY,
+        "customHandlers": CUSTOM_HANDLERS,
+    }
+
+
+@router.post("/admin/achievements", status_code=201)
+async def admin_create_achievement(
+    body: AchievementDefinitionUpsertRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    item = await create_achievement_definition(session, body.model_dump())
+    await session.commit()
+    return {"ok": True, "item": item}
+
+
+@router.put("/admin/achievements/{achievement_id}")
+async def admin_update_achievement(
+    achievement_id: str,
+    body: AchievementDefinitionUpsertRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    item = await update_achievement_definition(session, achievement_id, body.model_dump())
+    await session.commit()
+    return {"ok": True, "item": item}
+
+
+@router.delete("/admin/achievements/{achievement_id}")
+async def admin_delete_achievement(
+    achievement_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    await delete_achievement_definition(session, achievement_id)
+    await session.commit()
+    return {"ok": True, "id": achievement_id}
+
+
+@router.post("/admin/achievements/upload-svg")
+async def admin_upload_achievement_svg(
+    file: UploadFile = File(...),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    url = await save_uploaded_achievement_svg(session, file)
+    await session.commit()
+    return {"ok": True, "icon": url}
+
+
+@router.post("/admin/achievements/{achievement_id}/grant")
+async def admin_grant_achievement(
+    achievement_id: str,
+    body: AchievementManualGrantRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    res = await grant_manual_achievement(
+        session,
+        user_id=body.userId,
+        achievement_id=achievement_id,
+        tier=body.tier,
+    )
+    await session.commit()
+    return {"ok": True, **res}
+
+
+@router.get("/admin/levels-config")
+async def admin_get_levels_config() -> dict:
+    return {
+        "ok": True,
+        "config": load_levels_config(),
+        "xpWeights": XP_WEIGHTS,
+    }
+
+
+@router.put("/admin/levels-config")
+async def admin_update_levels_config(body: LevelsConfigRequest) -> dict:
+    saved = save_levels_config(
+        body.maxLevel,
+        [{"minLevel": item.minLevel, "title": item.title} for item in body.titles],
+    )
+    return {
+        "ok": True,
+        "config": saved,
+        "xpWeights": XP_WEIGHTS,
+    }

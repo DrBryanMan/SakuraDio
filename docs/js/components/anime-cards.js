@@ -500,6 +500,34 @@ export function renderAnimeTrackCards(
             const artistLinks =
               showArtist || excludeArtistId ? renderArtistLinks(tr, { excludeArtistId }) : null;
 
+            const personalGroup = createPersonalTrackActions(tr, { size: "sm" }).filter(Boolean);
+            const mediaGroup = [
+              createPreviewButton(tr, { size: "sm" }),
+              createTvVideoButton(tr, { size: "sm" }),
+            ].filter(Boolean);
+            const orderGroup = [
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: "btn subtle sm icon-only",
+                  disabled: !avail.canOrder,
+                  title: avail.canOrder ? "Замовити з повідомленням" : reason,
+                  "aria-label": "Замовити з повідомленням",
+                  onclick: () => openOrderDialog(tr),
+                },
+                icon("mail", "sm"),
+              ),
+            ];
+            const actionGroups = [personalGroup, mediaGroup, orderGroup].filter((g) => g.length > 0);
+            const groupedActionNodes = [];
+            actionGroups.forEach((grp, idx) => {
+              if (idx > 0) {
+                groupedActionNodes.push(h("span", { class: "catalog-track-sep", "aria-hidden": "true" }));
+              }
+              groupedActionNodes.push(...grp);
+            });
+
             return h(
               "div",
               {
@@ -512,70 +540,69 @@ export function renderAnimeTrackCards(
                   quickOrderTrack(tr);
                 },
               },
-              tr.typeLabel ? h("span", { class: typeChipClass(tr.type) }, tr.typeLabel) : null,
               h(
                 "div",
-                { class: "fav-track-main-wrap" },
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    class: "fav-track-trigger",
-                    disabled: !avail.canOrder,
-                    title: reason,
-                    onclick: () => quickOrderTrack(tr),
-                  },
-                  h(
-                    "span",
-                    { class: "fav-track-meta" },
-                    h("strong", { title: tr.title }, tr.title),
-                  ),
-                ),
-                artistLinks
-                  ? h(
-                      "div",
-                      { class: "fav-track-sub truncate" },
-                      excludeArtistId ? ["feat. ", artistLinks] : artistLinks,
-                    )
-                  : null,
-              ),
-              h(
-                "div",
-                { class: "fav-track-right" },
-                moodMeta
-                  ? h(
-                      "span",
-                      {
-                        class: `badge mood-chip ${moodMeta.cls}`,
-                        title: `Настрій: ${moodMeta.label}${tr.energy != null ? ` (енергія ${Math.round(tr.energy * 100)}%)` : ""}${tr.bpm ? ` · ~${Math.round(tr.bpm)} BPM` : ""}`,
-                      },
-                      `${moodMeta.icon} ${moodMeta.shortLabel}`,
-                    )
-                  : null,
-                renderTrackStatusBadge(tr, avail, { showAnimeCooldown: false }),
-                h("span", { class: "duration" }, fmtDuration(tr.duration)),
-                renderTrackExternalLinks(tr),
+                { class: "catalog-track-top" },
+                tr.typeLabel ? h("span", { class: typeChipClass(tr.type) }, tr.typeLabel) : null,
                 h(
                   "div",
-                  { class: "fav-track-actions" },
-                  ...createPersonalTrackActions(tr, { size: "sm" }),
-                  createPreviewButton(tr, { size: "sm" }),
-                  createTvVideoButton(tr, { size: "sm" }),
+                  { class: "fav-track-main-wrap" },
                   h(
                     "button",
                     {
                       type: "button",
-                      class: "btn subtle sm icon-only",
-                      disabled: !avail.canOrder,
-                      title: avail.canOrder ? "Замовити з повідомленням" : reason,
-                      "aria-label": "Замовити з повідомленням",
-                      onclick: () => openOrderDialog(tr),
+                      class: "fav-track-trigger",
+                      disabled: !avail.canOrder && !isNightBlocked,
+                      title: reason,
+                      onclick: () => quickOrderTrack(tr),
                     },
-                    icon("mail", "sm"),
+                    h(
+                      "span",
+                      { class: "fav-track-meta" },
+                      h("strong", { title: tr.title }, tr.title),
+                    ),
                   ),
-                  createFavoriteButton(tr, { size: "sm" }),
-                  createPlaylistAddButton(tr, { size: "sm" }),
+                  artistLinks
+                    ? h(
+                        "div",
+                        { class: "fav-track-sub truncate" },
+                        excludeArtistId ? ["feat. ", artistLinks] : artistLinks,
+                      )
+                    : null,
                 ),
+                h(
+                  "div",
+                  { class: "catalog-track-top-right" },
+                  renderTrackStatusBadge(tr, avail, { showAnimeCooldown: false }),
+                  h("span", { class: "duration" }, fmtDuration(tr.duration)),
+                  h("span", { class: "catalog-track-sep", "aria-hidden": "true" }),
+                  h(
+                    "div",
+                    { class: "catalog-track-util" },
+                    createFavoriteButton(tr, { size: "sm" }),
+                    createPlaylistAddButton(tr, { size: "sm" }),
+                  ),
+                ),
+              ),
+              h(
+                "div",
+                { class: "catalog-track-bottom" },
+                h(
+                  "div",
+                  { class: "catalog-track-bottom-meta" },
+                  moodMeta
+                    ? h(
+                        "span",
+                        {
+                          class: `badge mood-chip ${moodMeta.cls}`,
+                          title: `Настрій: ${moodMeta.label}${tr.energy != null ? ` (енергія ${Math.round(tr.energy * 100)}%)` : ""}${tr.bpm ? ` · ~${Math.round(tr.bpm)} BPM` : ""}`,
+                        },
+                        `${moodMeta.icon} ${moodMeta.shortLabel}`,
+                      )
+                    : null,
+                  renderTrackExternalLinks(tr),
+                ),
+                h("div", { class: "fav-track-actions" }, ...groupedActionNodes),
               ),
             );
           }),

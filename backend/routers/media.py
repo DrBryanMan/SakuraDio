@@ -538,8 +538,12 @@ async def serve_media_image(
     path = ensure_within_dir(settings.images_dir, settings.images_dir / img.filename)
     if not path.exists():
         raise HTTPException(status_code=404, detail="Файл зображення відсутній")
+    headers = {"Cache-Control": "public, max-age=86400"}
+    if img.mime == "image/svg+xml":
+        headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+        headers["X-Content-Type-Options"] = "nosniff"
     return FileResponse(
         path=str(path),
         media_type=img.mime,
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers=headers,
     )

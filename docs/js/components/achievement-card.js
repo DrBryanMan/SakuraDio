@@ -1,11 +1,14 @@
 /** Collectible Achievement Card (Variant B3) + Achievements Profile Section. */
 
 import { h, icon } from "../core/dom.js";
+import { mediaUrl } from "../core/config.js";
 import { t } from "../i18n/uk.js";
 import {
   filterAndSortAchievements,
   formatOwnersPct,
   formatUnlockedDate,
+  getTierMaterial,
+  isImageIconUrl,
   normalizeAchievementItem,
   summarizeAchievements,
   toRomanTier,
@@ -16,15 +19,70 @@ function renderMedalVisual(item) {
   if (item.status === "secret") {
     return icon("lock");
   }
-  const raw = item.icon;
+  const raw = String(item.icon || "").trim();
   if (!raw) {
     return icon("trophy");
+  }
+  if (isImageIconUrl(raw)) {
+    const resolved = raw.startsWith("data:") ? raw : mediaUrl(raw);
+    const img = h("img", {
+      src: resolved,
+      alt: "",
+      class: "ach-medal-img",
+      loading: "lazy",
+      decoding: "async",
+    });
+    img.addEventListener("error", () => {
+      img.replaceWith(icon("trophy"));
+    });
+    return img;
   }
   if (raw.startsWith("icon:")) {
     const iconName = raw.slice(5).trim();
     return icon(iconName || "trophy");
   }
   return h("span", { class: "ach-medal-glyph", "aria-hidden": "true" }, raw);
+}
+
+function getTierMaterialLabel(material) {
+  return t.achievements.tierMaterials[material] || t.achievements.tierMaterials.none;
+}
+
+function renderCrystalsRow(item) {
+  const dict = t.achievements;
+  if (item.status === "secret") {
+    return h("div", { class: "ach-onetime-tag is-muted" }, `🔒 ${dict.status.secret}`);
+  }
+  if (!item.isTiered) {
+    return h(
+      "div",
+      { class: `ach-onetime-tag${item.status === "locked" ? " is-muted" : ""}` },
+      `★ ${dict.oneTimeShort}`,
+    );
+  }
+  const gems = Array.from({ length: item.maxTier }, (_, idx) => {
+    const lvl = idx + 1;
+    const filled = lvl <= item.tier;
+    const mat = getTierMaterial(lvl);
+    return h(
+      "span",
+      {
+        class: `ach-crystal${filled ? ` is-filled is-mat-${mat}` : ""}`,
+        title: `${dict.tierShort(toRomanTier(lvl))} · ${getTierMaterialLabel(mat)}`,
+        "aria-hidden": "true",
+      },
+      filled ? "◆" : "◇",
+    );
+  });
+  return h(
+    "div",
+    {
+      class: "ach-crystals",
+      title: dict.tierProgress(item.tier, item.maxTier),
+      "aria-label": dict.tierProgress(item.tier, item.maxTier),
+    },
+    ...gems,
+  );
 }
 
 function getRarityLabel(item) {
@@ -40,16 +98,13 @@ function getStatusLabel(status) {
 function getTypeCaption(item) {
   const dict = t.achievements;
   if (item.isTiered) {
-    return dict.tierProgress(item.tier, item.maxTier);
+    if (item.tier > 0) {
+      const matLabel = getTierMaterialLabel(item.tierMaterial);
+      return item.isMaxTier ? `${matLabel} · ${dict.maxTag}` : matLabel;
+    }
+    return `0 / ${item.maxTier}`;
   }
-  return dict.oneTimeLabel;
-}
-
-function getCornerBadgeTitle(item) {
-  const dict = t.achievements;
-  if (item.status === "secret") return dict.secretTitle;
-  if (item.isTiered) return dict.tierProgress(item.tier, item.maxTier);
-  return dict.oneTimeLabel;
+  return item.status === "unlocked" ? dict.status.unlocked : dict.oneTimeLabel;
 }
 
 function getCategoryLabel(category) {
@@ -82,19 +137,19 @@ export function openAchievementDetailDialog(rawItem) {
       : null,
   );
 
+  const isMaster = !isSecret && item.isTiered && item.isMaxTier;
+  const matClass = !isSecret && item.isTiered && item.tier > 0 ? ` is-mat-${item.tierMaterial}` : "";
+
   const hero = h(
     "div",
     { class: "ach-dialog-hero" },
     h(
       "div",
-      { class: "ach-medal-wrap is-lg" },
+      { class: `ach-medal-wrap is-lg${isMaster ? " is-master" : ""}` },
+      isMaster ? h("span", { class: "ach-crown", "aria-hidden": "true" }, "👑") : null,
       h("div", { class: "ach-medal" }, renderMedalVisual(item)),
-      h(
-        "span",
-        { class: "ach-tier-badge num", title: getCornerBadgeTitle(item) },
-        item.cornerBadge,
-      ),
     ),
+    renderCrystalsRow(item),
     metaPills,
     description ? h("p", { class: "ach-dialog-desc" }, description) : null,
   );
@@ -169,7 +224,7 @@ export function openAchievementDetailDialog(rawItem) {
 
   const dialogContent = h(
     "div",
-    { class: `ach-dialog-content is-${visualRarity} is-${item.status}` },
+    { class: `ach-dialog-content is-${visualRarity} is-${item.status}${matClass}${isMaster ? " is-master" : ""}` },
     hero,
     progressSection,
     tiersSection,
@@ -204,6 +259,8 @@ export function createAchievementCardEl(
   const item = preNormalized ? rawItem : normalizeAchievementItem(rawItem);
   const dict = t.achievements;
   const isSecret = item.status === "secret";
+  const isMaster = !isSecret && item.isTiered && item.isMaxTier;
+  const matClass = !isSecret && item.isTiered && item.tier > 0 ? ` is-mat-${item.tierMaterial}` : "";
   const visualRarity = isSecret || item.status === "locked" ? "common" : item.rarity;
 
   const titleText = isSecret && !item.title ? dict.secretTitle : item.title || dict.secretTitle;
@@ -223,11 +280,12 @@ export function createAchievementCardEl(
   };
 
   const cardAttrs = {
-    class: `card ach-card is-${visualRarity} is-${item.status}${interactive ? " is-interactive" : ""}`,
+    class: `card ach-card is-${visualRarity} is-${item.status}${matClass}${isMaster ? " is-master" : ""}${interactive ? " is-interactive" : ""}`,
     dataset: {
       achievementId: item.id,
       rarity: item.rarity,
       status: item.status,
+      tierMaterial: item.tierMaterial,
     },
   };
   if (interactive) {
@@ -246,7 +304,8 @@ export function createAchievementCardEl(
   return h(
     "article",
     cardAttrs,
-    // Top collectible emblem stage
+    isMaster ? h("div", { class: "ach-max-bar", "aria-hidden": "true" }) : null,
+    // Top collectible emblem stage (uniform rarity gradient)
     h(
       "div",
       { class: "ach-stage" },
@@ -260,14 +319,11 @@ export function createAchievementCardEl(
       ),
       h(
         "div",
-        { class: "ach-medal-wrap" },
+        { class: `ach-medal-wrap${isMaster ? " is-master" : ""}` },
+        isMaster ? h("span", { class: "ach-crown", "aria-hidden": "true", title: dict.masterStatus }, "👑") : null,
         h("div", { class: "ach-medal", "aria-hidden": "true" }, renderMedalVisual(item)),
-        h(
-          "span",
-          { class: "ach-tier-badge num", title: getCornerBadgeTitle(item) },
-          item.cornerBadge,
-        ),
       ),
+      renderCrystalsRow(item),
       h("h3", { class: "ach-title", title: titleText }, titleText),
       subtitleText ? h("span", { class: "ach-subtitle", title: subtitleText }, subtitleText) : null,
     ),

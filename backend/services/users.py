@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Callable
@@ -16,8 +17,42 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from backend.config import settings
-from backend.db.models import Anime, ListenLog, PlayLog, QueueItem, RequestLog, Track, TrackArtist, User, UserFavorite, utcnow
+from backend.db.models import (
+    Anime,
+    Artist,
+    ListenLog,
+    PlayLog,
+    ProfileWallPost,
+    QueueItem,
+    RequestLog,
+    Track,
+    TrackArtist,
+    User,
+    UserFavorite,
+    UserFollow,
+    utcnow,
+)
 from backend.services.catalog import load_track_with_relations, save_uploaded_image, serialize_track
+from backend.services.levels import compute_user_level_info
+from backend.services.profile_extras import (
+    compute_order_streak_and_heatmap,
+    effective_cover_preset,
+    effective_privacy,
+    get_follow_state,
+    load_showcase_animes,
+    parse_privacy,
+    parse_showcase_anime_ids,
+    parse_social_links,
+    user_blossom_rank,
+    validate_bio,
+    validate_cover_layout,
+    validate_cover_preset,
+    validate_gender,
+    validate_privacy,
+    validate_showcase_anime_ids,
+    validate_social_links,
+)
+from backend.services.hikka import parse_hikka_unix_ts
 from backend.services.security import (
     decrypt_secret_value,
     encrypt_secret_value,
@@ -142,17 +177,16 @@ def has_hikka_watchlist_scopes(raw_scopes: str | list[str] | tuple[str, ...] | N
 
 
 def get_valid_hikka_watchlist_token(user: User) -> str | None:
-    """Return decrypted Hikka OAuth access token if linked, unexpired, and authorized for watchlist read+write."""
+    """Return decrypted Hikka OAuth access token if linked and authorized for watchlist read+write.
+
+    Hikka uses sliding token expiration (extended on every non-/auth/token/info API call),
+    so we do not reject a stored token solely from a cached timestamp; upstream 401/403
+    responses clear stale tokens via `clear_hikka_watchlist_token`.
+    """
     if not user.hikka_reference or not user.hikka_access_token_enc:
         return None
     if not has_hikka_watchlist_scopes(user.hikka_token_scopes):
         return None
-    if user.hikka_token_expires_at is not None:
-        exp = user.hikka_token_expires_at
-        if exp.tzinfo is None:
-            exp = exp.replace(tzinfo=timezone.utc)
-        if exp.timestamp() <= utcnow().timestamp() + 30:
-            return None
     return decrypt_secret_value(user.hikka_access_token_enc)
 
 
@@ -167,15 +201,7 @@ def apply_hikka_oauth_token_to_user(user: User, hikka_profile: dict[str, Any]) -
     if not access_token:
         return
     user.hikka_access_token_enc = encrypt_secret_value(access_token)
-    expires_at = hikka_profile.get("tokenExpiresAt")
-    if isinstance(expires_at, datetime):
-        user.hikka_token_expires_at = (
-            expires_at if expires_at.tzinfo is not None else expires_at.replace(tzinfo=timezone.utc)
-        )
-    elif isinstance(expires_at, (int, float)) and expires_at > 0:
-        user.hikka_token_expires_at = datetime.fromtimestamp(float(expires_at), tz=timezone.utc)
-    else:
-        user.hikka_token_expires_at = None
+    user.hikka_token_expires_at = parse_hikka_unix_ts(hikka_profile.get("tokenExpiresAt"))
     scopes = sorted(parse_hikka_scopes(hikka_profile.get("tokenScopes")))
     user.hikka_token_scopes = ",".join(scopes)[:255] if scopes else None
 
@@ -219,14 +245,10 @@ async def exchange_hikka_oauth_code(request_reference: str) -> dict[str, Any]:
             if not secret:
                 raise HTTPException(status_code=502, detail="Hikka не повернула токен доступу")
 
-            raw_exp = tok_data.get("expiration")
-            token_expires_at: datetime | None = None
-            try:
-                if raw_exp is not None and int(raw_exp) > 0:
-                    token_expires_at = datetime.fromtimestamp(int(raw_exp), tz=timezone.utc)
-            except (TypeError, ValueError, OSError, OverflowError):
-                token_expires_at = None
+            initial_expires_at = parse_hikka_unix_ts(tok_data.get("expiration"))
+            token_expires_at = initial_expires_at
 
+            # Calling /user/me both fetches profile data and triggers Hikka's sliding token extension
             me_resp = await client.get(
                 f"{HIKKA_API_BASE}/user/me",
                 headers={"auth": secret, "Accept": "application/json"},
@@ -247,15 +269,23 @@ async def exchange_hikka_oauth_code(request_reference: str) -> dict[str, Any]:
                     if isinstance(info_data, dict):
                         if isinstance(info_data.get("scope"), list) and info_data["scope"]:
                             granted_scopes = [str(s).strip() for s in info_data["scope"] if str(s or "").strip()]
-                        if token_expires_at is None and info_data.get("expiration"):
-                            try:
-                                token_expires_at = datetime.fromtimestamp(
-                                    int(info_data["expiration"]), tz=timezone.utc
-                                )
-                            except (TypeError, ValueError, OSError, OverflowError):
-                                pass
+                        # Always adopt the post-/user/me extended expiration returned by /auth/token/info
+                        info_exp = parse_hikka_unix_ts(info_data.get("expiration"))
+                        if info_exp is not None:
+                            token_expires_at = info_exp
             except Exception as exc:
                 logger.debug("Hikka /auth/token/info check skipped: %s", exc)
+
+            now_ts = utcnow().timestamp()
+            init_ttl = int(initial_expires_at.timestamp() - now_ts) if initial_expires_at else None
+            ext_ttl = int(token_expires_at.timestamp() - now_ts) if token_expires_at else None
+            logger.info(
+                "Hikka OAuth token exchanged for @%s (initial_ttl=%ss, extended_ttl=%ss, scopes=%s)",
+                str(me.get("username") or "?"),
+                init_ttl,
+                ext_ttl,
+                ",".join(granted_scopes),
+            )
     except HTTPException:
         raise
     except Exception as exc:
@@ -277,23 +307,52 @@ async def exchange_hikka_oauth_code(request_reference: str) -> dict[str, Any]:
     }
 
 
-def serialize_user_brief(user: User, presence: str = "offline", *, include_private: bool = False) -> dict[str, Any]:
+def serialize_user_brief(
+    user: User,
+    presence: str = "offline",
+    *,
+    include_private: bool = False,
+    viewer_user_id: str | None = None,
+    viewer_is_admin: bool = False,
+) -> dict[str, Any]:
     from backend.services.rewards import premium_payload
+
+    prem = premium_payload(user)
+    blossom_rank = user_blossom_rank(user)
+    is_premium = bool(prem["premiumTier"] or user.role == "admin")
+    eff_priv = effective_privacy(user)
+    can_see_private = bool(include_private or viewer_is_admin or (viewer_user_id and viewer_user_id == user.id))
+
+    visible_presence = "hidden" if (eff_priv["hidePresence"] and not can_see_private) else presence
+    visible_last_seen = None if (eff_priv["hidePresence"] and not can_see_private) else _dt_to_ms(user.last_seen_at)
+    visible_hue = user.profile_accent_hue if (blossom_rank >= 1 and user.profile_accent_hue is not None) else None
+
     data: dict[str, Any] = {
         "id": user.id,
         "username": user.username,
         "role": user.role,
         "isAdmin": user.role == "admin",
-        "isPremium": bool(premium_payload(user)["premiumTier"] or user.role == "admin"),
+        "isPremium": is_premium,
+        "blossomRank": blossom_rank,
         "avatar": user.avatar,
         "cover": user.cover,
+        "coverPreset": effective_cover_preset(user),
+        "coverLayout": user.cover_layout if user.cover_layout in {"classic", "tall"} else "tall",
+        "bio": user.bio,
+        "gender": user.gender,
+        "socialLinks": parse_social_links(user.social_links_json),
+        "pinnedTrackId": user.pinned_track_id,
+        "showcaseAnimeIds": parse_showcase_anime_ids(user.showcase_anime_ids_json),
+        "profileAccentHue": visible_hue,
+        "wallEnabled": bool(user.wall_enabled),
+        "privacy": eff_priv,
         "hikkaUsername": user.hikka_username,
         "hasHikka": bool(user.hikka_reference),
         "hasPassword": bool(user.password_hash),
         "nickSource": user.nick_source or "custom",
         "customUsername": user.custom_username,
-        "presence": presence,
-        "lastSeenAt": _dt_to_ms(user.last_seen_at),
+        "presence": visible_presence,
+        "lastSeenAt": visible_last_seen,
         "createdAt": _dt_to_ms(user.created_at),
     }
     if include_private:
@@ -302,7 +361,10 @@ def serialize_user_brief(user: User, presence: str = "offline", *, include_priva
         data["hikkaWatchlistMode"] = mode
         data["hikkaWatchlistReady"] = get_valid_hikka_watchlist_token(user) is not None
         data["hikkaTokenExpiresAt"] = _dt_to_ms(user.hikka_token_expires_at)
-    data.update(premium_payload(user))
+        data["savedProfileAccentHue"] = user.profile_accent_hue
+        data["savedCoverPreset"] = user.cover_preset
+        data["savedPrivacy"] = parse_privacy(user.privacy_json)
+    data.update(prem)
     return data
 
 
@@ -502,6 +564,18 @@ async def update_user_profile(
     avatar_file: UploadFile | None = None,
     clear_avatar: bool = False,
     cover_url: str | None = None,
+    cover_file: UploadFile | None = None,
+    clear_cover: bool = False,
+    cover_preset: Any = ...,
+    cover_layout: str | None = None,
+    bio: Any = ...,
+    gender: Any = ...,
+    social_links: Any = ...,
+    pinned_track_id: Any = ...,
+    showcase_anime_ids: Any = ...,
+    profile_accent_hue: Any = ...,
+    wall_enabled: Any = ...,
+    privacy: Any = ...,
     current_password: str | None = None,
     new_password: str | None = None,
 ) -> User:
@@ -584,7 +658,11 @@ async def update_user_profile(
         else:
             user.avatar = validate_optional_url(cleaned_av, 1000)
 
-    if cover_url is not None:
+    if cover_file is not None and cover_file.filename:
+        user.cover = await save_uploaded_image(session, cover_file)
+    elif clear_cover:
+        user.cover = None
+    elif cover_url is not None:
         cleaned_cov = cover_url.strip()
         if not cleaned_cov:
             user.cover = None
@@ -592,6 +670,68 @@ async def update_user_profile(
             user.cover = cleaned_cov
         else:
             user.cover = validate_optional_url(cleaned_cov, 1000)
+
+    if cover_preset is not ...:
+        user.cover_preset = validate_cover_preset(cover_preset, user=user)
+
+    if cover_layout is not None and str(cover_layout).strip():
+        user.cover_layout = validate_cover_layout(cover_layout)
+
+    # 4. Bio, gender, social links, wall toggle
+    if bio is not ...:
+        user.bio = validate_bio(bio)
+
+    if gender is not ...:
+        user.gender = validate_gender(gender)
+
+    if social_links is not ...:
+        cleaned_links = validate_social_links(social_links)
+        user.social_links_json = json.dumps(cleaned_links, ensure_ascii=False) if cleaned_links else None
+
+    if wall_enabled is not ... and wall_enabled is not None:
+        if isinstance(wall_enabled, bool):
+            user.wall_enabled = wall_enabled
+        else:
+            user.wall_enabled = str(wall_enabled).strip().lower() in {"1", "true", "yes", "on"}
+
+    # 5. Pinned signature track
+    if pinned_track_id is not ...:
+        cleaned_tid = str(pinned_track_id or "").strip()
+        if not cleaned_tid:
+            user.pinned_track_id = None
+        else:
+            tr = await session.get(Track, cleaned_tid)
+            if not tr or tr.is_banned:
+                raise HTTPException(status_code=404, detail="Обраний трек-візитівку не знайдено")
+            user.pinned_track_id = tr.id
+
+    # 6. Top-3 Favorite Animes Showcase (strictly from user's favorites)
+    if showcase_anime_ids is not ...:
+        valid_ids = await validate_showcase_anime_ids(session, user.id, showcase_anime_ids)
+        user.showcase_anime_ids_json = json.dumps(valid_ids, ensure_ascii=False) if valid_ids else None
+
+    # 7. Blossom Sakura+ perks: Personal Profile Accent Hue & Privacy
+    if profile_accent_hue is not ...:
+        raw_hue = "" if profile_accent_hue is None else str(profile_accent_hue).strip()
+        if not raw_hue:
+            user.profile_accent_hue = None
+        else:
+            if user_blossom_rank(user) < 1:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Персональний колір профілю доступний із рівня Blossom Sakura",
+                )
+            try:
+                hue_int = int(raw_hue)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="Некоректний відтінок кольору профілю") from exc
+            if hue_int < 0 or hue_int > 359:
+                raise HTTPException(status_code=400, detail="Відтінок кольору має бути в межах 0..359")
+            user.profile_accent_hue = hue_int
+
+    if privacy is not ...:
+        cleaned_priv = validate_privacy(privacy, user=user)
+        user.privacy_json = json.dumps(cleaned_priv, ensure_ascii=False)
 
     sync_admin_role_from_env(user)
     await session.flush()
@@ -742,11 +882,109 @@ async def build_user_profile_payload(
     unique_tracks = int(req_counts_row[3] or 0)
     unique_animes = int(req_counts_row[4] or 0)
 
-    total_listens = (
-        await session.execute(
-            select(func.count(ListenLog.id)).where(ListenLog.user_id == user.id)
+    total_listens = int(
+        (
+            await session.execute(
+                select(func.count(ListenLog.id)).where(ListenLog.user_id == user.id)
+            )
+        ).scalar_one()
+        or 0
+    )
+
+    total_listen_seconds = int(
+        round(
+            float(
+                (
+                    await session.execute(
+                        select(func.coalesce(func.sum(Track.duration), 0.0))
+                        .select_from(ListenLog)
+                        .join(Track, Track.id == ListenLog.track_id)
+                        .where(ListenLog.user_id == user.id)
+                    )
+                ).scalar_one()
+                or 0.0
+            )
         )
-    ).scalar_one()
+    )
+
+    # Leaderboard rank (matching /api/users primary ordering: ordersCount DESC, listensCount DESC)
+    total_users_count = int(
+        (await session.execute(select(func.count(User.id)))).scalar_one() or 0
+    )
+    user_rank: int | None = None
+    if total_orders > 0 or total_listens > 0:
+        all_ord_rows = (
+            await session.execute(
+                select(
+                    RequestLog.user_id,
+                    func.count(RequestLog.id),
+                )
+                .where(
+                    RequestLog.user_id.is_not(None),
+                    RequestLog.event_type.in_(QUEUE_ACTION_EVENTS),
+                )
+                .group_by(RequestLog.user_id)
+            )
+        ).all()
+        ord_map = {str(uid): int(cnt or 0) for uid, cnt in all_ord_rows if uid}
+        all_lis_rows = (
+            await session.execute(
+                select(ListenLog.user_id, func.count(ListenLog.id)).group_by(ListenLog.user_id)
+            )
+        ).all()
+        lis_map = {str(uid): int(cnt or 0) for uid, cnt in all_lis_rows if uid}
+        ahead = 0
+        for uid_key in set(ord_map.keys()) | set(lis_map.keys()):
+            if uid_key == user.id:
+                continue
+            o_k = ord_map.get(uid_key, 0)
+            l_k = lis_map.get(uid_key, 0)
+            if (o_k, l_k) > (total_orders, total_listens):
+                ahead += 1
+        user_rank = ahead + 1
+
+    artist_cnt_expr = func.count(RequestLog.id).label("cnt")
+    artist_tracks_expr = func.count(func.distinct(RequestLog.track_id)).label("tracks_cnt")
+    artist_last_expr = func.max(RequestLog.requested_at).label("last_at")
+    top_ordered_artist_rows = (
+        await session.execute(
+            select(
+                Artist.id,
+                Artist.name,
+                Artist.alias,
+                Artist.photo,
+                artist_cnt_expr,
+                artist_tracks_expr,
+                artist_last_expr,
+            )
+            .select_from(RequestLog)
+            .join(TrackArtist, TrackArtist.track_id == RequestLog.track_id)
+            .join(Artist, Artist.id == TrackArtist.artist_id)
+            .where(
+                RequestLog.user_id == user.id,
+                RequestLog.event_type.in_(QUEUE_ACTION_EVENTS),
+                RequestLog.track_id.is_not(None),
+            )
+            .group_by(Artist.id, Artist.name, Artist.alias, Artist.photo)
+            .order_by(desc(artist_cnt_expr), desc(artist_last_expr))
+            .limit(10)
+        )
+    ).all()
+    unique_artists = int(
+        (
+            await session.execute(
+                select(func.count(func.distinct(TrackArtist.artist_id)))
+                .select_from(RequestLog)
+                .join(TrackArtist, TrackArtist.track_id == RequestLog.track_id)
+                .where(
+                    RequestLog.user_id == user.id,
+                    RequestLog.event_type.in_(QUEUE_ACTION_EVENTS),
+                    RequestLog.track_id.is_not(None),
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
 
     cnt_expr = func.count(RequestLog.id).label("cnt")
     last_expr = func.max(RequestLog.requested_at).label("last_at")
@@ -871,9 +1109,20 @@ async def build_user_profile_payload(
             }
         )
 
-    from backend.services.playlists import get_user_playlists_for_profile
+    from backend.services.playlists import (
+        get_user_liked_playlists_for_profile,
+        get_user_playlists_for_profile,
+    )
 
-    favorites = await get_favorite_tracks(session, user.id)
+    can_see_private = bool(viewer_is_admin or (viewer_user_id and viewer_user_id == user.id))
+    eff_priv = effective_privacy(user)
+    history_hidden = bool(eff_priv["hideHistory"] and not can_see_private)
+    favorites_hidden = bool(eff_priv["hideFavorites"] and not can_see_private)
+
+    all_favorites = await get_favorite_tracks(session, user.id)
+    favorites_count = len(all_favorites)
+    visible_favorites = [] if favorites_hidden else all_favorites
+
     user_playlists = await get_user_playlists_for_profile(
         session,
         user.id,
@@ -881,28 +1130,114 @@ async def build_user_profile_payload(
         is_admin=viewer_is_admin,
         active_playlist_id=active_playlist_id,
     )
+    liked_playlists = await get_user_liked_playlists_for_profile(
+        session,
+        user.id,
+        current_user_id=viewer_user_id,
+        is_admin=viewer_is_admin,
+        active_playlist_id=active_playlist_id,
+    )
+
+    top_ordered_artists = [
+        {
+            "artistId": str(r.id),
+            "name": r.name or "",
+            "alias": r.alias,
+            "photo": r.photo,
+            "ordersCount": int(r.cnt or 0),
+            "uniqueTracksCount": int(r.tracks_cnt or 0),
+            "lastRequestedAt": _dt_to_ms(r.last_at),
+        }
+        for r in top_ordered_artist_rows
+    ]
+
+    pinned_track: dict[str, Any] | None = None
+    if user.pinned_track_id:
+        pinned_tr_obj = await load_track_with_relations(session, user.pinned_track_id)
+        if pinned_tr_obj and not pinned_tr_obj.is_banned:
+            pinned_track = serialize_track(pinned_tr_obj)
+
+    showcase_ids = parse_showcase_anime_ids(user.showcase_anime_ids_json)
+    showcase_animes = (
+        []
+        if favorites_hidden
+        else await load_showcase_animes(session, user.id, showcase_ids)
+    )
+
+    order_streak, activity_heatmap = await compute_order_streak_and_heatmap(session, user.id)
+    social = await get_follow_state(session, user.id, viewer_user_id)
+    level_info = await compute_user_level_info(
+        session,
+        user.id,
+        direct_orders=direct_orders,
+        direct_votes=direct_votes,
+        played_orders=played_orders,
+        listens_count=total_listens,
+    )
+
+    wall_posts_cnt = int(
+        (
+            await session.execute(
+                select(func.count(ProfileWallPost.id)).where(ProfileWallPost.profile_user_id == user.id)
+            )
+        ).scalar_one()
+        or 0
+    )
+    wall_deds_cnt = int(
+        (
+            await session.execute(
+                select(func.count(RequestLog.id)).where(
+                    RequestLog.event_type == "order",
+                    RequestLog.target.is_not(None),
+                    func.lower(func.trim(RequestLog.target)) == user.username_normalized,
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
 
     return {
-        "user": serialize_user_brief(user, presence=presence),
+        "user": serialize_user_brief(
+            user,
+            presence=presence,
+            viewer_user_id=viewer_user_id,
+            viewer_is_admin=viewer_is_admin,
+        ),
         "stats": {
             "ordersCount": int(total_orders or 0),
             "directOrdersCount": int(direct_orders or 0),
             "votesCount": int(direct_votes or 0),
             "playedOrdersCount": int(played_orders or 0),
             "listensCount": int(total_listens or 0),
+            "totalListenSeconds": total_listen_seconds,
             "uniqueTracksCount": int(unique_tracks or 0),
             "uniqueAnimesCount": int(unique_animes or 0),
-            "favoritesCount": len(favorites),
+            "uniqueArtistsCount": int(unique_artists or 0),
+            "favoritesCount": favorites_count,
             "playlistsCount": len(user_playlists),
+            "likedPlaylistsCount": len(liked_playlists),
+            "wallItemsCount": wall_posts_cnt + wall_deds_cnt,
             "achievementsCount": 0,
+            "rank": user_rank,
+            "totalUsers": total_users_count,
         },
+        "levelInfo": level_info,
+        "orderStreak": order_streak,
+        "activityHeatmap": activity_heatmap,
+        "social": social,
+        "pinnedTrack": pinned_track,
+        "showcaseAnimes": showcase_animes,
+        "historyHidden": history_hidden,
+        "favoritesHidden": favorites_hidden,
         "activeOrder": active_order,
-        "recentOrders": recent_orders,
-        "recentVotes": recent_votes,
+        "recentOrders": [] if history_hidden else recent_orders,
+        "recentVotes": [] if history_hidden else recent_votes,
         "topOrderedTracks": top_ordered_tracks,
         "topOrderedAnimes": top_ordered_animes,
-        "favorites": favorites,
+        "topOrderedArtists": top_ordered_artists,
+        "favorites": visible_favorites,
         "playlists": user_playlists,
+        "likedPlaylists": liked_playlists,
         "achievements": [],
     }
 
@@ -911,6 +1246,8 @@ async def list_users_with_stats(
     session: AsyncSession,
     *,
     presence_lookup: Callable[[str], str],
+    viewer_user_id: str | None = None,
+    viewer_is_admin: bool = False,
 ) -> dict[str, Any]:
     """Return all registered users with non-random order/listen counts and global summary."""
     users = (await session.execute(select(User))).scalars().all()
@@ -977,12 +1314,18 @@ async def list_users_with_stats(
     online_count = 0
     for u in users:
         presence = presence_lookup(u.id)
-        if presence in {"listening", "online"}:
+        brief = serialize_user_brief(
+            u,
+            presence=presence,
+            viewer_user_id=viewer_user_id,
+            viewer_is_admin=viewer_is_admin,
+        )
+        if brief["presence"] in {"listening", "online"}:
             online_count += 1
         orders_cnt, last_order_ms = orders_by_user.get(u.id, (0, None))
         items.append(
             {
-                **serialize_user_brief(u, presence=presence),
+                **brief,
                 "ordersCount": orders_cnt,
                 "playedOrdersCount": played_by_user.get(u.id, 0),
                 "listensCount": listens_by_user.get(u.id, 0),
@@ -990,6 +1333,26 @@ async def list_users_with_stats(
                 "lastOrderAt": last_order_ms,
             }
         )
+
+    my_following_ids: list[str] = []
+    my_follower_ids: list[str] = []
+    if viewer_user_id:
+        my_following_ids = [
+            str(uid)
+            for uid in (
+                await session.execute(
+                    select(UserFollow.following_id).where(UserFollow.follower_id == viewer_user_id)
+                )
+            ).scalars().all()
+        ]
+        my_follower_ids = [
+            str(uid)
+            for uid in (
+                await session.execute(
+                    select(UserFollow.follower_id).where(UserFollow.following_id == viewer_user_id)
+                )
+            ).scalars().all()
+        ]
 
     items.sort(
         key=lambda x: (
@@ -1002,6 +1365,8 @@ async def list_users_with_stats(
 
     return {
         "items": items,
+        "myFollowingIds": my_following_ids,
+        "myFollowerIds": my_follower_ids,
         "summary": {
             "usersCount": len(items),
             "onlineCount": online_count,

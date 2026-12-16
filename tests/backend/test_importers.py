@@ -874,8 +874,11 @@ async def test_public_catalog_anime_franchise_endpoint(test_env, monkeypatch):
             return {"malId": 16498, "hikkaSlug": "shingeki-no-kyojin-0cf69a", "title": "Attack on Titan"}
         return None
 
+    franchise_calls: list[str] = []
+
     async def fake_fetch_hikka_franchise(slug: str, *, enrich_themes: bool = True, max_pages: int = 3):
         assert enrich_themes is False  # public catalog endpoint must skip slow OST enrichment!
+        franchise_calls.append(slug)
         if slug == "kimi-no-na-wa-945779":
             return {"items": [], "hasFranchise": False, "slug": slug, "total": 0, "source": "hikka"}
         return {
@@ -893,7 +896,7 @@ async def test_public_catalog_anime_franchise_endpoint(test_env, monkeypatch):
     monkeypatch.setattr(public_mod, "fetch_hikka_anime", fake_fetch_hikka_anime)
     monkeypatch.setattr(public_mod, "fetch_hikka_franchise", fake_fetch_hikka_franchise)
 
-    # 1. Public access (no admin login needed!) + resolves missing hikka_slug via mal_id
+    # 1. Public access (no admin login needed!) + resolves missing hikka_slug via mal_id and persists has_franchise=True
     r_ok = await client.get(f"/api/catalog/animes/{s1_id}/franchise")
     assert r_ok.status_code == 200
     data = r_ok.json()
@@ -902,11 +905,27 @@ async def test_public_catalog_anime_franchise_endpoint(test_env, monkeypatch):
     assert data["matchedCount"] == 2
     assert data["totalInFranchise"] == 3
 
-    # 2. Standalone title without franchise
+    # 2. Standalone title without franchise -> persists has_franchise=False in DB
     r_standalone = await client.get(f"/api/catalog/animes/{standalone_id}/franchise")
     assert r_standalone.status_code == 200
     assert r_standalone.json()["hasFranchise"] is False
     assert r_standalone.json()["matchedAnimeIds"] == [standalone_id]
+
+    # Verify DB persistence & short-circuit (second call does not hit Hikka again)
+    calls_before = len(franchise_calls)
+    r_standalone_cached = await client.get(f"/api/catalog/animes/{standalone_id}/franchise")
+    assert r_standalone_cached.status_code == 200
+    assert r_standalone_cached.json()["hasFranchise"] is False
+    assert len(franchise_calls) == calls_before
+
+    # Verify /api/catalog exposes persisted hasFranchise flags
+    r_cat = await client.get("/api/catalog")
+    assert r_cat.status_code == 200
+    cat_by_id = {a["id"]: a for a in r_cat.json()["animes"]}
+    assert cat_by_id[s1_id]["hasFranchise"] is True
+    assert cat_by_id[s1_id]["hikkaSlug"] == "shingeki-no-kyojin-0cf69a"
+    assert cat_by_id[s2_id]["hasFranchise"] is True
+    assert cat_by_id[standalone_id]["hasFranchise"] is False
 
     # 3. Unknown anime -> 404
     r_404 = await client.get("/api/catalog/animes/non-existent-id/franchise")

@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import Any
 
 import httpx
 from fastapi import HTTPException
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.db.models import Anime, User
+from backend.db.models import Anime, User, utcnow
 from backend.services.catalog import load_track_with_relations, parse_genres_json
 from backend.services.hikka import (
     HTTP_HEADERS,
@@ -18,8 +20,10 @@ from backend.services.hikka import (
     VALID_HIKKA_WATCH_STATUSES,
     fetch_hikka_anime,
     fetch_hikka_anime_detail,
+    fetch_hikka_token_info,
     fetch_hikka_user_watchlist,
     fetch_hikka_watch_entry,
+    ping_hikka_token_keepalive,
     upsert_hikka_watch_entry,
 )
 from backend.services.users import (
@@ -27,6 +31,7 @@ from backend.services.users import (
     clear_hikka_watchlist_token,
     get_valid_hikka_watchlist_token,
     normalize_hikka_watchlist_mode,
+    parse_hikka_scopes,
 )
 
 logger = logging.getLogger(__name__)
@@ -119,6 +124,77 @@ async def resolve_anime_hikka_slug(session: AsyncSession, anime: Anime) -> str |
     return None
 
 
+async def _sync_token_expiry_if_stale(
+    user: User,
+    access_token: str,
+    *,
+    client: httpx.AsyncClient,
+    threshold_seconds: int = 15 * 60,
+) -> None:
+    """Refresh cached `hikka_token_expires_at` from /auth/token/info after a live API call if nearing/past expiry."""
+    exp = user.hikka_token_expires_at
+    if exp is not None:
+        exp_utc = exp if exp.tzinfo is not None else exp.replace(tzinfo=utcnow().tzinfo)
+        if exp_utc.timestamp() > utcnow().timestamp() + threshold_seconds:
+            return
+    try:
+        info = await fetch_hikka_token_info(access_token, client=client)
+    except HikkaAuthError:
+        return
+    if not info:
+        return
+    if info.get("expiresAt") is not None:
+        user.hikka_token_expires_at = info["expiresAt"]
+    if info.get("scopes"):
+        scopes = sorted(parse_hikka_scopes(info["scopes"]))
+        if scopes:
+            user.hikka_token_scopes = ",".join(scopes)[:255]
+
+
+async def refresh_expiring_hikka_tokens(
+    session: AsyncSession,
+    *,
+    lead_seconds: int = 15 * 60,
+) -> dict[str, int]:
+    """Keep active Hikka OAuth tokens alive before Hikka's sliding TTL expires by pinging /user/me."""
+    cutoff = utcnow() + timedelta(seconds=max(60, int(lead_seconds)))
+    stmt = select(User).where(
+        User.hikka_reference.is_not(None),
+        User.hikka_access_token_enc.is_not(None),
+        or_(User.hikka_token_expires_at.is_(None), User.hikka_token_expires_at <= cutoff),
+    )
+    users = list((await session.execute(stmt)).scalars().all())
+    stats = {"checked": len(users), "refreshed": 0, "revoked": 0, "errors": 0}
+    if not users:
+        return stats
+
+    async with httpx.AsyncClient(timeout=12.0, headers=HTTP_HEADERS, follow_redirects=True) as client:
+        for user in users:
+            token = get_valid_hikka_watchlist_token(user)
+            if not token:
+                continue
+            try:
+                info = await ping_hikka_token_keepalive(token, client=client)
+                if info.get("expiresAt") is not None:
+                    user.hikka_token_expires_at = info["expiresAt"]
+                if info.get("scopes"):
+                    scopes = sorted(parse_hikka_scopes(info["scopes"]))
+                    if scopes:
+                        user.hikka_token_scopes = ",".join(scopes)[:255]
+                stats["refreshed"] += 1
+            except HikkaAuthError:
+                clear_hikka_watchlist_token(user)
+                stats["revoked"] += 1
+                logger.info("Cleared expired/revoked Hikka token for user @%s during keepalive", user.hikka_username)
+            except HikkaApiError as exc:
+                stats["errors"] += 1
+                logger.debug("Hikka keepalive skipped for @%s: %s", user.hikka_username, exc)
+
+    if stats["refreshed"] or stats["revoked"]:
+        await session.flush()
+    return stats
+
+
 async def handle_favorite_watchlist_check(
     session: AsyncSession,
     user: User,
@@ -153,6 +229,7 @@ async def handle_favorite_watchlist_check(
     try:
         async with httpx.AsyncClient(timeout=12.0, headers=HTTP_HEADERS, follow_redirects=True) as client:
             watch_entry = await fetch_hikka_watch_entry(slug, token, client=client)
+            await _sync_token_expiry_if_stale(user, token, client=client)
             watch_status = (watch_entry or {}).get("status")
             decision = evaluate_watchlist_decision(mode, watch_status)
             if decision == "skip":
@@ -256,6 +333,7 @@ async def apply_hikka_watchlist_status(
                 existing_entry=existing_entry,
                 client=client,
             )
+            await _sync_token_expiry_if_stale(user, token, client=client)
     except HikkaAuthError as exc:
         clear_hikka_watchlist_token(user)
         await session.commit()

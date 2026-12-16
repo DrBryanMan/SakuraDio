@@ -1119,14 +1119,16 @@
 .fp-queue-vote {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: flex-end;
+  gap: 8px;
   min-width: auto;
+  flex-shrink: 0;
 }
 
 .fp-queue-vote .num {
   font-size: 0.9375rem;
-  min-width: 14px;
-  text-align: center;
+  min-width: 22px;
+  text-align: right;
 }
 
 @media (hover: none) {

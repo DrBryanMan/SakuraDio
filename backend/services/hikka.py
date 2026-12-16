@@ -823,6 +823,94 @@ def _timestamp_to_iso(raw_ts: Any) -> str | None:
         return None
 
 
+def parse_hikka_unix_ts(raw_ts: Any) -> datetime | None:
+    """Parse a Hikka Unix timestamp (seconds or milliseconds) into an aware UTC datetime."""
+    if raw_ts is None:
+        return None
+    if isinstance(raw_ts, datetime):
+        return raw_ts if raw_ts.tzinfo is not None else raw_ts.replace(tzinfo=timezone.utc)
+    try:
+        val = float(raw_ts)
+        if val <= 0:
+            return None
+        if val >= 100_000_000_000:
+            val /= 1000.0
+        return datetime.fromtimestamp(val, tz=timezone.utc)
+    except (TypeError, ValueError, OSError, OverflowError):
+        return None
+
+
+async def fetch_hikka_token_info(
+    access_token: str,
+    *,
+    client: httpx.AsyncClient | None = None,
+) -> dict[str, Any] | None:
+    """Fetch current Hikka token metadata (expiration & scopes) without extending it."""
+    if not access_token:
+        return None
+    url = f"{HIKKA_BASE_URL}/auth/token/info"
+    headers = {**HTTP_HEADERS, "auth": access_token}
+    try:
+        if client is not None:
+            resp = await client.get(url, headers=headers)
+        else:
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as own_client:
+                resp = await own_client.get(url, headers=headers)
+    except Exception as exc:
+        logger.debug("Hikka GET /auth/token/info network error: %s", exc)
+        return None
+
+    if resp.status_code in (401, 403):
+        raise HikkaAuthError(f"Hikka token rejected ({resp.status_code})")
+    if resp.status_code != 200:
+        return None
+    data = resp.json()
+    if not isinstance(data, dict):
+        return None
+    scopes = (
+        [str(s).strip() for s in data["scope"] if str(s or "").strip()]
+        if isinstance(data.get("scope"), list)
+        else None
+    )
+    return {
+        "expiresAt": parse_hikka_unix_ts(data.get("expiration")),
+        "scopes": scopes,
+        "used": parse_hikka_unix_ts(data.get("used")),
+    }
+
+
+async def ping_hikka_token_keepalive(
+    access_token: str,
+    *,
+    client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """Extend a Hikka OAuth token by calling GET /user/me, then read updated expiration from /auth/token/info."""
+    if not access_token:
+        raise HikkaAuthError("Missing Hikka access token")
+    headers = {**HTTP_HEADERS, "auth": access_token}
+
+    async def _run(c: httpx.AsyncClient) -> dict[str, Any]:
+        try:
+            me_resp = await c.get(f"{HIKKA_BASE_URL}/user/me", headers=headers)
+        except Exception as exc:
+            raise HikkaApiError("Помилка з'єднання з сервером Hikka") from exc
+        if me_resp.status_code in (401, 403):
+            raise HikkaAuthError(f"Hikka keepalive rejected ({me_resp.status_code})")
+        if me_resp.status_code != 200:
+            raise HikkaApiError(f"Hikka /user/me повернув {me_resp.status_code}")
+
+        info = await fetch_hikka_token_info(access_token, client=c)
+        return {
+            "expiresAt": (info or {}).get("expiresAt"),
+            "scopes": (info or {}).get("scopes"),
+        }
+
+    if client is not None:
+        return await _run(client)
+    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as own_client:
+        return await _run(own_client)
+
+
 def normalize_hikka_watch_entry(raw: dict[str, Any]) -> dict[str, Any]:
     """Normalize a Hikka WatchResponse into SakuraDio watch-entry fields."""
     status_val = str(raw.get("status") or "").strip().lower()

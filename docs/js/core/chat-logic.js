@@ -202,6 +202,15 @@ export function splitTextWithMentions(text, mentions = []) {
 }
 
 /**
+ * Whether an incoming chat message should increment the unread indicator.
+ * Excludes own messages and automatic track order cards (which auto-prune).
+ */
+export function shouldCountMessageAsUnread(msg) {
+  if (!msg || msg.isMine) return false;
+  return msg.kind !== "order";
+}
+
+/**
  * Determine whether a chat message mentions the current user.
  */
 export function isMessageMentioningUser(msg, { nick = "", username = "" } = {}) {

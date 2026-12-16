@@ -391,6 +391,7 @@ def serialize_anime(
         "score": anime.score,
         "studio": anime.studio,
         "genres": parse_genres_json(anime.genres_json),
+        "hasFranchise": anime.has_franchise,
         "createdAt": anime.created_at.isoformat() if anime.created_at else None,
         "updatedAt": anime.updated_at.isoformat() if anime.updated_at else None,
     }
@@ -2005,6 +2006,7 @@ async def fetch_anime_external_metadata(
         "score": hikka.get("score") if hikka.get("score") is not None else ani.get("score"),
         "studio": hikka.get("studio") or ani.get("studio"),
         "genres": genres,
+        "hasFranchise": hikka.get("hasFranchise") if isinstance(hikka.get("hasFranchise"), bool) else None,
     }
 
 
@@ -2058,6 +2060,13 @@ def apply_anime_external_metadata(
         if not anime.genres_json or force:
             if anime.genres_json != genres_val:
                 anime.genres_json = genres_val
+                changed = True
+
+    has_fr = fetched.get("hasFranchise")
+    if isinstance(has_fr, bool):
+        if anime.has_franchise is None or force or (has_fr and not anime.has_franchise):
+            if anime.has_franchise != has_fr:
+                anime.has_franchise = has_fr
                 changed = True
 
     return changed

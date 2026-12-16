@@ -401,3 +401,129 @@ async def test_upsert_hikka_watch_entry_preserves_progress_and_clears_end_date_o
     assert captured["json"]["note"] == "Хороший тайтл"
     assert captured["json"]["start_date"].startswith("2023-11-14T")
     assert "end_date" not in captured["json"]
+
+
+@pytest.mark.asyncio
+async def test_exchange_hikka_oauth_adopts_extended_expiration_from_token_info(monkeypatch):
+    from backend.config import settings
+    from backend.services.users import exchange_hikka_oauth_code
+
+    monkeypatch.setattr(settings, "hikka_client_reference", "cli-ref")
+    monkeypatch.setattr(settings, "hikka_client_secret", "cli-sec")
+
+    now = int(datetime.now(timezone.utc).timestamp())
+    initial_exp = now + 1800  # 30 minutes initial TTL from /auth/token
+    extended_exp = now + 30 * 86400  # Extended TTL after /user/me
+
+    class _Resp:
+        def __init__(self, status_code: int, payload: dict):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = ""
+
+        def json(self):
+            return self._payload
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, **kwargs):
+            assert url.endswith("/auth/token")
+            return _Resp(200, {"secret": "tok-abc", "created": now, "expiration": initial_exp})
+
+        async def get(self, url, **kwargs):
+            if url.endswith("/user/me"):
+                return _Resp(200, {"reference": "u-ref-1", "username": "Shiro4ka", "avatar": None, "cover": None})
+            if url.endswith("/auth/token/info"):
+                return _Resp(
+                    200,
+                    {
+                        "reference": "t-ref-1",
+                        "expiration": extended_exp,
+                        "scope": ["read:user-details", "read:watchlist", "update:watchlist"],
+                    },
+                )
+            raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr("backend.services.users.httpx.AsyncClient", _FakeAsyncClient)
+    profile = await exchange_hikka_oauth_code("req-ref-123")
+    assert profile["accessToken"] == "tok-abc"
+    assert profile["tokenExpiresAt"] is not None
+    # Must adopt the post-/user/me extended expiration, not the stale 30-min initial expiration!
+    assert int(profile["tokenExpiresAt"].timestamp()) == extended_exp
+
+
+@pytest.mark.asyncio
+async def test_refresh_expiring_hikka_tokens_extends_active_and_clears_revoked(test_env, monkeypatch):
+    from backend.services.hikka_watchlist import refresh_expiring_hikka_tokens
+    from backend.services.users import get_valid_hikka_watchlist_token
+
+    sf = test_env["session_factory"]
+    now = datetime.now(timezone.utc)
+    new_exp = now + timedelta(days=7)
+
+    async with sf() as s:
+        u_active = User(
+            username="ActiveHikka",
+            username_normalized="activehikka",
+            hikka_reference="href-active",
+            hikka_username="ActiveHikka",
+            hikka_access_token_enc=encrypt_secret_value("tok-active"),
+            hikka_token_expires_at=now + timedelta(minutes=5),
+            hikka_token_scopes="read:user-details,read:watchlist,update:watchlist",
+        )
+        u_revoked = User(
+            username="RevokedHikka",
+            username_normalized="revokedhikka",
+            hikka_reference="href-revoked",
+            hikka_username="RevokedHikka",
+            hikka_access_token_enc=encrypt_secret_value("tok-revoked"),
+            hikka_token_expires_at=now - timedelta(minutes=2),  # Stale cached ts should still be checked
+            hikka_token_scopes="read:user-details,read:watchlist,update:watchlist",
+        )
+        u_fresh = User(
+            username="FreshHikka",
+            username_normalized="freshhikka",
+            hikka_reference="href-fresh",
+            hikka_username="FreshHikka",
+            hikka_access_token_enc=encrypt_secret_value("tok-fresh"),
+            hikka_token_expires_at=now + timedelta(days=10),
+            hikka_token_scopes="read:user-details,read:watchlist,update:watchlist",
+        )
+        s.add_all([u_active, u_revoked, u_fresh])
+        await s.commit()
+
+        # Even with a stale cached timestamp, get_valid_hikka_watchlist_token does not falsely drop it
+        assert get_valid_hikka_watchlist_token(u_revoked) == "tok-revoked"
+
+    pinged: list[str] = []
+
+    async def fake_keepalive(token: str, *, client=None):
+        pinged.append(token)
+        if token == "tok-revoked":
+            raise HikkaAuthError("401 revoked")
+        return {"expiresAt": new_exp, "scopes": ["read:user-details", "read:watchlist", "update:watchlist"]}
+
+    monkeypatch.setattr("backend.services.hikka_watchlist.ping_hikka_token_keepalive", fake_keepalive)
+
+    async with sf() as s:
+        stats = await refresh_expiring_hikka_tokens(s, lead_seconds=15 * 60)
+        await s.commit()
+
+    assert stats == {"checked": 2, "refreshed": 1, "revoked": 1, "errors": 0}
+    assert set(pinged) == {"tok-active", "tok-revoked"}
+
+    async with sf() as s:
+        refreshed_u = (await s.execute(select(User).where(User.hikka_reference == "href-active"))).scalar_one()
+        revoked_u = (await s.execute(select(User).where(User.hikka_reference == "href-revoked"))).scalar_one()
+        assert refreshed_u.hikka_token_expires_at is not None
+        assert abs(refreshed_u.hikka_token_expires_at.replace(tzinfo=timezone.utc).timestamp() - new_exp.timestamp()) < 2
+        assert revoked_u.hikka_access_token_enc is None
+        assert revoked_u.hikka_token_expires_at is None

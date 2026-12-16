@@ -16,9 +16,12 @@ import {
   updateHikkaWatchlistSettingsApi,
 } from "../core/api.js";
 import {
+  getHikkaPromptStyle,
   getHikkaWatchlistModeMeta,
+  HIKKA_PROMPT_STYLE_OPTIONS,
   HIKKA_WATCHLIST_MODE_OPTIONS,
   normalizeHikkaWatchlistMode,
+  setHikkaPromptStyle,
 } from "../core/hikka-watchlist-logic.js";
 import { formatGuestCooldownRemaining } from "../core/chat-logic.js";
 import {
@@ -55,6 +58,25 @@ import {
   VISUALIZER_STYLES,
 } from "../core/visualizer-engine.js";
 import { reconnectWsFresh } from "../core/ws.js";
+import {
+  getBrowserNotificationPermission,
+  getNotificationKindPrefs,
+  isBrowserNotificationsEnabled,
+  isBrowserNotificationsSupported,
+  isInAppNotificationToastsEnabled,
+  NOTIFICATION_KIND_OPTIONS,
+  requestBrowserNotificationPermission,
+  setBrowserNotificationsEnabled,
+  setInAppNotificationToastsEnabled,
+  setNotificationKindEnabled,
+} from "../core/notifications.js";
+import {
+  canInstallPwa,
+  isPwaInstalled,
+  onPwaStateChange,
+  promptPwaInstall,
+} from "../core/pwa.js";
+import { isDocumentPiPSupported, isPiPOpen, onPiPStateChange, togglePiPPlayer } from "../components/pip-player.js";
 import { navigate } from "../core/router.js";
 import { openConfirmDialog } from "../components/dialog.js";
 import { openAuthDialog, startHikkaOAuthRedirect } from "../components/auth-dialog.js";
@@ -66,6 +88,16 @@ export function mountSettingsView(container) {
   let pendingNickSource = null;
   let lastBroadcastPaused = Boolean(store.radio.broadcastPaused);
   let isAdjustingCustomAccent = false;
+  let activeAnchorId = "settings-appearance";
+  let anchorObserver = null;
+  let handledInitialHash = false;
+
+  const disconnectAnchorObserver = () => {
+    if (anchorObserver) {
+      anchorObserver.disconnect();
+      anchorObserver = null;
+    }
+  };
 
   const render = () => {
     const scheme = getColorScheme();
@@ -142,7 +174,7 @@ export function mountSettingsView(container) {
 
       serverGroup = h(
         "section",
-        { class: "settings-group" },
+        { id: "settings-server", class: "settings-group" },
         h("h2", null, "Підключення до сервера (лише адмін)"),
         h(
           "div",
@@ -208,7 +240,7 @@ export function mountSettingsView(container) {
 
       statsGroup = h(
         "section",
-        { class: "settings-group" },
+        { id: "settings-stats", class: "settings-group" },
         h("h2", null, "Статистика (лише адмін)"),
         h(
           "div",
@@ -571,6 +603,9 @@ export function mountSettingsView(container) {
       if (signedUser.hasHikka) {
         const wlMode = normalizeHikkaWatchlistMode(signedUser.hikkaWatchlistMode);
         const wlMeta = getHikkaWatchlistModeMeta(wlMode);
+        const wlPromptStyle = getHikkaPromptStyle();
+        const wlStyleMeta =
+          HIKKA_PROMPT_STYLE_OPTIONS.find((opt) => opt.id === wlPromptStyle) || HIKKA_PROMPT_STYLE_OPTIONS[0];
         const wlReady = Boolean(signedUser.hikkaWatchlistReady);
         let savingWlMode = false;
 
@@ -590,7 +625,7 @@ export function mountSettingsView(container) {
 
         hikkaWatchlistGroup = h(
           "section",
-          { class: "settings-group" },
+          { id: "settings-hikka", class: "settings-group" },
           h("h2", null, "Списки перегляду Hikka"),
           h(
             "div",
@@ -637,6 +672,40 @@ export function mountSettingsView(container) {
             h(
               "div",
               { class: "setting" },
+              icon("viewCompact"),
+              h(
+                "div",
+                { class: "setting-text" },
+                h("strong", { class: "hikka-wl-setting-title" }, "Вигляд вікна пропозиції"),
+                h("small", null, `${wlStyleMeta.hint} Перемкнути вигляд також можна кнопкою в куті самого вікна.`),
+              ),
+              h(
+                "div",
+                { class: "setting-control" },
+                h(
+                  "div",
+                  { class: "segmented", role: "radiogroup", "aria-label": "Вигляд вікна пропозиції Hikka" },
+                  ...HIKKA_PROMPT_STYLE_OPTIONS.map((opt) =>
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        role: "radio",
+                        "aria-checked": String(wlPromptStyle === opt.id),
+                        onclick: () => {
+                          setHikkaPromptStyle(opt.id);
+                          render();
+                        },
+                      },
+                      opt.label,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            h(
+              "div",
+              { class: "setting" },
               hikkaIcon(),
               h(
                 "div",
@@ -655,8 +724,8 @@ export function mountSettingsView(container) {
                   "small",
                   null,
                   wlReady
-                    ? `Прив'язано @${signedUser.hikkaUsername} · Дозволи читання та оновлення списків перегляду підтверджено.`
-                    : `Акаунт @${signedUser.hikkaUsername} прив'язано без доступу до списків перегляду (або токен застарів). Підтвердіть дозвіл Hikka один раз, щоб синхронізація запрацювала.`,
+                    ? `Прив'язано @${signedUser.hikkaUsername} · Дозволи активні й автоматично подовжуються сервером, доки ви не відкличете токен у налаштуваннях Hikka.`
+                    : `Акаунт @${signedUser.hikkaUsername} прив'язано без доступу до списків перегляду (або токен відкликано). Підтвердіть дозвіл Hikka, щоб синхронізація запрацювала.`,
                 ),
               ),
               h(
@@ -680,7 +749,7 @@ export function mountSettingsView(container) {
 
       signInMethodsGroup = h(
         "section",
-        { class: "settings-group" },
+        { id: "settings-signin", class: "settings-group" },
         h("h2", null, "Способи входу"),
         h(
           "div",
@@ -1138,6 +1207,73 @@ export function mountSettingsView(container) {
       ),
     );
 
+    const anchorDefs = [
+      { id: "settings-appearance", label: "Вигляд", iconEl: icon("dark", "sm") },
+      { id: "settings-audio", label: "Слухач і звук", iconEl: icon("volumeHigh", "sm") },
+      { id: "settings-app", label: "Сповіщення", iconEl: icon("bell", "sm") },
+      hikkaWatchlistGroup ? { id: "settings-hikka", label: "Hikka", iconEl: hikkaIcon("sm") } : null,
+      signInMethodsGroup ? { id: "settings-signin", label: "Вхід", iconEl: icon("lock", "sm") } : null,
+      statsGroup ? { id: "settings-stats", label: "Статистика", iconEl: icon("trophy", "sm") } : null,
+      serverGroup ? { id: "settings-server", label: "Сервер", iconEl: icon("globe", "sm") } : null,
+      { id: "settings-admin", label: "Адмін", iconEl: icon("shield", "sm") },
+    ].filter(Boolean);
+
+    if (!anchorDefs.some((a) => a.id === activeAnchorId)) {
+      activeAnchorId = anchorDefs[0]?.id || "settings-appearance";
+    }
+
+    const anchorLinkMap = new Map();
+    const syncActiveAnchor = (nextId, { scrollPill = false } = {}) => {
+      if (!nextId || !anchorLinkMap.has(nextId)) return;
+      activeAnchorId = nextId;
+      anchorLinkMap.forEach((linkEl, id) => {
+        const active = id === nextId;
+        linkEl.classList.toggle("is-active", active);
+        linkEl.setAttribute("aria-current", active ? "true" : "false");
+        if (active && scrollPill) {
+          linkEl.scrollIntoView({ block: "nearest", inline: "nearest" });
+        }
+      });
+    };
+
+    const scrollToSection = (id, { updateHash = true } = {}) => {
+      const target = container.querySelector(`#${id}`);
+      if (!target) return;
+      syncActiveAnchor(id, { scrollPill: true });
+      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      target.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+      if (updateHash && window.location.hash !== `#${id}`) {
+        try {
+          window.history.replaceState(null, "", `#${id}`);
+        } catch {}
+      }
+    };
+
+    const anchorNav = h(
+      "nav",
+      { class: "settings-anchor-nav", "aria-label": "Швидкий перехід до розділів налаштувань" },
+      ...anchorDefs.map((item) => {
+        const link = h(
+          "a",
+          {
+            href: `#${item.id}`,
+            class: `settings-anchor-link${item.id === activeAnchorId ? " is-active" : ""}`,
+            "aria-current": item.id === activeAnchorId ? "true" : "false",
+            onclick: (e) => {
+              e.preventDefault();
+              scrollToSection(item.id);
+            },
+          },
+          item.iconEl,
+          h("span", null, item.label),
+        );
+        anchorLinkMap.set(item.id, link);
+        return link;
+      }),
+    );
+
+    disconnectAnchorObserver();
+
     container.replaceChildren(
       h(
         "header",
@@ -1149,12 +1285,13 @@ export function mountSettingsView(container) {
           h("p", null, "Персоналізація Fluent UI, профіль слухача, способи входу та адміністрування"),
         ),
       ),
+      anchorNav,
       h(
         "div",
         { class: "settings-stack" },
         h(
           "section",
-          { class: "settings-group" },
+          { id: "settings-appearance", class: "settings-group" },
           h("h2", null, "Зовнішній вигляд"),
           h(
             "div",
@@ -1411,7 +1548,7 @@ export function mountSettingsView(container) {
         ),
         h(
           "section",
-          { class: "settings-group" },
+          { id: "settings-audio", class: "settings-group" },
           h("h2", null, "Слухач та звук"),
           h(
             "div",
@@ -1431,13 +1568,243 @@ export function mountSettingsView(container) {
             ),
           ),
         ),
+        h(
+          "section",
+          { id: "settings-app", class: "settings-group" },
+          h("h2", null, "Застосунок (PWA), сповіщення та міні-плеєр"),
+          h(
+            "div",
+            { class: "card" },
+            h(
+              "div",
+              { class: "setting" },
+              icon("bell"),
+              h(
+                "div",
+                { class: "setting-text" },
+                h("strong", null, "Спливаючі сповіщення на сайті"),
+                h(
+                  "small",
+                  null,
+                  "Показувати спливаючі підказки про вихід замовлення в етер, присвяти, згадки в чаті та підписки. Якщо вимкнути, вони просто тихо зберігатимуться у дзвіночку.",
+                ),
+              ),
+              h(
+                "div",
+                { class: "setting-control" },
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    role: "switch",
+                    "aria-checked": String(isInAppNotificationToastsEnabled()),
+                    "aria-label": "Спливаючі сповіщення на сайті",
+                    class: "toggle-switch",
+                    onclick: () => {
+                      const next = !isInAppNotificationToastsEnabled();
+                      setInAppNotificationToastsEnabled(next);
+                      showToast(next ? "Спливаючі сповіщення увімкнено" : "Спливаючі сповіщення вимкнено", "info");
+                    },
+                  },
+                ),
+              ),
+            ),
+            (() => {
+              const kindPrefs = getNotificationKindPrefs();
+              const anyDeliveryOn = isInAppNotificationToastsEnabled() || isBrowserNotificationsEnabled();
+              const grouped = [];
+              for (const opt of NOTIFICATION_KIND_OPTIONS) {
+                let grp = grouped.find((g) => g.title === opt.group);
+                if (!grp) {
+                  grp = { title: opt.group, items: [] };
+                  grouped.push(grp);
+                }
+                grp.items.push(opt);
+              }
+              return h(
+                "div",
+                { class: `notif-kinds-section${anyDeliveryOn ? "" : " is-muted"}` },
+                ...grouped.map((grp) =>
+                  h(
+                    "div",
+                    { class: "notif-kinds-group" },
+                    h("div", { class: "notif-kinds-group-title" }, grp.title),
+                    ...grp.items.map((opt) => {
+                      const on = kindPrefs[opt.id] !== false;
+                      return h(
+                        "div",
+                        { class: "notif-kind-row" },
+                        h(
+                          "div",
+                          { class: "notif-kind-text" },
+                          h("strong", null, opt.label),
+                          h("small", null, opt.desc),
+                        ),
+                        h("button", {
+                          type: "button",
+                          role: "switch",
+                          "aria-checked": String(on),
+                          "aria-label": opt.label,
+                          class: "toggle-switch",
+                          onclick: () => setNotificationKindEnabled(opt.id, !on),
+                        }),
+                      );
+                    }),
+                  ),
+                ),
+              );
+            })(),
+            h(
+              "div",
+              { class: "setting" },
+              icon("bell"),
+              h(
+                "div",
+                { class: "setting-text" },
+                h("strong", null, "Браузерні сповіщення"),
+                h(
+                  "small",
+                  null,
+                  !isBrowserNotificationsSupported()
+                    ? "Ваш браузер не підтримує системні сповіщення."
+                    : getBrowserNotificationPermission() === "denied"
+                    ? "Дозвіл заблоковано в налаштуваннях браузера."
+                    : "Сповіщення про вихід вашого замовлення в етер, присвяти, згадки в чаті та підписки, коли вкладка згорнута.",
+                ),
+              ),
+              h(
+                "div",
+                { class: "setting-control" },
+                h("button", {
+                  type: "button",
+                  role: "switch",
+                  "aria-checked": String(isBrowserNotificationsEnabled()),
+                  "aria-label": "Браузерні сповіщення",
+                  class: "toggle-switch",
+                  disabled: !isBrowserNotificationsSupported() || getBrowserNotificationPermission() === "denied",
+                  onclick: async () => {
+                    if (isBrowserNotificationsEnabled()) {
+                      setBrowserNotificationsEnabled(false);
+                      showToast("Браузерні сповіщення вимкнено", "info");
+                    } else {
+                      const res = await requestBrowserNotificationPermission();
+                      if (res === "granted") {
+                        showToast("Браузерні сповіщення увімкнено!", "ok");
+                      } else {
+                        showToast("Дозвіл на сповіщення не надано", "err");
+                      }
+                    }
+                    render();
+                  },
+                }),
+              ),
+            ),
+            h(
+              "div",
+              { class: "setting" },
+              icon("install"),
+              h(
+                "div",
+                { class: "setting-text" },
+                h("strong", null, "Встановити SakuraDio як застосунок (PWA)"),
+                h(
+                  "small",
+                  null,
+                  isPwaInstalled()
+                    ? "Застосунок вже встановлено — працюють медіаклавіші та екран блокування (Media Session)."
+                    : canInstallPwa()
+                    ? "Окреме вікно без адресної панелі, обкладинки на екрані блокування та керування з навушників."
+                    : "Використовуйте меню браузера («Встановити додаток» / «На екран «Домой»») або дочекайтеся кнопки встановлення.",
+                ),
+              ),
+              h(
+                "div",
+                { class: "setting-control" },
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: `btn${canInstallPwa() ? " accent" : ""}`,
+                    disabled: isPwaInstalled() || !canInstallPwa(),
+                    onclick: async () => {
+                      const outcome = await promptPwaInstall();
+                      if (outcome === "accepted") showToast("SakuraDio встановлено!", "ok");
+                      render();
+                    },
+                  },
+                  isPwaInstalled() ? "Встановлено ✓" : "Встановити",
+                ),
+              ),
+            ),
+            isDocumentPiPSupported()
+              ? h(
+                  "div",
+                  { class: "setting" },
+                  icon("pip"),
+                  h(
+                    "div",
+                    { class: "setting-text" },
+                    h("strong", null, "Плаваюче міні-вікно плеєра"),
+                    h("small", null, "Відкріпіть компактний плеєр поверх усіх вікон та ігор (Document Picture-in-Picture)."),
+                  ),
+                  h(
+                    "div",
+                    { class: "setting-control" },
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        class: `btn${isPiPOpen() ? " accent" : ""}`,
+                        onclick: async () => {
+                          await togglePiPPlayer();
+                          render();
+                        },
+                      },
+                      isPiPOpen() ? "Закрити вікно" : "Відкрити",
+                    ),
+                  ),
+                )
+              : null,
+          ),
+        ),
         hikkaWatchlistGroup,
         signInMethodsGroup,
         statsGroup,
         serverGroup,
-        h("section", { class: "settings-group" }, h("h2", null, "Адміністрування"), adminCard),
+        h("section", { id: "settings-admin", class: "settings-group" }, h("h2", null, "Адміністрування"), adminCard),
       ),
     );
+
+    if (typeof IntersectionObserver !== "undefined") {
+      const frameEl = document.getElementById("frame");
+      anchorObserver = new IntersectionObserver(
+        (entries) => {
+          const visible = entries
+            .filter((entry) => entry.isIntersecting)
+            .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+          if (visible.length && visible[0].target.id) {
+            syncActiveAnchor(visible[0].target.id);
+          }
+        },
+        {
+          root: frameEl || null,
+          rootMargin: "-14% 0px -70% 0px",
+          threshold: 0,
+        },
+      );
+      for (const item of anchorDefs) {
+        const sec = container.querySelector(`#${item.id}`);
+        if (sec) anchorObserver.observe(sec);
+      }
+    }
+
+    if (!handledInitialHash) {
+      handledInitialHash = true;
+      const hashId = window.location.hash ? window.location.hash.slice(1) : "";
+      if (hashId && anchorLinkMap.has(hashId)) {
+        requestAnimationFrame(() => scrollToSection(hashId, { updateHash: false }));
+      }
+    }
   };
 
   const unsubs = [
@@ -1460,9 +1827,13 @@ export function mountSettingsView(container) {
       render();
     }),
     onVisualizerChange(render),
+    onPwaStateChange(render),
+    onPiPStateChange(render),
+    subscribe("notifications", render),
   ];
   render();
   return () => {
+    disconnectAnchorObserver();
     unsubs.forEach((fn) => fn());
   };
 }

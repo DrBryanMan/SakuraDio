@@ -11,6 +11,34 @@ export const RARITY_RANK = Object.freeze({
 
 export const ACHIEVEMENT_STATUSES = Object.freeze(["unlocked", "in_progress", "locked", "secret"]);
 
+export const ACHIEVEMENT_TIER_MATERIALS = Object.freeze([
+  "none",
+  "bronze",
+  "silver",
+  "gold",
+  "ruby",
+  "diamond",
+]);
+
+export function getTierMaterial(tier) {
+  const n = Math.floor(Number(tier));
+  if (!Number.isFinite(n) || n <= 0) return "none";
+  if (n >= ACHIEVEMENT_TIER_MATERIALS.length) return "diamond";
+  return ACHIEVEMENT_TIER_MATERIALS[n];
+}
+
+export function isImageIconUrl(iconValue) {
+  const s = String(iconValue || "").trim();
+  if (!s) return false;
+  return (
+    s.startsWith("/media/") ||
+    s.startsWith("/assets/") ||
+    s.startsWith("https://") ||
+    s.startsWith("http://") ||
+    s.startsWith("data:image/svg+xml")
+  );
+}
+
 const STATUS_SORT_ORDER = Object.freeze({
   unlocked: 0,
   in_progress: 1,
@@ -131,6 +159,7 @@ export function resolveAchievementTierInfo(item, statusOverride = null) {
     rawTier = 1;
   }
   const tier = Math.min(maxTier, Math.max(0, rawTier));
+  const tierMaterial = isTiered ? getTierMaterial(tier) : status === "unlocked" ? "onetime" : "none";
 
   let cornerBadge;
   if (status === "secret") {
@@ -145,6 +174,7 @@ export function resolveAchievementTierInfo(item, statusOverride = null) {
     isTiered,
     tier,
     maxTier,
+    tierMaterial,
     cornerBadge,
     isMaxTier: tier >= maxTier,
   };
@@ -195,6 +225,7 @@ export function normalizeAchievementItem(item) {
     pct: progressInfo.pct,
     tier: tierInfo.tier,
     maxTier: tierInfo.maxTier,
+    tierMaterial: tierInfo.tierMaterial,
     isTiered: tierInfo.isTiered,
     cornerBadge: tierInfo.cornerBadge,
     isMaxTier: tierInfo.isMaxTier,

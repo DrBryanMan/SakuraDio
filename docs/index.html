@@ -105,6 +105,21 @@
       png.href = base + "/assets/logo.png";
       head.appendChild(png);
 
+      var appleTouch = document.createElement("link");
+      appleTouch.rel = "apple-touch-icon";
+      appleTouch.href = base + "/assets/logo.png";
+      head.appendChild(appleTouch);
+
+      var manifestLink = document.createElement("link");
+      manifestLink.rel = "manifest";
+      manifestLink.href = base + "/manifest.webmanifest";
+      head.appendChild(manifestLink);
+
+      var themeMeta = document.createElement("meta");
+      themeMeta.name = "theme-color";
+      themeMeta.content = "#e63973";
+      head.appendChild(themeMeta);
+
       var fontPreload = document.createElement("link");
       fontPreload.rel = "preload";
       fontPreload.as = "font";

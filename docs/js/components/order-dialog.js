@@ -11,6 +11,13 @@ import { showToast } from "./toast.js";
 import { openFluentDialog } from "./dialog.js";
 import { openAuthDialog } from "./auth-dialog.js";
 
+const ORDER_CONFIRM_GUARD_MS = 350;
+let orderDialogBusy = false;
+
+export function isOrderConfirmGuarded(openedAtMs, nowMs = performance.now(), guardMs = ORDER_CONFIRM_GUARD_MS) {
+  return Number.isFinite(openedAtMs) && nowMs - openedAtMs < guardMs;
+}
+
 export function checkCanOrderOrToast(track) {
   const avail = getTrackAvailability(track, store.radio, getServerNowMs());
   if (avail.canOrder) return true;
@@ -31,25 +38,51 @@ export function checkCanOrderOrToast(track) {
 }
 
 export async function chooseQueueVote(track, { support = false } = {}) {
-  if (store.session.user) await fetchSession();
-  const nick = getDisplayNick().trim() || t.common.anonymous;
-  const balance = Number(store.session.user?.blossomBalance || 0);
-  const send = (blossom) => wsRequestTrack({ trackId: track.id, nick, blossom });
-  if (!store.session.user || balance < 1) {
-    send(false);
-    return;
+  if (orderDialogBusy) return;
+  orderDialogBusy = true;
+  try {
+    if (store.session.user) await fetchSession();
+    const nick = getDisplayNick().trim() || t.common.anonymous;
+    const balance = Number(store.session.user?.blossomBalance || 0);
+    const send = (blossom) => wsRequestTrack({ trackId: track.id, nick, blossom });
+    if (!store.session.user || balance < 1) {
+      send(false);
+      orderDialogBusy = false;
+      return;
+    }
+    let dlg;
+    let chosen = false;
+    const openedAt = performance.now();
+    const choose = (blossom) => {
+      if (chosen || isOrderConfirmGuarded(openedAt)) return;
+      chosen = true;
+      if (send(blossom)) dlg.close("submit");
+      else chosen = false;
+    };
+    dlg = openFluentDialog({
+      title: support ? "Підтримати замовлення" : "Замовити трек",
+      subtitle: track.title || "Оберіть тип голосу",
+      body: [
+        h("p", null, "Оберіть, яким голосом підтримати цей трек."),
+        h("p", { class: "field-hint" }, `🌸 Доступно пелюсток: ${balance}. Одна пелюстка додає +99 до ваги вашого голосу.`),
+      ],
+      footer: [
+        h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, "Скасувати"),
+        h("button", { type: "button", class: "btn", onclick: () => choose(false) }, "Звичайний голос"),
+        h("button", { type: "button", class: "btn accent", onclick: () => choose(true) }, "🌸 Голос із пелюсткою"),
+      ],
+      onClose: () => {
+        orderDialogBusy = false;
+      },
+    });
+  } catch (err) {
+    orderDialogBusy = false;
+    throw err;
   }
-  let dlg;
-  const choose = (blossom) => { if (send(blossom)) dlg.close("submit"); };
-  dlg = openFluentDialog({
-    title: support ? "Підтримати замовлення" : "Замовити трек",
-    subtitle: track.title || "Оберіть тип голосу",
-    body: [h("p", null, "Оберіть, яким голосом підтримати цей трек."), h("p", { class: "field-hint" }, `🌸 Доступно пелюсток: ${balance}. Одна пелюстка додає +99 до ваги вашого голосу.`)],
-    footer: [h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, "Скасувати"), h("button", { type: "button", class: "btn", onclick: () => choose(false) }, "Звичайний голос"), h("button", { type: "button", class: "btn accent", onclick: () => choose(true) }, "🌸 Голос із пелюсткою")],
-  });
 }
 
 export function quickOrderTrack(track) {
+  if (orderDialogBusy) return;
   if (!checkCanOrderOrToast(track)) return;
   const avail = getTrackAvailability(track, store.radio, getServerNowMs());
   const proceed = () => {
@@ -61,11 +94,14 @@ export function quickOrderTrack(track) {
     chooseQueueVote(track);
   };
   if (avail.nightWarn) {
+    orderDialogBusy = true;
     const isMorning = avail.nightPhase === "transition_end";
+    const openedAt = performance.now();
+    let confirmed = false;
     let dlg;
     dlg = openFluentDialog({
       title: isMorning ? "🌅 Ранковий будильник?" : "🌙 Нічний етер уже почався",
-      subtitle: `${track.title} — ${track.artistDisplay || ""}`,
+      subtitle: `${track.title || ""}${track.artistDisplay ? ` — ${track.artistDisplay}` : ""}`,
       body: [
         h("div", { class: "infobar caution" }, h("div", { class: "infobar-text" }, avail.nightMessage)),
       ],
@@ -77,13 +113,18 @@ export function quickOrderTrack(track) {
             type: "button",
             class: "btn accent",
             onclick: () => {
+              if (confirmed || isOrderConfirmGuarded(openedAt)) return;
+              confirmed = true;
               dlg.close("confirm");
-              proceed();
             },
           },
           isMorning ? "Розбудити всіх ⚡" : "Все одно замовити ⚡",
         ),
       ],
+      onClose: (val) => {
+        orderDialogBusy = false;
+        if (val === "confirm") proceed();
+      },
     });
     return;
   }
@@ -91,110 +132,141 @@ export function quickOrderTrack(track) {
 }
 
 export async function openOrderDialog(track) {
+  if (orderDialogBusy) return;
   if (!checkCanOrderOrToast(track)) return;
-  if (store.session.user) await fetchSession();
-
-  const signedInUser = store.session.user;
-  const nickInput = h("input", {
-    type: "text",
-    class: "textbox",
-    value: signedInUser ? signedInUser.username : store.nick || "",
-    placeholder: "Наприклад: SakuraFan",
-    maxlength: 30,
-    disabled: Boolean(signedInUser),
-    autofocus: !signedInUser,
-  });
-  const targetInput = h("input", {
-    type: "text",
-    class: "textbox",
-    placeholder: "Для кого (необов'язково)",
-    maxlength: 30,
-    autofocus: Boolean(signedInUser),
-  });
-  const msgInput = h("textarea", {
-    class: "textarea",
-    placeholder: "Коротке побажання або привіт (необов'язково)",
-    maxlength: 80,
-    rows: 2,
-  });
-  const blossomInput = h("input", { type: "checkbox", disabled: !signedInUser || Number(signedInUser?.blossomBalance || 0) < 1 });
-  const blossomField = signedInUser
-    ? h("label", { class: "choice-item" }, blossomInput, h("span", null, `🌸 Підсилити пелюсткою (+99). Баланс: ${signedInUser.blossomBalance || 0}`))
-    : null;
-
-  let dlg;
-  let submitting = false;
-  const submit = async (e) => {
-    if (e) e.preventDefault();
-    if (submitting) return;
+  orderDialogBusy = true;
+  try {
+    if (store.session.user) await fetchSession();
     if (!checkCanOrderOrToast(track)) {
-      dlg.close();
+      orderDialogBusy = false;
       return;
     }
-    const rawGuestNick = nickInput.value.trim().slice(0, 30);
-    let cleanNick = signedInUser ? signedInUser.username : rawGuestNick || t.common.anonymous;
-    if (!signedInUser && rawGuestNick && rawGuestNick !== (store.nick || "")) {
-      submitting = true;
-      try {
-        const res = await updateGuestNick(rawGuestNick);
-        cleanNick = res?.guest?.nick || rawGuestNick;
-      } catch (err) {
-        showToast(err?.message || "Не вдалося оновити нік", "err");
-        submitting = false;
+
+    const signedInUser = store.session.user;
+    const nickInput = h("input", {
+      type: "text",
+      class: "textbox",
+      value: signedInUser ? signedInUser.username : store.nick || "",
+      placeholder: "Наприклад: SakuraFan",
+      maxlength: 30,
+      disabled: Boolean(signedInUser),
+      autofocus: !signedInUser,
+    });
+    const targetInput = h("input", {
+      type: "text",
+      class: "textbox",
+      placeholder: "Для кого (необов'язково)",
+      maxlength: 30,
+      autofocus: Boolean(signedInUser),
+    });
+    const msgInput = h("textarea", {
+      class: "textarea",
+      placeholder: "Коротке побажання або привіт (необов'язково)",
+      maxlength: 80,
+      rows: 2,
+    });
+    const blossomInput = h("input", {
+      type: "checkbox",
+      disabled: !signedInUser || Number(signedInUser?.blossomBalance || 0) < 1,
+    });
+    const blossomField = signedInUser
+      ? h(
+          "label",
+          { class: "choice-item" },
+          blossomInput,
+          h("span", null, `🌸 Підсилити пелюсткою (+99). Баланс: ${signedInUser.blossomBalance || 0}`),
+        )
+      : null;
+
+    let dlg;
+    let submitBtn;
+    let submitting = false;
+    let openedAt = performance.now();
+
+    const submit = async (e) => {
+      if (e) e.preventDefault();
+      if (submitting || isOrderConfirmGuarded(openedAt)) return;
+      if (!checkCanOrderOrToast(track)) {
+        dlg.close();
         return;
       }
-      submitting = false;
-    }
-    const sent = wsRequestTrack({
-      trackId: track.id,
-      nick: cleanNick,
-      target: targetInput.value.trim().slice(0, 30),
-      message: msgInput.value.trim().slice(0, 80),
-      blossom: Boolean(blossomInput.checked),
+      submitting = true;
+      if (submitBtn) submitBtn.disabled = true;
+      const rawGuestNick = nickInput.value.trim().slice(0, 30);
+      let cleanNick = signedInUser ? signedInUser.username : rawGuestNick || t.common.anonymous;
+      if (!signedInUser && rawGuestNick && rawGuestNick !== (store.nick || "")) {
+        try {
+          const res = await updateGuestNick(rawGuestNick);
+          cleanNick = res?.guest?.nick || rawGuestNick;
+        } catch (err) {
+          showToast(err?.message || "Не вдалося оновити нік", "err");
+          submitting = false;
+          if (submitBtn) submitBtn.disabled = false;
+          return;
+        }
+      }
+      const sent = wsRequestTrack({
+        trackId: track.id,
+        nick: cleanNick,
+        target: targetInput.value.trim().slice(0, 30),
+        message: msgInput.value.trim().slice(0, 80),
+        blossom: Boolean(blossomInput.checked),
+      });
+      if (sent) {
+        showToast(t.radio.orderAdded(track.title), "ok");
+        dlg.close("submit");
+      } else {
+        submitting = false;
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    };
+
+    const avail = getTrackAvailability(track, store.radio, getServerNowMs());
+    const nightWarnBanner = avail.nightWarn
+      ? h("div", { class: "infobar caution" }, h("div", { class: "infobar-text" }, avail.nightMessage))
+      : null;
+
+    const form = h(
+      "form",
+      {
+        style: { display: "grid", gap: "14px" },
+        onsubmit: submit,
+      },
+      nightWarnBanner,
+      signedInUser
+        ? h("div", { class: "infobar accent" }, h("div", { class: "infobar-text" }, `Замовлення від імені учасника @${signedInUser.username}`))
+        : h("div", { class: "field" }, h("label", null, "Ваш нік (до 30 символів)"), nickInput),
+      h("div", { class: "field" }, h("label", null, "Для кого (посвята, до 30 символів)"), targetInput),
+      h("div", { class: "field" }, h("label", null, "Побажання (до 80 символів)"), msgInput),
+      blossomField,
+    );
+
+    // Enter submits inside textarea too if Shift isn't held
+    msgInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        submit();
+      }
     });
-    if (sent) {
-      showToast(t.radio.orderAdded(track.title), "ok");
-    }
-    dlg.close("submit");
-  };
 
-  const avail = getTrackAvailability(track, store.radio, getServerNowMs());
-  const nightWarnBanner = avail.nightWarn
-    ? h("div", { class: "infobar caution" }, h("div", { class: "infobar-text" }, avail.nightMessage))
-    : null;
-
-  const form = h(
-    "form",
-    {
-      style: { display: "grid", gap: "14px" },
-      onsubmit: submit,
-    },
-    nightWarnBanner,
-    signedInUser
-      ? h("div", { class: "infobar accent" }, h("div", { class: "infobar-text" }, `Замовлення від імені учасника @${signedInUser.username}`))
-      : h("div", { class: "field" }, h("label", null, "Ваш нік (до 30 символів)"), nickInput),
-    h("div", { class: "field" }, h("label", null, "Для кого (посвята, до 30 символів)"), targetInput),
-    h("div", { class: "field" }, h("label", null, "Побажання (до 80 символів)"), msgInput),
-    blossomField,
-  );
-
-  // Enter submits inside textarea too if Shift isn't held
-  msgInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      submit();
-    }
-  });
-
-  dlg = openFluentDialog({
-    title: "Замовити трек",
-    subtitle: `${track.title} — ${track.artistDisplay} · ${track.animeTitle}`,
-    body: [form],
-    footer: [
-      h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, t.common.cancel),
-      h("button", { type: "button", class: "btn accent", onclick: submit }, t.availability.order),
-    ],
-  });
+    submitBtn = h("button", { type: "button", class: "btn accent", onclick: submit }, t.availability.order);
+    openedAt = performance.now();
+    dlg = openFluentDialog({
+      title: "Замовити трек",
+      subtitle: `${track.title || ""}${track.artistDisplay ? ` — ${track.artistDisplay}` : ""}${track.animeTitle ? ` · ${track.animeTitle}` : ""}`,
+      body: [form],
+      footer: [
+        h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, t.common.cancel),
+        submitBtn,
+      ],
+      onClose: () => {
+        orderDialogBusy = false;
+      },
+    });
+  } catch (err) {
+    orderDialogBusy = false;
+    throw err;
+  }
 }
 
 export function openNickDialog() {

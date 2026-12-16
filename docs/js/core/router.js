@@ -4,7 +4,7 @@ import { emit, hasPremiumAccess, store } from "./store.js";
 import { t } from "../i18n/uk.js";
 import { showToast } from "../components/toast.js";
 
-const STATIC_ROUTES = new Set(["/", "/catalog", "/artists", "/playlists", "/chat", "/requests", "/users", "/admin", "/settings", "/settings/visualizer", "/settings/timer", "/profile", "/premium", "/share", "/partners", "/auth/hikka"]);
+const STATIC_ROUTES = new Set(["/", "/catalog", "/artists", "/playlists", "/chat", "/requests", "/users", "/admin", "/settings", "/settings/visualizer", "/settings/timer", "/profile", "/profile/history", "/premium", "/share", "/partners", "/auth/hikka"]);
 const TOP_SEGMENTS = new Set(["catalog", "artists", "playlists", "chat", "requests", "users", "admin", "settings", "profile", "premium", "share", "partners", "u", "artist", "auth"]);
 let basePath = "";
 
@@ -89,15 +89,39 @@ export function parseCatalogTab(
 
 export function parseProfileUsername(route) {
   if (!route || !route.startsWith("/u/")) return null;
+  const rest = route.slice(3);
+  const slashIdx = rest.indexOf("/");
+  const rawUser = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
   try {
-    return decodeURIComponent(route.slice(3)).trim() || null;
+    return decodeURIComponent(rawUser).trim() || null;
   } catch {
-    return route.slice(3).trim() || null;
+    return rawUser.trim() || null;
   }
+}
+
+export function isProfileHistoryRoute(route) {
+  if (!route) return false;
+  if (route === "/profile/history") return true;
+  if (route.startsWith("/u/") && route.endsWith("/history")) {
+    const mid = route.slice(3, -8);
+    return mid.length > 0 && !mid.includes("/");
+  }
+  return false;
+}
+
+export function parseProfileHistoryUsername(route) {
+  if (route === "/profile/history") return null;
+  if (!isProfileHistoryRoute(route)) return null;
+  return parseProfileUsername(route);
 }
 
 export function profileRoute(username) {
   return `/u/${encodeURIComponent(username)}`;
+}
+
+export function profileHistoryRoute(username = null) {
+  if (!username) return "/profile/history";
+  return `/u/${encodeURIComponent(username)}/history`;
 }
 
 export function getLogicalRoute(pathname = window.location.pathname) {

@@ -6,7 +6,7 @@ import json
 import logging
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import settings
@@ -187,8 +187,16 @@ async def update_guest_nick_endpoint(
         raise HTTPException(status_code=err.status_code, detail=err.message) from err
 
 
-_catalog_cache_key: tuple[int, int] | None = None
+_catalog_cache_key: tuple[int, int, int] | None = None
 _catalog_cache_bytes: bytes | None = None
+_catalog_http_rev: int = 0
+
+
+def _invalidate_catalog_http_cache() -> None:
+    global _catalog_cache_key, _catalog_cache_bytes, _catalog_http_rev
+    _catalog_cache_key = None
+    _catalog_cache_bytes = None
+    _catalog_http_rev += 1
 
 
 @router.get("/catalog")
@@ -198,7 +206,8 @@ async def get_catalog(
 ) -> Response:
     global _catalog_cache_key, _catalog_cache_bytes
     version = int(radio_engine.catalog_version)
-    etag = f'W/"catalog-{version}"'
+    rev = _catalog_http_rev
+    etag = f'W/"catalog-{version}-{rev}"'
     if version > 0 and request.headers.get("if-none-match") == etag:
         return Response(
             status_code=304,
@@ -206,7 +215,7 @@ async def get_catalog(
         )
 
     bind_id = id(session.bind) if session.bind is not None else 0
-    cache_key = (bind_id, version)
+    cache_key = (bind_id, version, rev)
     if version > 0 and _catalog_cache_key == cache_key and _catalog_cache_bytes is not None:
         return Response(
             content=_catalog_cache_bytes,
@@ -244,12 +253,26 @@ async def get_catalog_anime_franchise(
     if not seed:
         raise HTTPException(status_code=404, detail="Тайтл не знайдено")
 
+    seed_title = seed.title_ua or seed.title
+    if seed.has_franchise is False:
+        return {
+            "animeId": seed.id,
+            "seedTitle": seed_title,
+            "hasFranchise": False,
+            "matchedAnimeIds": [seed.id],
+            "matchedCount": 1,
+            "totalInFranchise": 0,
+        }
+
     resolved_slug = (seed.hikka_slug or "").strip() or None
+    slug_updated = False
     if not resolved_slug and seed.mal_id is not None:
         basic = await fetch_hikka_anime(int(seed.mal_id))
         resolved_slug = (basic.get("hikkaSlug") or "").strip() if basic else None
+        if resolved_slug and not seed.hikka_slug:
+            seed.hikka_slug = resolved_slug
+            slug_updated = True
 
-    seed_title = seed.title_ua or seed.title
     if not resolved_slug:
         return {
             "animeId": seed.id,
@@ -272,6 +295,10 @@ async def get_catalog_anime_franchise(
     franchise_items = res.get("items") or []
     has_franchise = bool(res.get("hasFranchise")) and len(franchise_items) > 0
     if not has_franchise:
+        if seed.has_franchise is not False or slug_updated:
+            seed.has_franchise = False
+            await session.commit()
+            _invalidate_catalog_http_cache()
         return {
             "animeId": seed.id,
             "seedTitle": seed_title,
@@ -315,6 +342,20 @@ async def get_catalog_anime_franchise(
 
     if seed.id not in seen_ids:
         matched_ids.insert(0, seed.id)
+
+    db_changed = slug_updated or seed.has_franchise is not True
+    seed.has_franchise = True
+    if matched_ids:
+        upd_res = await session.execute(
+            update(Anime)
+            .where(Anime.id.in_(matched_ids), Anime.has_franchise.is_not(True))
+            .values(has_franchise=True)
+        )
+        if (upd_res.rowcount or 0) > 0:
+            db_changed = True
+    if db_changed:
+        await session.commit()
+        _invalidate_catalog_http_cache()
 
     return {
         "animeId": seed.id,

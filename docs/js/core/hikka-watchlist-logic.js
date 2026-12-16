@@ -1,6 +1,45 @@
 /** Pure domain helpers for Hikka watchlist sync prompts, status labels, and user preference rules. */
 
 export const HIKKA_WATCHLIST_MODES = ["always", "ask", "never"];
+export const HIKKA_PROMPT_STYLES = ["compact", "full"];
+export const HIKKA_PROMPT_STYLE_STORAGE_KEY = "sakuradio:hikka-prompt-style";
+
+export const HIKKA_PROMPT_STYLE_OPTIONS = [
+  {
+    id: "compact",
+    label: "Компактна картка (D)",
+    hint: "Ненав'язлива плаваюча картка в куті над плеєром із розгортуваним описом та кнопкою розгортання.",
+  },
+  {
+    id: "full",
+    label: "Повна кіноафіша (B)",
+    hint: "Велика центрована картка з банером із постера, характеристиками й повним описом тайтлу.",
+  },
+];
+
+export function normalizeHikkaPromptStyle(raw) {
+  const cleaned = String(raw || "").trim().toLowerCase();
+  return HIKKA_PROMPT_STYLES.includes(cleaned) ? cleaned : "compact";
+}
+
+export function getHikkaPromptStyle() {
+  try {
+    if (typeof localStorage !== "undefined") {
+      return normalizeHikkaPromptStyle(localStorage.getItem(HIKKA_PROMPT_STYLE_STORAGE_KEY));
+    }
+  } catch {}
+  return "compact";
+}
+
+export function setHikkaPromptStyle(style) {
+  const norm = normalizeHikkaPromptStyle(style);
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(HIKKA_PROMPT_STYLE_STORAGE_KEY, norm);
+    }
+  } catch {}
+  return norm;
+}
 
 export const HIKKA_WATCHLIST_MODE_OPTIONS = [
   {
@@ -90,11 +129,13 @@ export function buildHikkaWatchlistPromptCopy(checkResult, track) {
     return {
       mode: "prompt_resume",
       heading: animeTitle,
+      compactHeading: curStatus === "dropped" ? "Відновити кинутий тайтл?" : "Відновити перегляд?",
       promptText:
         curStatus === "dropped"
           ? `Тайтл зараз у списку «Кинуто»${progress ? ` (${progress})` : ""} на ${hikkaHandle}. Відновити перегляд?`
           : `Тайтл зараз у списку «Відкладено»${progress ? ` (${progress})` : ""} на ${hikkaHandle}. Відновити перегляд?`,
       primaryLabel: "Відновити перегляд",
+      compactPrimaryLabel: "Відновити",
       secondaryLabel: "Не зараз",
       targetStatus: "watching",
       statusBadge: badgeText,
@@ -106,8 +147,10 @@ export function buildHikkaWatchlistPromptCopy(checkResult, track) {
   return {
     mode: "prompt_plan",
     heading: animeTitle,
+    compactHeading: "Додати тайтл у «Заплановано»?",
     promptText: `Додати «${animeTitle}» у «Заплановано» на ваш акаунт Hikka (${hikkaHandle})?`,
     primaryLabel: "Запланувати на Hikka",
+    compactPrimaryLabel: "Запланувати",
     secondaryLabel: "Не зараз",
     targetStatus: "planned",
     statusBadge: null,

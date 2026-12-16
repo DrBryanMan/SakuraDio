@@ -11,10 +11,15 @@ const PRESENCE_RANK = {
   offline: 2,
 };
 
-export function filterAndSortUsers(users, { query = "", sortBy = "orders" } = {}) {
+export function filterAndSortUsers(
+  users,
+  { query = "", sortBy = "orders", onlyFollowing = false, followingIds = null } = {},
+) {
   const needle = normalizeQuery(query);
+  const followingSet = followingIds instanceof Set ? followingIds : new Set(followingIds || []);
   const filtered = (users || []).filter((u) => {
     if (!u) return false;
+    if (onlyFollowing && !followingSet.has(u.id)) return false;
     if (!needle) return true;
     return (
       normalizeQuery(u.username).includes(needle) ||

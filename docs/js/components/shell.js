@@ -51,6 +51,8 @@ import { openChatModal } from "./chat-modal.js";
 import { openYtmVersionModal } from "./ytm-version-modal.js";
 import { mountPlayerVisualizer } from "./visualizer.js";
 import { createHolidayCountdownEl, createSnowcapEl } from "./holiday.js";
+import { createNotificationBellButton } from "./notification-center.js";
+import { isDocumentPiPSupported, isPiPOpen, onPiPStateChange, togglePiPPlayer } from "./pip-player.js";
 import { renderMetaLinks } from "./anime-cards.js";
 import { showToast } from "./toast.js";
 
@@ -321,6 +323,7 @@ function renderTitleBar() {
             )
           : null,
       ),
+      createNotificationBellButton(),
     ),
   );
 }
@@ -1216,8 +1219,8 @@ function updateFloatingPlayerQueue() {
         h(
           "div",
           { class: "vote fp-queue-vote", title: `Голосували: ${voterNames}` },
-          h("span", { class: "num mono" }, String(item.votesCount)),
           voteBtn,
+          h("span", { class: "num mono" }, String(item.votesCount)),
         ),
       );
     }),
@@ -1409,6 +1412,28 @@ function mountFloatingPlayerBar() {
     onclick: () => toggleListening(),
   });
 
+  let fpPipBtn = null;
+  if (isDocumentPiPSupported()) {
+    fpPipBtn = h(
+      "button",
+      {
+        type: "button",
+        class: `btn subtle icon-only sm fp-pip-btn${isPiPOpen() ? " is-active" : ""}`,
+        title: "Відкріпити міні-плеєр поверх вікон (Picture-in-Picture)",
+        "aria-label": "Плаваюче вікно плеєра",
+        "aria-pressed": String(isPiPOpen()),
+        onclick: () => togglePiPPlayer(),
+      },
+      icon("pip", "sm"),
+    );
+    onPiPStateChange((open) => {
+      if (!fpPipBtn) return;
+      fpPipBtn.classList.toggle("is-active", open);
+      fpPipBtn.setAttribute("aria-pressed", String(open));
+      fpPipBtn.title = open ? "Закрити плаваюче вікно плеєра" : "Відкріпити міні-плеєр поверх вікон (Picture-in-Picture)";
+    });
+  }
+
   const vizCrownSlot = h("div", { class: "fp-viz-crown", "aria-hidden": "true" });
   const vizBgSlot = h("div", { class: "fp-viz-bg", "aria-hidden": "true" });
   const vizScrim = h("div", { class: "fp-viz-scrim", "aria-hidden": "true" });
@@ -1428,6 +1453,7 @@ function mountFloatingPlayerBar() {
       h("div", { class: "fp-vol" }, fpVolBtn, fpVolSlider),
       fpFavSlot,
       fpPersonalSlot,
+      fpPipBtn,
       fpPlayBtn,
       fpAdminSlot,
     ),
@@ -1827,6 +1853,9 @@ export function initShell() {
   subscribe("chatUnread", () => {
     renderTitleBar();
     renderNavPane();
+  });
+  subscribe("notifications", () => {
+    renderTitleBar();
   });
   onThemeChange((info) => {
     if (!info?.changed || info.changed === "scheme" || info.changed === "holidayMode") renderNavPane();

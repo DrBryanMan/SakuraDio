@@ -4,13 +4,24 @@ import { initConfig } from "./core/config.js";
 import { injectIconSprite } from "./core/icons.js";
 import { enforceAccentHueAccess, initThemeSync } from "./core/theme.js";
 import { exchangeHikkaOAuth, fetchCatalog, fetchSession } from "./core/api.js";
-import { initRouter, navigate, parseArtistId, parsePlaylistId, parseProfileUsername } from "./core/router.js";
+import {
+  initRouter,
+  isProfileHistoryRoute,
+  navigate,
+  parseArtistId,
+  parsePlaylistId,
+  parseProfileHistoryUsername,
+  parseProfileUsername,
+} from "./core/router.js";
 import { initAudioPlayer } from "./core/audio.js";
+import { initNotifications } from "./core/notifications.js";
+import { initPwaAndMediaSession } from "./core/pwa.js";
 import { connectWs } from "./core/ws.js";
 import { hasPremiumAccess, store, subscribe } from "./core/store.js";
 import { h, icon } from "./core/dom.js";
 import { initShell } from "./components/shell.js";
 import { initHolidayDecor } from "./components/holiday.js";
+import { initProfileHovercard } from "./components/profile-hovercard.js";
 import { openAuthDialog } from "./components/auth-dialog.js";
 import { hikkaIcon } from "./components/hikka-icon.js";
 import { showToast } from "./components/toast.js";
@@ -25,6 +36,7 @@ const viewLoaders = {
   visualizerSettings: () => import("./views/visualizer-settings.js").then((m) => m.mountVisualizerSettingsView),
   timerSettings: () => import("./views/timer-settings.js").then((m) => m.mountTimerSettingsView),
   profile: () => import("./views/profile.js").then((m) => m.mountProfileView),
+  profileHistory: () => import("./views/profile-history.js").then((m) => m.mountProfileHistoryView),
   artist: () => import("./views/artist.js").then((m) => m.mountArtistView),
   users: () => import("./views/users.js").then((m) => m.mountUsersView),
   playlists: () => import("./views/playlists.js").then((m) => m.mountPlaylistsView),
@@ -104,7 +116,10 @@ async function mountActiveRoute() {
 
   let loader;
   let extraArg;
-  if (route === "/profile") {
+  if (isProfileHistoryRoute(route)) {
+    loader = viewLoaders.profileHistory;
+    extraArg = parseProfileHistoryUsername(route);
+  } else if (route === "/profile") {
     loader = viewLoaders.profile;
     extraArg = null;
   } else if (route.startsWith("/u/")) {
@@ -192,8 +207,11 @@ async function bootstrap() {
   const showReferralRegistration = Boolean(referralCode && !store.session.user && !store.session.isAdmin && store.route !== "/auth/hikka");
   if (showReferralRegistration) localStorage.setItem("sakuradio:referral-code", referralCode);
   initAudioPlayer();
+  initNotifications();
+  initPwaAndMediaSession();
   initShell();
   initHolidayDecor();
+  initProfileHovercard();
 
   const authErr = new URLSearchParams(window.location.search).get("auth_error");
   if (authErr) {

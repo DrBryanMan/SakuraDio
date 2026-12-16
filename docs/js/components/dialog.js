@@ -143,3 +143,60 @@ export function openConfirmDialog({
     });
   });
 }
+
+/** Accessible mobile/overflow action sheet built on native <dialog closedby="any">. */
+export function openActionSheetDialog({ title, subtitle = "", items = [] }) {
+  const visibleItems = items.filter(Boolean);
+  if (!visibleItems.length) return null;
+  let dlg = null;
+
+  const renderItemContent = (item) => [
+    item.icon ? icon(item.icon, "sm") : null,
+    h(
+      "span",
+      { class: "pl-sheet-item-text" },
+      h("span", { class: "pl-sheet-item-label" }, item.label),
+      item.hint ? h("small", { class: "pl-sheet-item-hint" }, item.hint) : null,
+    ),
+  ];
+
+  const list = h(
+    "div",
+    { class: "pl-action-sheet-list" },
+    ...visibleItems.map((item) =>
+      item.href
+        ? h(
+            "a",
+            {
+              href: item.href,
+              target: "_blank",
+              rel: "noopener noreferrer",
+              class: `btn subtle pl-sheet-item${item.danger ? " is-danger" : ""}`,
+              onclick: () => dlg?.close("action"),
+            },
+            ...renderItemContent(item),
+          )
+        : h(
+            "button",
+            {
+              type: "button",
+              class: `btn subtle pl-sheet-item${item.danger ? " is-danger" : ""}`,
+              disabled: Boolean(item.disabled),
+              onclick: () => {
+                dlg?.close("action");
+                item.onClick?.();
+              },
+            },
+            ...renderItemContent(item),
+          ),
+    ),
+  );
+
+  dlg = openFluentDialog({
+    title,
+    subtitle,
+    closedby: "any",
+    body: [list],
+  });
+  return dlg;
+}

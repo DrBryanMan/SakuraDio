@@ -13,8 +13,25 @@ import { createPlaylistAddButton } from "./playlist-picker.js";
 import { createPreviewButton, stopTrackPreview } from "../core/preview.js";
 import { openOrderDialog, quickOrderTrack } from "./order-dialog.js";
 import { createPersonalTrackActions, renderMetaLinks, tickCooldownBadges } from "./anime-cards.js";
+import { showToast } from "./toast.js";
+
+const VIEW_MODE_KEY = "sakuradio.searchViewMode";
 
 let openModalRef = null;
+
+function loadSearchViewMode() {
+  try {
+    const raw = localStorage.getItem(VIEW_MODE_KEY);
+    if (raw === "list" || raw === "grid") return raw;
+  } catch {}
+  return "grid";
+}
+
+function saveSearchViewMode(mode) {
+  try {
+    localStorage.setItem(VIEW_MODE_KEY, mode);
+  } catch {}
+}
 
 function availabilityLabel(avail) {
   switch (avail.status) {
@@ -39,6 +56,23 @@ function availabilityLabel(avail) {
   }
 }
 
+function availabilityErrorText(avail) {
+  switch (avail.status) {
+    case "playing":
+      return t.availability.playing;
+    case "queued":
+      return t.availability.queued;
+    case "cooldown":
+      return t.availability.errCooldown;
+    case "animeCooldown":
+      return t.availability.errAnimeCooldown;
+    case "busy":
+      return t.availability.busy;
+    default:
+      return t.availability.unavailable;
+  }
+}
+
 function typeChipClass(type) {
   if (type === "OP") return "type-chip op";
   if (type === "ED") return "type-chip ed";
@@ -49,8 +83,12 @@ function typeChipClass(type) {
 export function openSearchModal() {
   if (openModalRef) return;
 
+  let viewMode = loadSearchViewMode(); // "grid" | "list"
+  let typeFilter = "ALL"; // "ALL" | "OP" | "ED" | "OST"
+  let onlyAvailable = false;
+
   const dialog = h("dialog", {
-    class: "content-dialog wide",
+    class: "content-dialog wide search-modal-dialog",
     closedby: "any",
     "aria-label": "Пошук по каталогу",
   });
@@ -71,25 +109,143 @@ export function openSearchModal() {
 
   const input = h("input", {
     type: "search",
-    class: "textbox",
+    class: "search-input",
     placeholder: t.search.placeholder,
     "aria-label": t.search.placeholder,
     autofocus: true,
   });
 
-  const counterEl = h("p", null, "↑↓ навігація · Enter — швидке замовлення");
+  const filtersEl = h("div", { class: "search-filters" });
   const anchorsEl = h("nav", {
     class: "search-anchors",
     "aria-label": "Швидкий перехід по розділах",
     hidden: true,
   });
   const resultsEl = h("div", { class: "search-results" });
+  const footerEl = h("div", { class: "search-footer" });
+  const viewSwitchEl = h("div", {
+    class: "search-view-switch",
+    role: "group",
+    "aria-label": "Режим відображення",
+  });
 
   let flatTracks = [];
   let selectedIdx = -1;
   let renderedSections = [];
 
   const close = () => dialog.close();
+
+  const isTwoColGrid = () =>
+    viewMode === "grid" && (typeof window === "undefined" || window.innerWidth > 720);
+
+  const renderViewSwitch = () => {
+    viewSwitchEl.replaceChildren(
+      h(
+        "button",
+        {
+          type: "button",
+          class: `search-view-btn${viewMode === "list" ? " is-active" : ""}`,
+          "aria-pressed": String(viewMode === "list"),
+          title: "Компактний список",
+          onclick: () => {
+            if (viewMode === "list") return;
+            viewMode = "list";
+            saveSearchViewMode(viewMode);
+            renderViewSwitch();
+            renderFooter();
+            renderResults();
+          },
+        },
+        icon("viewList", "sm"),
+        h("span", { class: "search-view-label" }, "Список"),
+      ),
+      h(
+        "button",
+        {
+          type: "button",
+          class: `search-view-btn${viewMode === "grid" ? " is-active" : ""}`,
+          "aria-pressed": String(viewMode === "grid"),
+          title: "Сітка карток",
+          onclick: () => {
+            if (viewMode === "grid") return;
+            viewMode = "grid";
+            saveSearchViewMode(viewMode);
+            renderViewSwitch();
+            renderFooter();
+            renderResults();
+          },
+        },
+        icon("viewCompact", "sm"),
+        h("span", { class: "search-view-label" }, "Сітка"),
+      ),
+    );
+  };
+
+  const renderFooter = () => {
+    const keys =
+      viewMode === "grid"
+        ? [h("kbd", { class: "search-kbd" }, "↑"), h("kbd", { class: "search-kbd" }, "↓"), h("kbd", { class: "search-kbd" }, "←"), h("kbd", { class: "search-kbd" }, "→")]
+        : [h("kbd", { class: "search-kbd" }, "↑"), h("kbd", { class: "search-kbd" }, "↓")];
+    footerEl.replaceChildren(
+      h(
+        "div",
+        { class: "search-footer-keys" },
+        h("span", { class: "search-footer-group" }, ...keys, viewMode === "grid" ? " сітка" : " навігація"),
+        h("span", { class: "search-footer-group" }, h("kbd", { class: "search-kbd" }, "Enter"), " замовити"),
+        h("span", { class: "search-footer-group search-footer-esc" }, h("kbd", { class: "search-kbd" }, "Esc"), " закрити"),
+      ),
+    );
+  };
+
+  const renderFilters = () => {
+    const typeOptions = [
+      ["ALL", "Усі"],
+      ["OP", "OP"],
+      ["ED", "ED"],
+      ["OST", "OST"],
+    ];
+    filtersEl.replaceChildren(
+      h(
+        "div",
+        { class: "search-filter-pills" },
+        ...typeOptions.map(([val, label]) =>
+          h(
+            "button",
+            {
+              type: "button",
+              class: `search-filter-pill${typeFilter === val ? " is-on" : ""}`,
+              "aria-pressed": String(typeFilter === val),
+              onclick: () => {
+                if (typeFilter === val) return;
+                typeFilter = val;
+                selectedIdx = 0;
+                resultsEl.scrollTop = 0;
+                renderResults();
+              },
+            },
+            label,
+          ),
+        ),
+        h("span", { class: "search-filter-sep", "aria-hidden": "true" }),
+        h(
+          "button",
+          {
+            type: "button",
+            class: `search-filter-pill${onlyAvailable ? " is-on" : ""}`,
+            "aria-pressed": String(onlyAvailable),
+            onclick: () => {
+              onlyAvailable = !onlyAvailable;
+              selectedIdx = 0;
+              resultsEl.scrollTop = 0;
+              renderResults();
+            },
+          },
+          "Тільки доступні",
+        ),
+      ),
+      viewSwitchEl,
+    );
+  };
 
   const setActiveAnchor = (secId) => {
     anchorsEl.querySelectorAll(".search-anchor-btn").forEach((btn) => {
@@ -113,13 +269,13 @@ export function openSearchModal() {
     { passive: true },
   );
 
-  const renderTrackCard = (track, flatIdx, nowMs) => {
-    const avail = getTrackAvailability(track, store.radio, nowMs);
-    const reqCount = Number(store.radio.stats?.trackRequestCounts?.[track.id] || 0);
+  const buildOrderButton = (track, avail, { full = false } = {}) => {
     const labelText = availabilityLabel(avail);
     const isTrackCd = avail.status === "cooldown";
     const isAnimeCd = avail.status === "animeCooldown";
     const isCooldown = isTrackCd || isAnimeCd;
+    const isPlaying = avail.status === "playing";
+    const isQueued = avail.status === "queued";
     const cdDataset = isTrackCd
       ? { trackCd: track.id }
       : isAnimeCd
@@ -129,43 +285,25 @@ export function openSearchModal() {
       ? t.availability.errCooldown
       : isAnimeCd
       ? t.availability.errAnimeCooldown
+      : !avail.canOrder
+      ? availabilityErrorText(avail)
       : undefined;
 
-    let statusBadge = null;
-    if (isCooldown) {
-      statusBadge = h(
-        "span",
-        {
-          class: "badge caution num",
-          dataset: cdDataset,
-          title: cdTitle,
-        },
-        icon("history", "sm"),
-        h("span", { class: "cd-val" }, labelText),
-      );
-    } else if (avail.status !== "available") {
-      statusBadge = h(
-        "span",
-        {
-          class: `badge ${
-            avail.status === "playing"
-              ? "accent"
-              : avail.status === "unavailable"
-              ? "critical"
-              : "caution"
-          }`,
-        },
-        labelText,
-      );
-    }
+    const statusClass = avail.canOrder
+      ? "is-orderable"
+      : isCooldown
+      ? "search-btn-cd num"
+      : isPlaying
+      ? "search-btn-playing"
+      : isQueued
+      ? "search-btn-queued"
+      : "";
 
-    const posterEl = createPosterEl(track.animePoster, track.animeTitle, "thumb poster");
-
-    const orderBtn = h(
+    return h(
       "button",
       {
         type: "button",
-        class: `btn sm ${avail.canOrder ? "accent" : ""}${isCooldown ? " num" : ""}`,
+        class: `btn sm search-order-btn ${statusClass}${full ? " is-full" : ""}`.trim(),
         disabled: !avail.canOrder,
         dataset: cdDataset,
         title: cdTitle,
@@ -175,16 +313,24 @@ export function openSearchModal() {
           quickOrderTrack(track);
         },
       },
-      avail.canOrder ? icon("add", "sm") : isCooldown ? icon("history", "sm") : null,
+      avail.canOrder
+        ? icon("add", "sm")
+        : isCooldown
+        ? icon("history", "sm")
+        : isPlaying
+        ? icon("radio", "sm")
+        : null,
       isCooldown ? h("span", { class: "cd-val" }, labelText) : labelText,
     );
+  };
 
-    const dedBtn = avail.canOrder
+  const buildDedicationButton = (track, avail, { subtle = false } = {}) =>
+    avail.canOrder
       ? h(
           "button",
           {
             type: "button",
-            class: "btn sm icon-only",
+            class: `btn sm ${subtle ? "subtle " : ""}icon-only`,
             title: t.availability.orderWithDedication,
             "aria-label": t.availability.orderWithDedication,
             onclick: (e) => {
@@ -197,6 +343,15 @@ export function openSearchModal() {
         )
       : null;
 
+  const renderTrackCard = (track, flatIdx, nowMs) => {
+    const avail = getTrackAvailability(track, store.radio, nowMs);
+    const reqCount = Number(store.radio.stats?.trackRequestCounts?.[track.id] || 0);
+    const isTrackCd = avail.status === "cooldown";
+    const personalBtns = createPersonalTrackActions(track, { size: "sm" });
+    const dedBtn = buildDedicationButton(track, avail);
+    const orderBtn = buildOrderButton(track, avail, { full: false });
+    const hasMetaTags = Boolean(track.typeLabel || reqCount > 0);
+
     return h(
       "article",
       {
@@ -205,18 +360,29 @@ export function openSearchModal() {
         }`,
         dataset: { flatIdx: String(flatIdx) },
         onmouseenter: () => {
+          if (selectedIdx === flatIdx) return;
           selectedIdx = flatIdx;
-          updateActiveHighlight();
+          updateActiveHighlight({ scroll: false });
         },
       },
       h(
         "div",
         { class: "search-card-top" },
-        posterEl,
+        createPosterEl(track.animePoster, track.animeTitle, "thumb poster"),
         h(
           "div",
           { class: "row-main" },
-          h("strong", { title: track.title }, track.title),
+          h(
+            "div",
+            { class: "search-card-head" },
+            h("strong", { title: track.title }, track.title),
+            h(
+              "div",
+              { class: "search-card-util" },
+              createFavoriteButton(track, { size: "sm" }),
+              createPlaylistAddButton(track, { size: "sm" }),
+            ),
+          ),
           h(
             "small",
             { title: `${track.artistDisplay} · ${track.animeTitle}` },
@@ -226,31 +392,103 @@ export function openSearchModal() {
       ),
       h(
         "div",
-        { class: "search-card-tags" },
-        track.typeLabel ? h("span", { class: typeChipClass(track.type) }, track.typeLabel) : null,
-        statusBadge,
-        reqCount > 0 ? h("span", { class: "badge" }, `${reqCount}×`) : null,
-      ),
-      h(
-        "div",
         { class: "search-card-actions" },
-        ...createPersonalTrackActions(track, { size: "sm" }),
-        orderBtn,
-        createPreviewButton(track, { size: "sm" }),
-        dedBtn,
-        createFavoriteButton(track, { size: "sm" }),
-        createPlaylistAddButton(track, { size: "sm" }),
+        hasMetaTags
+          ? h(
+              "div",
+              { class: "search-card-tags" },
+              track.typeLabel ? h("span", { class: typeChipClass(track.type) }, track.typeLabel) : null,
+              reqCount > 0 ? h("span", { class: "badge num" }, `${reqCount}×`) : null,
+            )
+          : null,
+        hasMetaTags ? h("span", { class: "search-actions-sep", "aria-hidden": "true" }) : null,
+        h(
+          "div",
+          { class: "search-card-controls" },
+          createPreviewButton(track, { size: "sm" }),
+          orderBtn,
+          dedBtn,
+          personalBtns.length ? h("span", { class: "search-actions-sep", "aria-hidden": "true" }) : null,
+          ...personalBtns,
+        ),
       ),
     );
   };
 
-  const updateActiveHighlight = () => {
-    resultsEl.querySelectorAll(".search-card").forEach((card) => {
-      const idx = Number(card.dataset.flatIdx);
-      card.classList.toggle("is-active", idx === selectedIdx);
+  const renderTrackRow = (track, flatIdx, nowMs) => {
+    const avail = getTrackAvailability(track, store.radio, nowMs);
+    const reqCount = Number(store.radio.stats?.trackRequestCounts?.[track.id] || 0);
+    const isTrackCd = avail.status === "cooldown";
+    const personalBtns = createPersonalTrackActions(track, { size: "sm" });
+    const dedBtn = buildDedicationButton(track, avail, { subtle: true });
+    const orderBtn = buildOrderButton(track, avail, { full: false });
+
+    return h(
+      "article",
+      {
+        class: `search-row${flatIdx === selectedIdx ? " is-active" : ""}${isTrackCd ? " is-played-cooldown" : ""}${
+          !avail.canOrder ? " is-disabled" : ""
+        }`,
+        dataset: { flatIdx: String(flatIdx) },
+        onmouseenter: () => {
+          if (selectedIdx === flatIdx) return;
+          selectedIdx = flatIdx;
+          updateActiveHighlight({ scroll: false });
+        },
+      },
+      createPosterEl(track.animePoster, track.animeTitle, "thumb poster"),
+      h(
+        "div",
+        { class: "row-main" },
+        h(
+          "div",
+          { class: "search-row-title" },
+          h("strong", { title: track.title }, track.title),
+          track.typeLabel ? h("span", { class: typeChipClass(track.type) }, track.typeLabel) : null,
+          reqCount > 0 ? h("span", { class: "badge num" }, `${reqCount}×`) : null,
+        ),
+        h(
+          "small",
+          { title: `${track.artistDisplay} · ${track.animeTitle}` },
+          renderMetaLinks(track, { onNavigate: close }),
+        ),
+      ),
+      h(
+        "div",
+        { class: "search-row-actions" },
+        h(
+          "div",
+          { class: "search-row-secondary" },
+          ...personalBtns,
+          createFavoriteButton(track, { size: "sm" }),
+          createPlaylistAddButton(track, { size: "sm" }),
+          dedBtn,
+        ),
+        createPreviewButton(track, { size: "sm" }),
+        orderBtn,
+      ),
+    );
+  };
+
+  const updateActiveHighlight = ({ scroll = true } = {}) => {
+    resultsEl.querySelectorAll("[data-flat-idx]").forEach((item) => {
+      const idx = Number(item.dataset.flatIdx);
+      item.classList.toggle("is-active", idx === selectedIdx);
     });
-    const active = resultsEl.querySelector(".search-card.is-active");
-    active?.scrollIntoView({ block: "nearest" });
+    if (scroll) {
+      const active = resultsEl.querySelector("[data-flat-idx].is-active");
+      active?.scrollIntoView({ block: "nearest" });
+    }
+  };
+
+  const applyFilters = (tracks, nowMs) => {
+    if (!tracks?.length) return [];
+    if (typeFilter === "ALL" && !onlyAvailable) return tracks;
+    return tracks.filter((tr) => {
+      if (typeFilter !== "ALL" && tr.type !== typeFilter) return false;
+      if (onlyAvailable && !getTrackAvailability(tr, store.radio, nowMs).canOrder) return false;
+      return true;
+    });
   };
 
   const renderResults = () => {
@@ -265,13 +503,16 @@ export function openSearchModal() {
     renderedSections = [];
     resultsEl.replaceChildren();
 
-    const addSection = (id, title, list) => {
+    const addSection = (id, title, rawList) => {
+      const list = applyFilters(rawList, nowMs);
       if (!list.length) return;
-      const grid = h("div", { class: "search-grid" });
+      const container = h("div", { class: viewMode === "list" ? "search-list" : "search-grid" });
       for (const tr of list) {
         const idx = flatTracks.length;
         flatTracks.push(tr);
-        grid.appendChild(renderTrackCard(tr, idx, nowMs));
+        container.appendChild(
+          viewMode === "list" ? renderTrackRow(tr, idx, nowMs) : renderTrackCard(tr, idx, nowMs),
+        );
       }
       const sectionEl = h(
         "section",
@@ -282,32 +523,35 @@ export function openSearchModal() {
           h("h2", null, title),
           h("small", { class: "num" }, String(list.length)),
         ),
-        grid,
+        container,
       );
       resultsEl.appendChild(sectionEl);
       renderedSections.push({ id, title, count: list.length, el: sectionEl });
     };
 
+    const hasActiveFilters = typeFilter !== "ALL" || onlyAvailable;
+    renderFilters();
+
     if (res.mode === "popular") {
-      counterEl.textContent = `${t.search.popularTitle} · ↑↓ навігація · Enter замовити`;
-      if (!res.popular.length) {
+      addSection("popular", t.search.popularTitle, res.popular);
+      if (!flatTracks.length) {
         resultsEl.appendChild(
-          h("div", { class: "empty" }, icon("music"), h("p", null, t.search.noPopular)),
+          h(
+            "div",
+            { class: "empty" },
+            icon(hasActiveFilters ? "search" : "music"),
+            h("p", null, hasActiveFilters ? t.search.nothingFound : t.search.noPopular),
+          ),
         );
-      } else {
-        addSection("popular", t.search.popularTitle, res.popular);
       }
     } else {
-      const label = res.totalMatches > 0 ? t.search.matchesCount(res.totalMatches) : t.search.nothingFound;
-      counterEl.textContent = `${label} · ↑↓ навігація · Enter замовити`;
-      if (!res.matches.length) {
+      addSection("matches", t.search.sectionMatches, res.matches);
+      addSection("artist", t.search.sectionSameArtist, res.sameArtist);
+      addSection("anime", t.search.sectionSameAnime, res.sameAnime);
+      if (!flatTracks.length) {
         resultsEl.appendChild(
           h("div", { class: "empty" }, icon("search"), h("p", null, t.search.nothingFound)),
         );
-      } else {
-        addSection("matches", t.search.sectionMatches, res.matches);
-        addSection("artist", t.search.sectionSameArtist, res.sameArtist);
-        addSection("anime", t.search.sectionSameAnime, res.sameAnime);
       }
     }
 
@@ -339,6 +583,7 @@ export function openSearchModal() {
     }
 
     if (selectedIdx >= flatTracks.length) selectedIdx = flatTracks.length ? 0 : -1;
+    if (selectedIdx >= 0) updateActiveHighlight({ scroll: false });
   };
 
   const debouncedRender = debounce(() => {
@@ -349,30 +594,57 @@ export function openSearchModal() {
 
   input.addEventListener("input", debouncedRender);
   input.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowDown" && flatTracks.length) {
+    if (!flatTracks.length) return;
+    const cols = isTwoColGrid() ? 2 : 1;
+
+    if (e.key === "ArrowDown") {
       e.preventDefault();
-      selectedIdx = (selectedIdx + 1) % flatTracks.length;
+      if (selectedIdx < 0) selectedIdx = 0;
+      else if (selectedIdx + cols < flatTracks.length) selectedIdx += cols;
+      else selectedIdx = selectedIdx % cols;
       updateActiveHighlight();
-    } else if (e.key === "ArrowUp" && flatTracks.length) {
+    } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      selectedIdx = (selectedIdx - 1 + flatTracks.length) % flatTracks.length;
+      if (selectedIdx < 0) selectedIdx = flatTracks.length - 1;
+      else if (selectedIdx - cols >= 0) selectedIdx -= cols;
+      else {
+        const col = selectedIdx % cols;
+        const lastInCol = flatTracks.length - 1 - ((flatTracks.length - 1 - col + cols) % cols);
+        selectedIdx = Math.max(0, lastInCol);
+      }
+      updateActiveHighlight();
+    } else if (cols > 1 && input.value.length === 0 && e.key === "ArrowRight") {
+      e.preventDefault();
+      selectedIdx = selectedIdx < 0 ? 0 : (selectedIdx + 1) % flatTracks.length;
+      updateActiveHighlight();
+    } else if (cols > 1 && input.value.length === 0 && e.key === "ArrowLeft") {
+      e.preventDefault();
+      selectedIdx = selectedIdx < 0 ? flatTracks.length - 1 : (selectedIdx - 1 + flatTracks.length) % flatTracks.length;
       updateActiveHighlight();
     } else if (e.key === "Enter" && selectedIdx >= 0 && flatTracks[selectedIdx]) {
       e.preventDefault();
       const target = flatTracks[selectedIdx];
+      const avail = getTrackAvailability(target, store.radio, getServerNowMs());
+      if (!avail.canOrder) {
+        showToast(availabilityErrorText(avail), "info");
+        return;
+      }
       close();
       quickOrderTrack(target);
     }
   });
 
+  renderViewSwitch();
+  renderFooter();
+
   dialog.append(
     h(
       "div",
-      { class: "dialog-body" },
+      { class: "dialog-body search-modal-body" },
       h(
         "div",
-        { class: "dialog-head" },
-        h("div", { style: { flex: "1" } }, h("h1", null, "Замовити трек"), counterEl),
+        { class: "dialog-head search-modal-head" },
+        h("h1", null, "Замовити трек"),
         h(
           "button",
           {
@@ -384,9 +656,17 @@ export function openSearchModal() {
           icon("dismiss"),
         ),
       ),
-      h("div", { class: "textbox-wrap" }, input, icon("search")),
+      h(
+        "div",
+        { class: "search-input-wrap" },
+        icon("search", "sm"),
+        input,
+        h("kbd", { class: "search-kbd search-input-esc", "aria-hidden": "true" }, "Esc"),
+      ),
+      filtersEl,
       anchorsEl,
       resultsEl,
+      footerEl,
     ),
   );
 

@@ -6,9 +6,15 @@ import {
   applyGuestNickUpdateToMessages,
   isMessageMentioningUser,
   pruneFinishedOrderMessages,
+  shouldCountMessageAsUnread,
 } from "./chat-logic.js";
 import { applyGuestState, emit, getDisplayNick, store, subscribe } from "./store.js";
 import { applyHolidayTimerConfig, applyHolidayTimerStyle } from "./theme.js";
+import {
+  handleIncomingWsNotification,
+  isInAppNotificationToastsEnabled,
+  isNotificationKindEnabled,
+} from "./notifications.js";
 import { showToast } from "../components/toast.js";
 
 const MAX_CHAT_MESSAGES_IN_STORE = 150;
@@ -119,6 +125,10 @@ export function connectWs() {
       fetchSession();
       return;
     }
+    if (msg.type === "notification" && msg.notification) {
+      handleIncomingWsNotification(msg.notification);
+      return;
+    }
     if (msg.type === "hello") {
       if (typeof msg.serverTime === "number") {
         store.clockOffsetMs = msg.serverTime - Date.now();
@@ -171,7 +181,7 @@ export function connectWs() {
         if (store.chat.messages.length > MAX_CHAT_MESSAGES_IN_STORE) {
           store.chat.messages.splice(0, store.chat.messages.length - MAX_CHAT_MESSAGES_IN_STORE);
         }
-        if (store.chat.activeViewCount === 0 && !incoming.isMine) {
+        if (store.chat.activeViewCount === 0 && shouldCountMessageAsUnread(incoming)) {
           store.chat.unreadCount += 1;
           const mentionedMe = isMessageMentioningUser(incoming, {
             nick: getDisplayNick(),
@@ -179,7 +189,9 @@ export function connectWs() {
           });
           if (mentionedMe) {
             store.chat.unreadMentions += 1;
-            showToast(`@${incoming.nick} згадав(ла) вас у чаті`, "info");
+            if (isInAppNotificationToastsEnabled() && isNotificationKindEnabled("chat_mention")) {
+              showToast(`@${incoming.nick} згадав(ла) вас у чаті`, "info");
+            }
           }
           emit("chatUnread");
         }
@@ -310,8 +322,17 @@ export function sendWsMessage(payload) {
   return true;
 }
 
+const WS_REQUEST_DEDUPE_MS = 800;
+let lastTrackRequestKey = "";
+let lastTrackRequestAt = 0;
+
 export function wsRequestTrack({ trackId, nick, target = "", message = "", blossom = false }) {
-  return sendWsMessage({
+  const now = Date.now();
+  const key = `${trackId}::${Boolean(blossom)}`;
+  if (key === lastTrackRequestKey && now - lastTrackRequestAt < WS_REQUEST_DEDUPE_MS) {
+    return false;
+  }
+  const sent = sendWsMessage({
     type: "request",
     trackId,
     nick: nick || "Анонім",
@@ -319,6 +340,11 @@ export function wsRequestTrack({ trackId, nick, target = "", message = "", bloss
     message: message || null,
     blossom: Boolean(blossom),
   });
+  if (sent) {
+    lastTrackRequestKey = key;
+    lastTrackRequestAt = now;
+  }
+  return sent;
 }
 
 export function wsUnvote() {

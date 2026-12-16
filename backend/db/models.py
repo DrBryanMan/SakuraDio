@@ -39,6 +39,7 @@ class Anime(Base):
     score: Mapped[float | None] = mapped_column(Float, nullable=True)
     studio: Mapped[str | None] = mapped_column(String(200), nullable=True)
     genres_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    has_franchise: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
@@ -381,6 +382,18 @@ class User(Base):
     referral_rewarded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     avatar: Mapped[str | None] = mapped_column(Text, nullable=True)
     cover: Mapped[str | None] = mapped_column(Text, nullable=True)
+    bio: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    gender: Mapped[str | None] = mapped_column(String(16), nullable=True)  # male | female | None
+    social_links_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cover_preset: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    cover_layout: Mapped[str] = mapped_column(String(16), nullable=False, default="tall")  # classic | tall
+    pinned_track_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("tracks.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    showcase_anime_ids_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    profile_accent_hue: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    wall_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    privacy_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     hikka_reference: Mapped[str | None] = mapped_column(String(64), unique=True, index=True, nullable=True)
     hikka_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
     hikka_access_token_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -402,6 +415,36 @@ class User(Base):
     playlist_likes: Mapped[list[PlaylistLike]] = relationship(
         "PlaylistLike", back_populates="user", cascade="all, delete-orphan", passive_deletes=True
     )
+
+
+class UserFollow(Base):
+    __tablename__ = "user_follows"
+
+    follower_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    following_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ProfileWallPost(Base):
+    __tablename__ = "profile_wall_posts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    profile_user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    author_user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    text: Mapped[str] = mapped_column(String(300), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True, nullable=False
+    )
+
+    author: Mapped[User] = relationship("User", foreign_keys=[author_user_id])
 
 
 class RewardLedger(Base):
@@ -660,3 +703,63 @@ class GuestNickHistory(Base):
     )
 
     guest: Mapped[GuestProfile] = relationship("GuestProfile", back_populates="nick_history")
+
+
+class AchievementDefinition(Base):
+    __tablename__ = "achievement_definitions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    title: Mapped[str] = mapped_column(String(100), nullable=False)
+    description: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    category: Mapped[str] = mapped_column(String(32), nullable=False, default="radio", index=True)
+    icon: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    rarity: Mapped[str] = mapped_column(String(20), nullable=False, default="common")
+    is_secret: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft", index=True)  # draft | published | archived
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
+    trigger_mode: Mapped[str] = mapped_column(String(20), nullable=False, default="metric")  # metric | manual | custom
+    metric_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    condition_params_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    tiers_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class UserAchievement(Base):
+    __tablename__ = "user_achievements"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    achievement_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("achievement_definitions.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    progress: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    unlocked_tier: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    unlocked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_tier_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    granted_by_admin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class UserNotification(Base):
+    __tablename__ = "user_notifications"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String(32), nullable=False, default="system", index=True)
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    link: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    actor_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    actor_avatar: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    is_read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True, nullable=False
+    )

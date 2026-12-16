@@ -4,10 +4,13 @@ import { readFileSync } from "node:fs";
 
 import {
   ACHIEVEMENT_RARITIES,
+  ACHIEVEMENT_TIER_MATERIALS,
   computeAchievementProgress,
   filterAndSortAchievements,
   formatOwnersPct,
   formatUnlockedDate,
+  getTierMaterial,
+  isImageIconUrl,
   normalizeAchievementItem,
   normalizeRarity,
   resolveAchievementStatus,
@@ -75,6 +78,7 @@ import {
   isMessageMentioningUser,
   pruneFinishedOrderMessages,
   resolveOrderMessageLiveState,
+  shouldCountMessageAsUnread,
   shouldShowEmptyMentionState,
   splitTextWithMentions,
 } from "../../docs/js/core/chat-logic.js";
@@ -95,6 +99,7 @@ import {
   formatHikkaEpisodesProgress,
   formatHikkaWatchStatusLabel,
   getHikkaWatchlistModeMeta,
+  normalizeHikkaPromptStyle,
   normalizeHikkaWatchlistMode,
   resolveHikkaRuleOnSubmit,
   shouldRunHikkaFavoriteHook,
@@ -2095,18 +2100,42 @@ test("achievement-logic: status, progress, tiers, formatting, filtering, and sum
   assert.deepEqual(computeAchievementProgress({ progress: 0, target: 0, unlockedAt: 1700000000000 }), { current: 1, target: 1, pct: 100 });
   assert.deepEqual(computeAchievementProgress({ progress: 5, target: 10, isSecret: true }), { current: 0, target: 10, pct: 0 });
 
-  // Tier info & corner badge (Variant B3)
-  assert.deepEqual(resolveAchievementTierInfo({ tier: 3, maxTier: 3, unlockedAt: 1700000000000 }), {
+  // Tier info, 5-tier materials (Bronze -> Silver -> Gold -> Ruby -> Diamond), and SVG URL detection
+  assert.deepEqual(ACHIEVEMENT_TIER_MATERIALS, ["none", "bronze", "silver", "gold", "ruby", "diamond"]);
+  assert.equal(getTierMaterial(0), "none");
+  assert.equal(getTierMaterial(1), "bronze");
+  assert.equal(getTierMaterial(2), "silver");
+  assert.equal(getTierMaterial(3), "gold");
+  assert.equal(getTierMaterial(4), "ruby");
+  assert.equal(getTierMaterial(5), "diamond");
+  assert.equal(getTierMaterial(9), "diamond");
+
+  assert.equal(isImageIconUrl("/media/abc-123"), true);
+  assert.equal(isImageIconUrl("data:image/svg+xml;base64,PHN2Zz4="), true);
+  assert.equal(isImageIconUrl("icon:trophy"), false);
+  assert.equal(isImageIconUrl("🏆"), false);
+
+  assert.deepEqual(resolveAchievementTierInfo({ tier: 4, maxTier: 5, progress: 50, target: 100 }), {
     isTiered: true,
-    tier: 3,
-    maxTier: 3,
-    cornerBadge: "III",
+    tier: 4,
+    maxTier: 5,
+    tierMaterial: "ruby",
+    cornerBadge: "IV",
+    isMaxTier: false,
+  });
+  assert.deepEqual(resolveAchievementTierInfo({ tier: 5, maxTier: 5, unlockedAt: 1700000000000 }), {
+    isTiered: true,
+    tier: 5,
+    maxTier: 5,
+    tierMaterial: "diamond",
+    cornerBadge: "V",
     isMaxTier: true,
   });
   assert.deepEqual(resolveAchievementTierInfo({ tier: 0, maxTier: 3, progress: 0, target: 10 }), {
     isTiered: true,
     tier: 0,
     maxTier: 3,
+    tierMaterial: "none",
     cornerBadge: "0",
     isMaxTier: false,
   });
@@ -2114,6 +2143,7 @@ test("achievement-logic: status, progress, tiers, formatting, filtering, and sum
     isTiered: false,
     tier: 1,
     maxTier: 1,
+    tierMaterial: "onetime",
     cornerBadge: "★",
     isMaxTier: true,
   });
@@ -2209,6 +2239,9 @@ test("hikka watchlist logic formats modes, statuses, resume copy, and explicit r
   assert.equal(normalizeHikkaWatchlistMode("ALWAYS"), "always");
   assert.equal(normalizeHikkaWatchlistMode("never"), "never");
   assert.equal(normalizeHikkaWatchlistMode("unknown"), "ask");
+  assert.equal(normalizeHikkaPromptStyle("FULL"), "full");
+  assert.equal(normalizeHikkaPromptStyle("compact"), "compact");
+  assert.equal(normalizeHikkaPromptStyle("other"), "compact");
   assert.equal(getHikkaWatchlistModeMeta("always").label, "Завжди додавати");
   assert.equal(formatHikkaWatchStatusLabel("completed"), "Переглянуто");
   assert.equal(formatHikkaWatchStatusLabel("on_hold"), "Відкладено");
@@ -2234,6 +2267,8 @@ test("hikka watchlist logic formats modes, statuses, resume copy, and explicit r
   );
   assert.equal(planCopy.targetStatus, "planned");
   assert.equal(planCopy.primaryLabel, "Запланувати на Hikka");
+  assert.equal(planCopy.compactPrimaryLabel, "Запланувати");
+  assert.equal(planCopy.compactHeading, "Додати тайтл у «Заплановано»?");
   assert.match(planCopy.promptText, /Заплановано/);
 
   const resumeDropCopy = buildHikkaWatchlistPromptCopy(
@@ -2248,6 +2283,8 @@ test("hikka watchlist logic formats modes, statuses, resume copy, and explicit r
   );
   assert.equal(resumeDropCopy.targetStatus, "watching");
   assert.equal(resumeDropCopy.primaryLabel, "Відновити перегляд");
+  assert.equal(resumeDropCopy.compactPrimaryLabel, "Відновити");
+  assert.equal(resumeDropCopy.compactHeading, "Відновити кинутий тайтл?");
   assert.equal(resumeDropCopy.statusBadge, "Кинуто · 5 / 28 еп.");
   assert.equal(resumeDropCopy.statusTone, "critical");
 
@@ -2257,4 +2294,178 @@ test("hikka watchlist logic formats modes, statuses, resume copy, and explicit r
   );
   assert.equal(reauthCopy.mode, "reauth");
   assert.equal(reauthCopy.targetStatus, null);
+});
+
+
+test("profile-logic: banner presets tiering, hue resolution, gender verb, social buttons, heatmap months, and favorites filtering", async () => {
+  const {
+    PROFILE_BANNER_PRESETS,
+    buildProfileSocialButtons,
+    filterFavoritesEnhanced,
+    formatHistoryDayLabel,
+    formatLastSeenVerb,
+    formatListenDuration,
+    formatMemberSince,
+    groupHeatmapByMonths,
+    pickRandomAvailableTrack,
+    resolveBannerPresetAssetUrl,
+    resolveEffectiveProfileHue,
+    searchPinnedTrackCandidates,
+  } = await import("../../docs/js/core/profile-logic.js");
+
+  assert.equal(PROFILE_BANNER_PRESETS.length, 10);
+  assert.equal(PROFILE_BANNER_PRESETS.filter((p) => p.minTierRank === 1).length, 2);
+  assert.equal(PROFILE_BANNER_PRESETS.filter((p) => p.minTierRank === 2).length, 3);
+  assert.equal(PROFILE_BANNER_PRESETS.filter((p) => p.minTierRank === 3).length, 5);
+  assert.equal(
+    resolveBannerPresetAssetUrl(PROFILE_BANNER_PRESETS.find((p) => p.id === "araki-frieren"), "/SakuraDio"),
+    "/SakuraDio/assets/banners/araki-frieren.jpg",
+  );
+
+  assert.equal(resolveEffectiveProfileHue({ isPremium: false, profileAccentHue: 200 }), null);
+  assert.equal(resolveEffectiveProfileHue({ premiumTier: "sakura", profileAccentHue: 200 }), 200);
+  assert.equal(resolveEffectiveProfileHue({ isAdmin: true, profileAccentHue: 0 }), 0);
+
+  assert.equal(formatLastSeenVerb("male"), "був");
+  assert.equal(formatLastSeenVerb("female"), "була");
+  assert.equal(formatLastSeenVerb(null), "був(ла)");
+
+  assert.equal(formatListenDuration(45), "");
+  assert.equal(formatListenDuration(1500), "25 хв");
+  assert.equal(formatListenDuration(7380), "2 год 3 хв");
+  assert.match(formatMemberSince(Date.UTC(2025, 2, 15)), /2025$/);
+
+  const nowMs = new Date(2026, 11, 16, 12, 0, 0).getTime();
+  assert.match(formatHistoryDayLabel(nowMs, nowMs), /^Сьогодні/);
+  assert.match(formatHistoryDayLabel(nowMs - 86_400_000, nowMs), /^Вчора/);
+
+  const socialBtns = buildProfileSocialButtons({
+    hasHikka: true,
+    hikkaUsername: "sakura_fan",
+    socialLinks: { telegram: "@test_tg", discord: "my.discord", anilist: "al_user", mal: "mal_user" },
+  });
+  assert.deepEqual(
+    socialBtns.map((b) => b.id),
+    ["hikka", "telegram", "discord", "anilist", "mal"],
+  );
+  assert.equal(socialBtns[2].action, "copy");
+  assert.equal(socialBtns[2].copyValue, "my.discord");
+
+  const months = groupHeatmapByMonths([
+    { date: "2026-01-30", total: 1, level: 1 },
+    { date: "2026-01-31", total: 2, level: 2 },
+    { date: "2026-02-01", total: 0, level: 0 },
+  ]);
+  assert.equal(months.length, 2);
+  assert.equal(months[0].label, "Січ");
+  assert.equal(months[0].days.length, 2);
+  assert.equal(months[1].label, "Лют");
+
+  const sampleTracks = [
+    { id: "t1", title: "Yuusha", artistDisplay: "YOASOBI", animeTitle: "Frieren", type: "OP", mood: "energetic" },
+    { id: "t2", title: "Anytime Anywhere", artistDisplay: "milet", animeTitle: "Frieren", type: "ED", mood: "calm" },
+  ];
+  assert.equal(searchPinnedTrackCandidates(sampleTracks, "milet").length, 1);
+  assert.equal(
+    filterFavoritesEnhanced(sampleTracks, { type: "ED", mood: "calm", onlyShared: true, myFavoriteIds: new Set(["t2"]) }).length,
+    1,
+  );
+  const picked = pickRandomAvailableTrack(sampleTracks, { queue: [], cooldowns: {} }, nowMs, () => 0.1);
+  assert.equal(picked?.id, "t1");
+
+  const { filterAndSortUsers } = await import("../../docs/js/core/stats-logic.js");
+  const filteredUsers = filterAndSortUsers(
+    [
+      { id: "u1", username: "Alpha", ordersCount: 10 },
+      { id: "u2", username: "Beta", ordersCount: 5 },
+    ],
+    { onlyFollowing: true, followingIds: ["u2"] },
+  );
+  assert.deepEqual(filteredUsers.map((u) => u.id), ["u2"]);
+});
+
+test("toast deduplication helpers normalize keys, find active duplicates, and format repeat counts", async () => {
+  const { buildToastKey, findDuplicateToastIndex, formatToastRepeatCount } = await import(
+    "../../docs/js/components/toast.js"
+  );
+
+  assert.equal(buildToastKey("  Ви вже віддали голос.  ", "err"), "err::Ви вже віддали голос.");
+  assert.equal(buildToastKey("   ", "err"), "");
+  assert.equal(buildToastKey("Готово"), "info::Готово");
+
+  const active = [
+    { key: "err::Ви вже віддали голос." },
+    { key: "ok::Трек додано" },
+  ];
+  assert.equal(findDuplicateToastIndex(active, "err::Ви вже віддали голос."), 0);
+  assert.equal(findDuplicateToastIndex(active, "info::Ви вже віддали голос."), -1);
+  assert.equal(findDuplicateToastIndex(active, ""), -1);
+
+  assert.equal(formatToastRepeatCount(1), "");
+  assert.equal(formatToastRepeatCount(2), "×2");
+  assert.equal(formatToastRepeatCount(99), "×99");
+  assert.equal(formatToastRepeatCount(100), "×99+");
+});
+
+test("order dialog guards rapid double-click confirmations", async () => {
+  const { isOrderConfirmGuarded } = await import("../../docs/js/components/order-dialog.js");
+
+  assert.equal(isOrderConfirmGuarded(1000, 1000, 350), true);
+  assert.equal(isOrderConfirmGuarded(1000, 1200, 350), true);
+  assert.equal(isOrderConfirmGuarded(1000, 1349, 350), true);
+  assert.equal(isOrderConfirmGuarded(1000, 1350, 350), false);
+  assert.equal(isOrderConfirmGuarded(1000, 2000, 350), false);
+});
+
+test("unread chat counter ignores automatic order messages and own messages", () => {
+  assert.equal(shouldCountMessageAsUnread({ kind: "text", isMine: false }), true);
+  assert.equal(shouldCountMessageAsUnread({ kind: "text", isMine: true }), false);
+  assert.equal(shouldCountMessageAsUnread({ kind: "order", isMine: false }), false);
+  assert.equal(shouldCountMessageAsUnread({ kind: "order", isMine: true }), false);
+  assert.equal(shouldCountMessageAsUnread(null), false);
+});
+
+test("notification kind preferences default to enabled and respect per-kind disables", async () => {
+  const {
+    NOTIFICATION_KIND_OPTIONS,
+    isNotificationKindEnabled,
+    normalizeNotificationKindPrefs,
+  } = await import("../../docs/js/core/notifications.js");
+
+  const defaults = normalizeNotificationKindPrefs(null);
+  assert.equal(Object.keys(defaults).length, NOTIFICATION_KIND_OPTIONS.length);
+  for (const opt of NOTIFICATION_KIND_OPTIONS) {
+    assert.equal(isNotificationKindEnabled(opt.id, defaults), true);
+  }
+
+  const custom = normalizeNotificationKindPrefs({ order_next: false, follow: false });
+  assert.equal(isNotificationKindEnabled("order_next", custom), false);
+  assert.equal(isNotificationKindEnabled("follow", custom), false);
+  assert.equal(isNotificationKindEnabled("order_playing", custom), true);
+  assert.equal(isNotificationKindEnabled("unknown_kind", custom), true);
+});
+
+test("notification center helpers deduplicate, cap, count unread, and resolve kind metadata", async () => {
+  const {
+    countUnreadNotifications,
+    getNotificationKindMeta,
+    mergeIncomingNotification,
+  } = await import("../../docs/js/core/notifications.js");
+
+  assert.equal(getNotificationKindMeta("dedication").emoji, "💌");
+  assert.equal(getNotificationKindMeta("order_playing").tone, "accent");
+  assert.equal(getNotificationKindMeta("unknown_kind").emoji, "🔔");
+
+  const initial = [
+    { id: "n1", isRead: false },
+    { id: "n2", isRead: true },
+  ];
+  assert.equal(countUnreadNotifications(initial), 1);
+
+  const merged = mergeIncomingNotification(initial, { id: "n3", isRead: false }, 2);
+  assert.deepEqual(merged.map((x) => x.id), ["n3", "n1"]);
+
+  const deduped = mergeIncomingNotification(initial, { id: "n2", isRead: false }, 5);
+  assert.deepEqual(deduped.map((x) => x.id), ["n2", "n1"]);
+  assert.equal(countUnreadNotifications(deduped), 2);
 });

@@ -19,6 +19,7 @@ from backend.routers import admin, auth, importers, media, playlists, public, st
 from backend.services.live_stream import live_stream_hub
 from backend.services.radio import radio_engine
 from backend.services.chat import delete_expired_chat_messages
+from backend.services.hikka_watchlist import refresh_expiring_hikka_tokens
 from backend.services.stats import backfill_legacy_order_events
 from backend.services.premium_notifications import send_premium_expiry_reminders
 
@@ -48,20 +49,19 @@ async def lifespan(_app: FastAPI):
     radio_engine.set_extra_listeners_counter(lambda: live_stream_hub.listeners_count)
     reminder_task = asyncio.create_task(_premium_reminder_loop())
     chat_cleanup_task = asyncio.create_task(_chat_cleanup_loop())
+    hikka_keepalive_task = asyncio.create_task(_hikka_token_keepalive_loop())
     logger.info("SakuraDio started on http://%s:%s", settings.host, settings.port)
     try:
         yield
     finally:
         reminder_task.cancel()
         chat_cleanup_task.cancel()
-        try:
-            await reminder_task
-        except asyncio.CancelledError:
-            pass
-        try:
-            await chat_cleanup_task
-        except asyncio.CancelledError:
-            pass
+        hikka_keepalive_task.cancel()
+        for bg_task in (reminder_task, chat_cleanup_task, hikka_keepalive_task):
+            try:
+                await bg_task
+            except asyncio.CancelledError:
+                pass
         await live_stream_hub.stop()
         await radio_engine.stop()
         await media.close_media_http_client()
@@ -90,6 +90,24 @@ async def _chat_cleanup_loop() -> None:
         except Exception:
             logger.exception("Chat history cleanup failed")
         await asyncio.sleep(3600)
+
+
+async def _hikka_token_keepalive_loop() -> None:
+    while True:
+        try:
+            async with async_session_factory() as session:
+                stats = await refresh_expiring_hikka_tokens(session, lead_seconds=15 * 60)
+                if stats["refreshed"] or stats["revoked"]:
+                    await session.commit()
+                    logger.info(
+                        "Hikka token keepalive: refreshed=%d revoked=%d errors=%d",
+                        stats["refreshed"],
+                        stats["revoked"],
+                        stats["errors"],
+                    )
+        except Exception as exc:
+            logger.warning("Hikka token keepalive job failed: %s", exc)
+        await asyncio.sleep(600)
 
 
 class _SafeGZipMiddleware(GZipMiddleware):

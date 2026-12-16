@@ -98,6 +98,12 @@ export const store = {
     unreadMentions: 0,
     activeViewCount: 0,
   },
+  notifications: {
+    items: [],
+    unreadCount: 0,
+    loaded: false,
+    loading: false,
+  },
 };
 
 export function markChatActive(isActive) {
