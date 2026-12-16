@@ -4,7 +4,7 @@ import { emit, hasPremiumAccess, store } from "./store.js";
 import { t } from "../i18n/uk.js";
 import { showToast } from "../components/toast.js";
 
-const STATIC_ROUTES = new Set(["/", "/catalog", "/artists", "/playlists", "/chat", "/requests", "/users", "/admin", "/settings", "/settings/visualizer", "/settings/timer", "/profile", "/profile/history", "/premium", "/share", "/partners", "/auth/hikka"]);
+const STATIC_ROUTES = new Set(["/", "/catalog", "/artists", "/playlists", "/chat", "/requests", "/users", "/admin", "/settings", "/settings/visualizer", "/settings/timer", "/profile", "/profile/edit", "/profile/history", "/premium", "/share", "/partners", "/auth/hikka"]);
 const TOP_SEGMENTS = new Set(["catalog", "artists", "playlists", "chat", "requests", "users", "admin", "settings", "profile", "premium", "share", "partners", "u", "artist", "auth"]);
 let basePath = "";
 
@@ -141,9 +141,12 @@ export function routeHref(route) {
 
 export function navigate(route, { replace = false } = {}) {
   const raw = String(route || "/");
-  const qIdx = raw.indexOf("?");
-  const pathPart = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
-  let searchPart = qIdx >= 0 ? raw.slice(qIdx) : "";
+  const hashIdx = raw.indexOf("#");
+  const withoutHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
+  const hashPart = hashIdx >= 0 ? raw.slice(hashIdx) : "";
+  const qIdx = withoutHash.indexOf("?");
+  const pathPart = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash;
+  let searchPart = qIdx >= 0 ? withoutHash.slice(qIdx) : "";
 
   let target = isValidRoute(pathPart) ? pathPart : "/";
   if ((target === "/admin" || target === "/settings/timer") && !store.session.isAdmin) {
@@ -154,8 +157,8 @@ export function navigate(route, { replace = false } = {}) {
   }
 
   const fullPath = routeHref(target);
-  const fullUrl = `${fullPath}${searchPart}`;
-  if (window.location.pathname !== fullPath || window.location.search !== searchPart) {
+  const fullUrl = `${fullPath}${searchPart}${hashPart}`;
+  if (window.location.pathname !== fullPath || window.location.search !== searchPart || window.location.hash !== hashPart) {
     if (replace) {
       window.history.replaceState({ route: target }, "", fullUrl);
     } else {

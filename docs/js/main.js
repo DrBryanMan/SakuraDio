@@ -36,6 +36,7 @@ const viewLoaders = {
   visualizerSettings: () => import("./views/visualizer-settings.js").then((m) => m.mountVisualizerSettingsView),
   timerSettings: () => import("./views/timer-settings.js").then((m) => m.mountTimerSettingsView),
   profile: () => import("./views/profile.js").then((m) => m.mountProfileView),
+  profileEdit: () => import("./views/profile-edit.js").then((m) => m.mountProfileEditView),
   profileHistory: () => import("./views/profile-history.js").then((m) => m.mountProfileHistoryView),
   artist: () => import("./views/artist.js").then((m) => m.mountArtistView),
   users: () => import("./views/users.js").then((m) => m.mountUsersView),
@@ -119,6 +120,8 @@ async function mountActiveRoute() {
   if (isProfileHistoryRoute(route)) {
     loader = viewLoaders.profileHistory;
     extraArg = parseProfileHistoryUsername(route);
+  } else if (route === "/profile/edit") {
+    loader = viewLoaders.profileEdit;
   } else if (route === "/profile") {
     loader = viewLoaders.profile;
     extraArg = null;

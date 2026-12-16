@@ -60,10 +60,7 @@ import {
   createBannerArtEl,
   createProfileAvatarEl,
 } from "../components/profile-banners.js";
-import {
-  openEditProfileDialog,
-  openFollowsDialog,
-} from "../components/profile-dialogs.js";
+import { openFollowsDialog } from "../components/profile-dialogs.js";
 import { openShareCardDialog } from "../components/profile-share-card.js";
 import { invalidateHovercardCache } from "../components/profile-hovercard.js";
 import { showToast } from "../components/toast.js";
@@ -412,15 +409,7 @@ export function mountProfileView(container, routeUsername = null) {
               {
                 type: "button",
                 class: "btn sm",
-                onclick: () =>
-                  openEditProfileDialog(profileData.user, {
-                    favorites: profileData.favorites || [],
-                    pinnedTrack: profileData.pinnedTrack || null,
-                    onSaved: () => {
-                      invalidateHovercardCache(profileData.user.username);
-                      fetchProfile();
-                    },
-                  }),
+                onclick: () => navigate("/profile/edit#edit-showcase"),
               },
               `Налаштувати (${items.length}/3)`,
             )
@@ -1494,19 +1483,7 @@ export function mountProfileView(container, routeUsername = null) {
     const bannerArt = createBannerArtEl({ cover: user.cover, coverPreset: user.coverPreset });
     const tierMeta = getBlossomTierMeta(user.premiumTier);
 
-    const openEditor = () =>
-      openEditProfileDialog(user, {
-        favorites: profileData.favorites || [],
-        pinnedTrack: profileData.pinnedTrack || null,
-        onSaved: (updated) => {
-          invalidateHovercardCache(user.username);
-          if (routeUsername && updated?.username && updated.username !== routeUsername) {
-            navigate(profileRoute(updated.username), { replace: true });
-          } else {
-            fetchProfile();
-          }
-        },
-      });
+    const openEditor = () => navigate("/profile/edit");
 
     const shareProfileLink = async () => {
       const url = `${window.location.origin}${routeHref(profileRoute(user.username))}`;

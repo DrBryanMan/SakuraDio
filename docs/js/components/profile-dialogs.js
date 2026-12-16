@@ -473,7 +473,7 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
         )
       : null;
 
-    pinnedHost.replaceChildren(selectedChip, searchEl, resultsHost);
+    pinnedHost.replaceChildren(...[selectedChip, searchEl, resultsHost].filter(Boolean));
     if (candidates.length) renderPinnedResults();
   };
   renderPinnedPicker();
