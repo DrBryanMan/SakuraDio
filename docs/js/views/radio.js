@@ -1417,18 +1417,20 @@ export function mountRadioView(container) {
     }
 
     headerHost.replaceChildren(
-      h(
-        "header",
-        { class: "page-head" },
+      ...[
         h(
-          "div",
-          { class: "grow" },
-          h("h1", null, "Прямий етер"),
-          h("p", null, "Синхронізоване аніме-радіо з чергою замовлень та YouTube Music"),
+          "header",
+          { class: "page-head" },
+          h(
+            "div",
+            { class: "grow" },
+            h("h1", null, "Прямий етер"),
+            h("p", null, "Синхронізоване аніме-радіо з чергою замовлень та YouTube Music"),
+          ),
+          h("div", { class: "row-actions" }, ...headActions),
         ),
-        h("div", { class: "row-actions" }, ...headActions),
-      ),
-      nightBanner,
+        nightBanner,
+      ].filter(Boolean),
     );
   };
 
