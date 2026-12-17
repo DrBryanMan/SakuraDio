@@ -7,7 +7,6 @@ import { apiRequest, fetchCatalog } from "../core/api.js";
 import { apiUrl, mediaUrl } from "../core/config.js";
 import {
   ADMIN_ANIME_SORT_OPTIONS,
-  buildPaginationSequence,
   compareUk,
   filterAdminAnimes,
   filterAdminArtists,
@@ -27,6 +26,7 @@ import { openYtmVersionModal } from "../components/ytm-version-modal.js";
 import { createAdminCooldownsCard } from "../components/cooldown-manager.js";
 import { getTrackYtmUrl, renderAnimeLink, renderMetaLinks, tickCooldownBadges, typeChipClass, typeDividerClass } from "../components/anime-cards.js";
 import { showToast } from "../components/toast.js";
+import { createPager } from "../components/pager.js";
 import { hikkaIcon } from "../components/hikka-icon.js";
 import {
   openBanTrackModal,
@@ -301,48 +301,15 @@ export function mountAdminView(container) {
 
     const pageControls =
       totalPages > 1
-        ? h(
-            "div",
-            { class: "admin-pagination-pages" },
-            h(
-              "button",
-              {
-                type: "button",
-                class: "btn sm",
-                disabled: page <= 1,
-                "aria-label": "Попередня сторінка",
-                onclick: () => go(page - 1),
-              },
-              "←",
-            ),
-            ...buildPaginationSequence(page, totalPages).map((entry) => {
-              if (entry === "ellipsis") {
-                return h("span", { class: "admin-page-ellipsis", "aria-hidden": "true" }, "…");
-              }
-              const isCurrent = entry === page;
-              return h(
-                "button",
-                {
-                  type: "button",
-                  class: `btn sm admin-page-btn${isCurrent ? " accent" : ""}`,
-                  "aria-current": isCurrent ? "page" : null,
-                  onclick: () => go(entry),
-                },
-                String(entry),
-              );
-            }),
-            h(
-              "button",
-              {
-                type: "button",
-                class: "btn sm",
-                disabled: page >= totalPages,
-                "aria-label": "Наступна сторінка",
-                onclick: () => go(page + 1),
-              },
-              "→",
-            ),
-          )
+        ? createPager({
+            page,
+            totalPages,
+            total: totalItems,
+            from: startIndex,
+            to: endIndex,
+            onChange: go,
+            ariaLabel,
+          })
         : null;
 
     let sizePicker = null;
@@ -368,8 +335,10 @@ export function mountAdminView(container) {
     hostEl.replaceChildren(
       h(
         "nav",
-        { class: "admin-pagination", "aria-label": ariaLabel },
-        h("span", { class: "field-hint admin-page-info" }, `Показано ${startIndex}–${endIndex} з ${totalItems}`),
+        { class: "admin-pagination" },
+        totalPages > 1
+          ? null
+          : h("span", { class: "field-hint admin-page-info" }, `Показано ${startIndex}–${endIndex} з ${totalItems}`),
         pageControls,
         sizePicker,
       ),
@@ -2741,7 +2710,7 @@ export function mountAdminView(container) {
   container.replaceChildren(
     h(
       "header",
-      { class: "page-head" },
+      { class: "page-head admin-page-head" },
       h(
         "div",
         { class: "grow" },

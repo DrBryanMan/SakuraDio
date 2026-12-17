@@ -84,7 +84,7 @@ def rotate(directory: Path, keep: int) -> None:
 
 def run_once() -> None:
     url = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./storage/sakuradio.db")
-    directory = Path(os.getenv("BACKUP_DIR", ROOT / "backups"))
+    directory = backup_dir()
     directory.mkdir(parents=True, exist_ok=True)
     kind = "sqlite" if url.startswith("sqlite") else "sql"
     out = directory / f"sakuradio-{datetime.now():%Y%m%d-%H%M%S}.{kind}.gz"
@@ -94,19 +94,37 @@ def run_once() -> None:
     rotate(directory, int(os.getenv("BACKUP_KEEP", "14")))
 
 
+def backup_dir() -> Path:
+    return Path(os.getenv("BACKUP_DIR", ROOT / "backups"))
+
+
+def seconds_until_due(interval_sec: float) -> float:
+    """Скільки чекати до наступного бекапу, рахуючи від останнього файлу (переживає рестарти контейнера)."""
+    files = list(backup_dir().glob("sakuradio-*.gz")) if backup_dir().exists() else []
+    if not files:
+        return 0.0
+    last = max(f.stat().st_mtime for f in files)
+    return max(0.0, last + interval_sec - time.time())
+
+
 def main() -> None:
     loop = "--loop" in sys.argv
-    hours = float(os.getenv("BACKUP_INTERVAL_HOURS", "24"))
+    interval = float(os.getenv("BACKUP_INTERVAL_HOURS", "24")) * 3600
     while True:
+        if loop:
+            wait = seconds_until_due(interval)
+            if wait > 0:
+                log(f"Останній бекап свіжий, наступний через {wait / 3600:.1f} год")
+                time.sleep(wait)
         try:
             run_once()
         except Exception as e:  # не валимо цикл через разову помилку
             log(f"ПОМИЛКА бекапу: {e}")
             if not loop:
                 sys.exit(1)
+            time.sleep(min(interval, 3600))  # повтор через годину, а не одразу
         if not loop:
             return
-        time.sleep(hours * 3600)
 
 
 if __name__ == "__main__":

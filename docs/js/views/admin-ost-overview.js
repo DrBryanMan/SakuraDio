@@ -13,6 +13,9 @@ import {
 import { getAnimeTitleLang } from "../core/theme.js";
 import { openFluentDialog } from "../components/dialog.js";
 import { showToast } from "../components/toast.js";
+import { createPager } from "../components/pager.js";
+
+const PAGE_SIZE = 24;
 
 const SEASON_LABELS = {
   Winter: "Зима",
@@ -175,10 +178,9 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
     season: "",
     mediaType: "",
     page: 1,
-    pageHistory: [1],
-    nextPage: null,
     hasNext: false,
     total: 0,
+    totalExact: true,
     totalPages: 1,
     items: [],
     counts: { added: 0, ignored: 0, ignoredTracks: 0 },
@@ -275,7 +277,7 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
 
   const bulkBarEl = h("div", { class: "ost-bulk-bar" });
   const listHostEl = h("div", { class: "ost-overview-body" });
-  const paginationEl = h("div", { class: "ost-pagination" });
+  const paginationEl = h("div", { class: "pager-host" });
 
   searchInput.addEventListener("input", () => {
     state.q = searchInput.value.trim();
@@ -415,6 +417,7 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
 
       if (state.status === "not_added" || state.status === "ignored") {
         state.items = state.items.filter((x) => getOverviewItemKey(x) !== key);
+        state.total = Math.max(0, state.total - 1);
       } else {
         item.status = "added";
         item.existingAnimeId = imp?.animeId || item.existingAnimeId;
@@ -452,6 +455,7 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
 
       if (state.status === "not_added") {
         state.items = state.items.filter((x) => getOverviewItemKey(x) !== key);
+        state.total = Math.max(0, state.total - 1);
       } else {
         item.status = "ignored";
         item.ignoredId = res?.item?.ignoredId || res?.item?.id || null;
@@ -1876,53 +1880,27 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
   }
 
   function renderPagination() {
-    const canPrev = state.pageHistory.length > 1;
-    const canNext = Boolean(state.hasNext && state.nextPage);
-    if (!canPrev && !canNext && state.items.length === 0) {
+    const totalPages = Math.max(1, state.totalPages);
+    if (state.total <= 0 && state.items.length === 0) {
       paginationEl.replaceChildren();
       return;
     }
 
-    const pageIndex = state.pageHistory.length;
-    const summaryText =
-      state.status === "added" || state.status === "ignored" || state.status === "ignored_tracks"
-        ? `Сторінка ${pageIndex} з ${state.totalPages} · Усього: ${state.total}`
-        : `Сторінка ${pageIndex} (джерело #${state.page} з ${state.totalPages})`;
-
+    const from = state.items.length ? (state.page - 1) * PAGE_SIZE + 1 : 0;
     paginationEl.replaceChildren(
-      h(
-        "button",
-        {
-          type: "button",
-          class: "btn sm",
-          disabled: !canPrev || state.loading,
-          onclick: () => {
-            if (state.pageHistory.length <= 1) return;
-            state.pageHistory.pop();
-            const prevPage = state.pageHistory[state.pageHistory.length - 1] || 1;
-            loadPage(prevPage);
-          },
-        },
-        "← Попередня",
-      ),
-      h("span", { class: "field-hint ost-page-info" }, summaryText),
-      h(
-        "button",
-        {
-          type: "button",
-          class: "btn sm",
-          disabled: !canNext || state.loading,
-          onclick: () => {
-            if (!state.nextPage) return;
-            state.pageHistory.push(state.nextPage);
-            loadPage(state.nextPage);
-          },
-        },
-        "Наступна →",
-      ),
+      createPager({
+        page: state.page,
+        totalPages,
+        total: state.total,
+        from,
+        to: state.items.length ? from + state.items.length - 1 : 0,
+        approx: !state.totalExact,
+        disabled: state.loading,
+        onChange: (n) => loadPage(n),
+        ariaLabel: "Сторінки огляду OST",
+      }),
     );
   }
-
   function renderContent() {
     renderBulkBar();
 
@@ -1968,27 +1946,11 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
           : state.status === "added"
           ? "Доданих тайтлів за цим запитом не знайдено"
           : state.status === "not_added"
-          ? "На цій сторінці не залишилося недоданих тайтлів із OST"
+          ? "Усі тайтли за цими фільтрами вже додані або проігноровані"
           : "Тайтлів із OST за цими фільтрами не знайдено";
 
-      const actionBtn =
-        state.hasNext && state.nextPage
-          ? h(
-              "button",
-              {
-                type: "button",
-                class: "btn sm accent",
-                onclick: () => {
-                  state.pageHistory.push(state.nextPage);
-                  loadPage(state.nextPage);
-                },
-              },
-              "Перейти на наступну сторінку →",
-            )
-          : null;
-
       listHostEl.replaceChildren(
-        h("div", { class: "card empty" }, icon("library"), h("p", null, emptyMsg), actionBtn),
+        h("div", { class: "card empty" }, icon("library"), h("p", null, emptyMsg)),
       );
       renderPagination();
       return;
@@ -2020,8 +1982,7 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
       status: state.status,
       sort: state.sort,
       page: String(state.page),
-      pageSize: "12",
-      onlyWithOst: "true",
+      pageSize: String(PAGE_SIZE),
     });
     if (state.q) params.set("q", state.q);
     if (state.year) params.set("year", state.year);
@@ -2032,9 +1993,10 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
       const res = await apiRequest(`/api/admin/ost-overview?${params.toString()}`);
       if (seq !== requestSeq) return;
       state.items = Array.isArray(res?.items) ? res.items : [];
-      state.nextPage = res?.nextPage ?? null;
+      state.page = Math.max(1, Number(res?.page || state.page));
       state.hasNext = Boolean(res?.hasNext);
       state.total = Number(res?.total || 0);
+      state.totalExact = res?.totalExact !== false;
       state.totalPages = Math.max(1, Number(res?.totalPages || 1));
       if (res?.counts) {
         state.counts = {
@@ -2059,8 +2021,6 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
   }
 
   function resetAndLoad() {
-    state.page = 1;
-    state.pageHistory = [1];
     loadPage(1);
   }
 

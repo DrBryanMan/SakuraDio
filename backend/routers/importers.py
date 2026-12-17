@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import sys
+import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -48,8 +50,10 @@ from backend.services.catalog import (
     upsert_ignored_anime,
 )
 from backend.services.hikka import (
-    browse_hikka_page,
+    enrich_hikka_raw_items,
     fetch_hikka_anime,
+    fetch_hikka_raw_page,
+    normalize_hikka_anime,
     fetch_hikka_anime_detail,
     fetch_hikka_franchise,
 )
@@ -494,7 +498,124 @@ async def import_ost_album_tracks(
 _VALID_OVERVIEW_STATUSES = {"all", "not_added", "added", "ignored", "ignored_tracks"}
 _VALID_OVERVIEW_SORTS = {"popular", "score", "newest", "title"}
 _TYPE_SORT_ORDER = {"OP": 0, "ED": 1, "OST": 2}
-_MAX_UPSTREAM_SCAN_PAGES = 3
+# Raw Hikka index (cheap list pages, no per-title detail) used to paginate the "not added" tab exactly
+_OVERVIEW_RAW_PAGE_SIZE = 100
+_OVERVIEW_INDEX_TTL_SEC = 1800
+_OVERVIEW_SCAN_CONCURRENCY = 4
+_overview_indexes: dict[str, dict[str, Any]] = {}
+
+
+class _HikkaIndexLogFilter(logging.Filter):
+    """Drop per-request httpx logs of the bulk index scan (replaced by a single progress line)."""
+
+    _MARK = f"size={_OVERVIEW_RAW_PAGE_SIZE}"
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        return not ("api.hikka.io/anime?" in msg and self._MARK in msg)
+
+
+logging.getLogger("httpx").addFilter(_HikkaIndexLogFilter())
+
+
+def _report_overview_index_progress(entry: dict[str, Any]) -> None:
+    total = entry["rawPages"] or 0
+    done = min(len(entry["pages"]), total) if total else len(entry["pages"])
+    pct = int(done * 100 / total) if total else 0
+    finished = bool(total) and done >= total
+    active = [f"{k}={v}" for k, v in entry["filters"].items() if v and k != "sort"]
+    label = ", ".join(active) if active else "без фільтрів"
+    try:
+        sys.stdout.write(
+            f"\r[OST індекс Hikka] {label}: {done}/{total or '?'} сторінок ({pct}%)"
+            f"{' — готово' if finished else ''}\033[K"
+            + ("\n" if finished else "")
+        )
+        sys.stdout.flush()
+    except Exception:
+        pass
+
+
+def _get_overview_index(filters: dict[str, Any]) -> dict[str, Any]:
+    key = repr(sorted(filters.items()))
+    now = time.monotonic()
+    for k in [
+        k for k, v in _overview_indexes.items()
+        if now - v["ts"] > _OVERVIEW_INDEX_TTL_SEC and not v["lock"].locked()
+    ]:
+        task = _overview_indexes[k].get("task")
+        if task and not task.done():
+            task.cancel()
+        del _overview_indexes[k]
+    entry = _overview_indexes.get(key)
+    if entry is None:
+        entry = {
+            "ts": now,
+            "filters": filters,
+            "pages": {},  # raw page number -> list of lite entries
+            "rawPages": None,
+            "rawTotal": 0,
+            "lock": asyncio.Lock(),
+            "task": None,
+        }
+        _overview_indexes[key] = entry
+    return entry
+
+
+def _overview_index_complete(entry: dict[str, Any]) -> bool:
+    return entry["rawPages"] is not None and len(entry["pages"]) >= entry["rawPages"]
+
+
+def _overview_contiguous_pages(entry: dict[str, Any]) -> int:
+    n = 0
+    while (n + 1) in entry["pages"]:
+        n += 1
+    return n
+
+
+def _iter_overview_index(entry: dict[str, Any]):
+    for p in range(1, _overview_contiguous_pages(entry) + 1):
+        yield from entry["pages"][p]
+
+
+async def _fetch_overview_index_chunk(entry: dict[str, Any]) -> None:
+    """Fetch the next batch of missing raw pages (caller must hold entry lock)."""
+    if entry["rawPages"] is None:
+        targets = [1]
+    else:
+        start = _overview_contiguous_pages(entry) + 1
+        targets = [
+            p for p in range(start, min(entry["rawPages"], start + _OVERVIEW_SCAN_CONCURRENCY - 1) + 1)
+            if p not in entry["pages"]
+        ]
+    if not targets:
+        return
+
+    async def _one(p: int) -> None:
+        res = await fetch_hikka_raw_page(page=p, page_size=_OVERVIEW_RAW_PAGE_SIZE, **entry["filters"])
+        lites = []
+        for raw in res["items"]:
+            norm = normalize_hikka_anime(raw)
+            lites.append(
+                {"malId": norm.get("malId"), "hikkaSlug": norm.get("hikkaSlug"), "title": norm.get("title"), "raw": raw}
+            )
+        entry["pages"][p] = lites
+        entry["rawTotal"] = res["total"]
+        entry["rawPages"] = res["totalPages"]
+        _report_overview_index_progress(entry)
+
+    await asyncio.gather(*(_one(p) for p in targets))
+
+
+async def _complete_overview_index(entry: dict[str, Any]) -> None:
+    try:
+        while not _overview_index_complete(entry):
+            async with entry["lock"]:
+                await _fetch_overview_index_chunk(entry)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning("OST overview background index scan failed: %s", exc)
 
 
 def _theme_sort_tuple(th: dict[str, Any]) -> tuple[int, int, str]:
@@ -1146,53 +1267,56 @@ async def admin_ost_overview(
             "source": "ignored",
         }
 
-    # Upstream Hikka browse with OST enrichment (`all` or `not_added`): lightweight queries without track/artist joins
+    # Upstream Hikka browse (`all` or `not_added`): status is resolved from cheap raw list pages,
+    # only the visible page gets enriched with OST data, so pagination is exact.
     maps, track_counts, counts = await _load_overview_lookup_context(session, ignored_rows=ignored_rows)
-
-    collected: list[dict[str, Any]] = []
-    seen_keys: set[str] = set()
-    cur_source_page = page
-    last_scanned_page = page
-    upstream_total = 0
-    upstream_total_pages = 1
-    upstream_has_next = False
-    hikka_sort = "popular" if norm_sort == "title" else norm_sort
-    upstream_size = min(24, max(16, pageSize + 4))
+    filters = {
+        "query": q.strip() if len(cleaned_q) >= 2 else "",
+        "sort": "popular" if norm_sort == "title" else norm_sort,
+        "year": year,
+        "season": season,
+        "media_type": mediaType,
+    }
+    total_exact = True
 
     try:
-        for _ in range(_MAX_UPSTREAM_SCAN_PAGES):
-            res = await browse_hikka_page(
-                page=cur_source_page,
-                page_size=upstream_size,
-                query=q if len(cleaned_q) >= 2 else "",
-                sort=hikka_sort,
-                year=year,
-                season=season,
-                media_type=mediaType,
-            )
-            last_scanned_page = cur_source_page
-            upstream_total = int(res.get("total") or 0)
-            upstream_total_pages = max(1, int(res.get("totalPages") or 1))
-            upstream_has_next = bool(res.get("hasNext"))
+        if norm_status == "all":
+            raw_res = await fetch_hikka_raw_page(page=page, page_size=pageSize, **filters)
+            page_raws = raw_res["items"]
+            total = raw_res["total"]
+            total_pages = raw_res["totalPages"]
+            safe_page = raw_res["page"]
+        else:
+            entry = _get_overview_index(filters)
+            need = page * pageSize
 
-            for raw_item in res.get("items") or []:
-                if onlyWithOst and int(raw_item.get("themesCount") or 0) <= 0:
-                    continue
-                if len(cleaned_q) == 1:
-                    if cleaned_q not in (raw_item.get("displayTitle") or "").lower() and cleaned_q not in (raw_item.get("title") or "").lower():
-                        continue
-                annotated = _annotate_overview_item(raw_item, maps, track_counts)
-                if norm_status == "not_added" and annotated["status"] != "not_added":
-                    continue
-                dedupe_key = str(annotated.get("malId") or annotated.get("hikkaSlug") or normalize_name(annotated["title"]))
-                if dedupe_key in seen_keys:
-                    continue
-                seen_keys.add(dedupe_key)
-                collected.append(annotated)
+            def _not_added() -> list[dict[str, Any]]:
+                return [
+                    lite for lite in _iter_overview_index(entry)
+                    if _annotate_overview_item(lite, maps, track_counts)["status"] == "not_added"
+                ]
 
-            if len(collected) >= pageSize or not upstream_has_next:
-                break
-            cur_source_page += 1
+            async with entry["lock"]:
+                filtered = _not_added()
+                while len(filtered) < need and not _overview_index_complete(entry):
+                    await _fetch_overview_index_chunk(entry)
+                    filtered = _not_added()
+
+            if _overview_index_complete(entry):
+                total = len(filtered)
+            else:
+                # Upper-bound estimate until the background scan finishes
+                scanned = sum(1 for _ in _iter_overview_index(entry))
+                total = len(filtered) + max(0, entry["rawTotal"] - scanned)
+                total_exact = False
+                if entry["task"] is None or entry["task"].done():
+                    entry["task"] = asyncio.create_task(_complete_overview_index(entry))
+            total_pages = max(1, math.ceil(total / pageSize))
+            safe_page = min(page, total_pages)
+            start = (safe_page - 1) * pageSize
+            page_raws = [lite["raw"] for lite in filtered[start : start + pageSize]]
+
+        enriched = await enrich_hikka_raw_items(page_raws)
     except Exception as exc:
         logger.warning("OST overview upstream fetch failed: %s", exc)
         raise HTTPException(
@@ -1200,6 +1324,7 @@ async def admin_ost_overview(
             detail="Не вдалося завантажити каталог аніме з OST (Hikka тимчасово недоступна)",
         ) from exc
 
+    collected = [_annotate_overview_item(it, maps, track_counts) for it in enriched]
     if norm_sort == "title":
         collected.sort(key=lambda it: normalize_name(it["displayTitle"] or it["title"]))
 
@@ -1208,11 +1333,12 @@ async def admin_ost_overview(
     return {
         "items": collected,
         "status": norm_status,
-        "page": page,
-        "nextPage": last_scanned_page + 1 if upstream_has_next else None,
-        "hasNext": upstream_has_next,
-        "total": upstream_total,
-        "totalPages": upstream_total_pages,
+        "page": safe_page,
+        "nextPage": safe_page + 1 if safe_page < total_pages else None,
+        "hasNext": safe_page < total_pages,
+        "total": total,
+        "totalExact": total_exact,
+        "totalPages": total_pages,
         "counts": counts,
         "source": "hikka",
     }

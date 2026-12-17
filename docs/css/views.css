@@ -3010,26 +3010,98 @@
 .admin-pagination {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   gap: 12px;
   flex-wrap: wrap;
   padding: 4px 2px;
 }
-.admin-pagination-pages {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
+
+/* Shared compact pager (components/pager.js) */
+.pager-host:empty {
+  display: none;
 }
-.admin-page-btn {
-  min-inline-size: 32px;
+.pager-host {
+  display: flex;
   justify-content: center;
+}
+.pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: center;
+  padding: 6px 8px;
+  border-radius: var(--r-card);
+  border: 1px solid var(--card-stroke);
+  background: var(--card);
+}
+.pager-info {
+  color: var(--text-3);
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.admin-page-ellipsis {
-  padding: 0 4px;
-  color: var(--text-3);
-  user-select: none;
+.pager-info strong {
+  color: var(--text-1);
+  font-weight: 600;
+}
+.pager-nav {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-card);
+  background: transparent;
+  color: var(--text-1);
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+.pager-nav.is-prev svg {
+  transform: scaleX(-1);
+}
+.pager-nav:hover:not(:disabled) {
+  background: var(--card-secondary);
+}
+.pager-nav:focus-visible {
+  outline: 2px solid var(--accent, currentColor);
+  outline-offset: 1px;
+}
+.pager-nav:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.pager-input {
+  width: 56px;
+  height: 32px;
+  padding: 0 6px;
+  border: 1px solid var(--surface-stroke);
+  border-radius: var(--r-card);
+  background: var(--card-secondary);
+  color: var(--text-1);
+  font: inherit;
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  box-shadow: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.pager-input:focus {
+  border-color: var(--accent, rgba(255, 255, 255, 0.3));
+}
+.pager-input:disabled {
+  opacity: 0.5;
+}
+
+/* Admin header: title row + full-width tabs row */
+.admin-page-head {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
+.admin-page-head > .grow {
+  min-width: 0;
 }
 .admin-page-size {
   width: auto;
@@ -3388,18 +3460,6 @@
   font: var(--t-caption);
   color: var(--text-3);
 }
-.ost-pagination {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 4px 2px;
-}
-.ost-page-info {
-  text-align: center;
-}
-
 /* Franchise modal inside Admin OST Overview */
 .ost-franchise-controls {
   display: grid;

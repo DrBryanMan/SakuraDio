@@ -516,19 +516,14 @@ def _format_hikka_browse_entry(
     }
 
 
-async def browse_hikka_page(
+def _build_hikka_browse_body(
     *,
-    page: int = 1,
-    page_size: int = 18,
     query: str = "",
     sort: str = "popular",
     year: int | None = None,
     season: str | None = None,
     media_type: str | None = None,
 ) -> dict[str, Any]:
-    """Browse paginated anime from Hikka and concurrently enrich each title with its OST list."""
-    safe_page = max(1, int(page or 1))
-    safe_size = max(1, min(int(page_size or 18), 25))
     body: dict[str, Any] = {
         "sort": HIKKA_SORT_MAP.get(sort, HIKKA_SORT_MAP["popular"]),
     }
@@ -546,18 +541,53 @@ async def browse_hikka_page(
         norm_mt = media_type.strip().lower()
         if norm_mt in VALID_HIKKA_MEDIA_TYPES:
             body["media_type"] = [norm_mt]
+    return body
 
-    async with httpx.AsyncClient(timeout=15.0, headers=HTTP_HEADERS, follow_redirects=True) as client:
-        resp = await client.post(
+
+async def fetch_hikka_raw_page(
+    *,
+    page: int = 1,
+    page_size: int = 100,
+    query: str = "",
+    sort: str = "popular",
+    year: int | None = None,
+    season: str | None = None,
+    media_type: str | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """Fetch one raw (non-enriched) Hikka browse page: cheap, used for indexing/filtering before enrichment."""
+    safe_page = max(1, int(page or 1))
+    safe_size = max(1, min(int(page_size or 100), 100))
+    body = _build_hikka_browse_body(query=query, sort=sort, year=year, season=season, media_type=media_type)
+
+    async def _do(c: httpx.AsyncClient) -> dict[str, Any]:
+        resp = await c.post(
             f"{HIKKA_BASE_URL}/anime",
             params={"page": str(safe_page), "size": str(safe_size)},
             json=body,
         )
         resp.raise_for_status()
         data = resp.json()
-        raw_list = [x for x in (data.get("list") or []) if isinstance(x, dict)]
         pagination = data.get("pagination") or {}
+        raw_list = [x for x in (data.get("list") or []) if isinstance(x, dict)]
+        return {
+            "items": raw_list,
+            "page": safe_page,
+            "total": int(pagination.get("total") or len(raw_list)),
+            "totalPages": max(1, int(pagination.get("pages") or 1)),
+        }
 
+    if client is not None:
+        return await _do(client)
+    async with httpx.AsyncClient(timeout=15.0, headers=HTTP_HEADERS, follow_redirects=True) as own:
+        return await _do(own)
+
+
+async def enrich_hikka_raw_items(raw_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Enrich raw Hikka browse entries with OST lists (Hikka detail + AnisongDB artists)."""
+    if not raw_list:
+        return []
+    async with httpx.AsyncClient(timeout=15.0, headers=HTTP_HEADERS, follow_redirects=True) as client:
         sem = asyncio.Semaphore(8)
 
         async def _enrich_one(raw: dict[str, Any]) -> dict[str, Any]:
@@ -594,17 +624,38 @@ async def browse_hikka_page(
                     continue
                 merged = merge_theme_lists(adb_themes, it.get("themes") or [], append_missing=False)
                 _apply_themes_to_entry(it, merged, "hikka+anisongdb")
+        return items
 
-        total = int(pagination.get("total") or len(items))
-        total_pages = max(1, int(pagination.get("pages") or 1))
-        return {
-            "items": items,
-            "page": safe_page,
-            "total": total,
-            "totalPages": total_pages,
-            "hasNext": safe_page < total_pages,
-            "source": "hikka",
-        }
+
+async def browse_hikka_page(
+    *,
+    page: int = 1,
+    page_size: int = 18,
+    query: str = "",
+    sort: str = "popular",
+    year: int | None = None,
+    season: str | None = None,
+    media_type: str | None = None,
+) -> dict[str, Any]:
+    """Browse paginated anime from Hikka and concurrently enrich each title with its OST list."""
+    raw = await fetch_hikka_raw_page(
+        page=page,
+        page_size=max(1, min(int(page_size or 18), 25)),
+        query=query,
+        sort=sort,
+        year=year,
+        season=season,
+        media_type=media_type,
+    )
+    items = await enrich_hikka_raw_items(raw["items"])
+    return {
+        "items": items,
+        "page": raw["page"],
+        "total": raw["total"],
+        "totalPages": raw["totalPages"],
+        "hasNext": raw["page"] < raw["totalPages"],
+        "source": "hikka",
+    }
 
 
 _SEASON_OFFSET_SEC = {
