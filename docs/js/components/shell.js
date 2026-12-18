@@ -1,6 +1,6 @@
 /** Global Shell: sakuradio-next TitleBar + NavigationView + LastMusic Floating Player w/ AudioMotionAnalyzer. */
 
-import { createPosterEl, fmtDuration, h, icon, syncSliderFill } from "../core/dom.js";
+import { createPosterEl, fmtDuration, h, icon, syncSliderFill, tierBadge, tierIcon } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
 import { mediaUrl } from "../core/config.js";
 import {
@@ -55,6 +55,7 @@ import { createNotificationBellButton } from "./notification-center.js";
 import { isDocumentPiPSupported, isPiPOpen, onPiPStateChange, togglePiPPlayer } from "./pip-player.js";
 import { renderMetaLinks } from "./anime-cards.js";
 import { showToast } from "./toast.js";
+import { attachDioMenacing } from "./menacing.js";
 
 const NAV_STORAGE_KEY = "sakuradio:nav";
 
@@ -102,7 +103,7 @@ function getActiveUserOrder() {
 function createBrandLogoEl() {
   const appBase = typeof window !== "undefined" ? window.__SAKURADIO_BASE__ || "" : "";
   return h("img", {
-    src: `${appBase}/assets/logo.png`,
+    src: `${appBase}/assets/icon.svg`,
     alt: t.appName,
     class: "brand-logo",
   });
@@ -146,7 +147,7 @@ function renderTitleBar() {
           title: soon
             ? `${ch.label} — незабаром`
             : locked
-            ? `${ch.label} — доступно на рівні Blossom Lotus 🪷`
+            ? `${ch.label} — доступно на рівні Blossom Lotus`
             : ch.description,
           onclick: () => {
             if (soon) {
@@ -154,7 +155,7 @@ function renderTitleBar() {
               return;
             }
             if (locked) {
-              showToast("Особистий потік доступний на рівні Blossom Lotus 🪷", "info");
+              showToast("Особистий потік доступний на рівні Blossom Lotus", "info");
               navigate("/premium");
               return;
             }
@@ -162,7 +163,7 @@ function renderTitleBar() {
           },
         },
         icon(locked ? "lock" : ch.icon, "sm"),
-        ch.tierIcon && !isActive ? h("span", { class: "stream-switch-tier", "aria-hidden": "true" }, ch.tierIcon) : null,
+        ch.tierId && !isActive ? h("span", { class: "stream-switch-tier", "aria-hidden": "true" }, tierIcon(ch.tierId, "sm")) : null,
         isActive ? h("span", { class: "stream-switch-label" }, ch.shortLabel) : null,
       );
     }),
@@ -264,8 +265,17 @@ function renderTitleBar() {
         { class: "brand" },
         h("button", { type: "button", class: "brand-home", onclick: () => navigate("/"), "aria-label": t.appName }, createBrandLogoEl()),
         h("span", { class: "brand-name" },
-          h("button", { type: "button", class: "brand-name-part", onclick: () => navigate("/") }, t.appName.slice(0, -3)),
-          h("a", { class: "brand-name-part", href: "https://www.youtube.com/watch?v=uFqjIOWs8Cg", target: "_blank", rel: "noopener noreferrer" }, t.appName.slice(-3)),
+          h("button", { type: "button", class: "brand-name-part", onclick: () => navigate("/") }, "sakura"),
+          attachDioMenacing(
+            h("a", {
+              class: "brand-name-part brand-dio",
+              href: "https://www.youtube.com/watch?v=uFqjIOWs8Cg",
+              target: "_blank",
+              rel: "noopener noreferrer",
+              title: "DIO!",
+            }, "dio"),
+          ),
+          h("span", { class: "brand-dot", "aria-hidden": "true" }, "."),
         ),
       ),
       streamSwitcher,
@@ -432,7 +442,7 @@ function createProfileCardEl({ onAction = null } = {}) {
         { class: "nav-profile-meta" },
         h("span", { class: "nav-profile-name truncate" }, displayNick),
         h("span", { class: "nav-profile-sub truncate" }, profileSub),
-        signedUser ? h("span", { class: "nav-profile-petals truncate" }, `🌸 Пелюстки: ${signedUser.blossomBalance ?? 0}`) : null,
+        signedUser ? h("span", { class: "nav-profile-petals truncate" }, tierIcon("sakura", "sm"), ` Пелюстки: ${signedUser.blossomBalance ?? 0}`) : null,
       ),
       h("span", { class: "nav-profile-chev", "aria-hidden": "true" }, icon("chevronRight", "sm")),
     ),
@@ -469,7 +479,7 @@ function createPremiumLink({ onAction = null } = {}) {
       navigate("/premium");
     },
   },
-    tierMeta ? h("span", { class: "blossom-tier-emoji", "aria-hidden": "true" }, tierMeta.icon) : icon("star", "sm"),
+    tierMeta ? tierIcon(tierMeta.id, "sm") : icon("star", "sm"),
     h("span", { class: "nav-premium-label truncate" }, label),
     icon("chevronRight", "sm"),
   );

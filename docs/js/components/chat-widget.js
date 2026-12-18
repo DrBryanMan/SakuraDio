@@ -1,6 +1,6 @@
 /** Reusable live Chat Widget (shared by /chat full page and modal dialog). */
 
-import { createPosterEl, h, icon } from "../core/dom.js";
+import { createPosterEl, h, icon, tierBadge } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
 import { mediaUrl } from "../core/config.js";
 import { apiRequest } from "../core/api.js";
@@ -690,9 +690,7 @@ export function mountChatWidget(
             renderAuthorName(msg.nick, msg.username),
             (() => {
               const tm = getBlossomTierMeta(msg.premiumTier);
-              return tm
-                ? h("span", { class: "badge accent chat-role-badge blossom-tier-badge", title: `Blossom · ${tm.name}` }, tm.icon)
-                : null;
+              return tm ? tierBadge(tm, { compact: true, className: "chat-role-badge" }) : null;
             })(),
             msg.role === "admin" ? h("span", { class: "badge accent chat-role-badge" }, "Адмін") : null),
           h("div", { class: "chat-msg-actions" }, replyMentionBtn, deleteBtn),

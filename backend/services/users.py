@@ -756,6 +756,7 @@ async def get_favorite_tracks(session: AsyncSession, user_id: str) -> list[dict[
         .where(UserFavorite.user_id == user_id)
         .options(
             selectinload(UserFavorite.track).selectinload(Track.anime),
+            selectinload(UserFavorite.track).selectinload(Track.release),
             selectinload(UserFavorite.track).selectinload(Track.audio_file),
             selectinload(UserFavorite.track).selectinload(Track.artist_links).selectinload(TrackArtist.artist),
         )

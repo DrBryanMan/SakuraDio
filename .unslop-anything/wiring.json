@@ -1,0 +1,1724 @@
+{
+  "version": 1,
+  "targets": [
+    "docs"
+  ],
+  "items": [
+    {
+      "kind": "file",
+      "value": "docs/404.html",
+      "file": "docs/404.html",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/css/base.css",
+      "file": "docs/css/base.css",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/css/controls.css",
+      "file": "docs/css/controls.css",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/css/embed.css",
+      "file": "docs/css/embed.css",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/css/holiday.css",
+      "file": "docs/css/holiday.css",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/css/shell.css",
+      "file": "docs/css/shell.css",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/css/tokens.css",
+      "file": "docs/css/tokens.css",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/css/views.css",
+      "file": "docs/css/views.css",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/embed.html",
+      "file": "docs/embed.html",
+      "line": 1
+    },
+    {
+      "kind": "link",
+      "value": "./assets/icon.svg",
+      "line": 8,
+      "file": "docs/embed.html"
+    },
+    {
+      "kind": "link",
+      "value": "./css/tokens.css",
+      "line": 9,
+      "file": "docs/embed.html"
+    },
+    {
+      "kind": "link",
+      "value": "./css/embed.css",
+      "line": 10,
+      "file": "docs/embed.html"
+    },
+    {
+      "kind": "id",
+      "value": "embed-root",
+      "line": 13,
+      "file": "docs/embed.html"
+    },
+    {
+      "kind": "file",
+      "value": "docs/index.html",
+      "file": "docs/index.html",
+      "line": 1
+    },
+    {
+      "kind": "id",
+      "value": "app",
+      "line": 147,
+      "file": "docs/index.html"
+    },
+    {
+      "kind": "id",
+      "value": "titlebar",
+      "line": 156,
+      "file": "docs/index.html"
+    },
+    {
+      "kind": "id",
+      "value": "nav",
+      "line": 157,
+      "file": "docs/index.html"
+    },
+    {
+      "kind": "id",
+      "value": "frame",
+      "line": 158,
+      "file": "docs/index.html"
+    },
+    {
+      "kind": "id",
+      "value": "view-root",
+      "line": 159,
+      "file": "docs/index.html"
+    },
+    {
+      "kind": "id",
+      "value": "player-bar",
+      "line": 164,
+      "file": "docs/index.html"
+    },
+    {
+      "kind": "id",
+      "value": "toast-region",
+      "line": 166,
+      "file": "docs/index.html"
+    },
+    {
+      "kind": "id",
+      "value": "sr-live",
+      "line": 167,
+      "file": "docs/index.html"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/achievement-card.js",
+      "file": "docs/js/components/achievement-card.js",
+      "line": 1
+    },
+    {
+      "kind": "handler",
+      "value": "onSelect null",
+      "line": 255,
+      "file": "docs/js/components/achievement-card.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onFilterChange null",
+      "line": 384,
+      "file": "docs/js/components/achievement-card.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onSelect null",
+      "line": 385,
+      "file": "docs/js/components/achievement-card.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/anime-cards.js",
+      "file": "docs/js/components/anime-cards.js",
+      "line": 1
+    },
+    {
+      "kind": "handler",
+      "value": "onNavigate null",
+      "line": 171,
+      "file": "docs/js/components/anime-cards.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onNavigate null",
+      "line": 253,
+      "file": "docs/js/components/anime-cards.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onNavigate null",
+      "line": 281,
+      "file": "docs/js/components/anime-cards.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/auth-dialog.js",
+      "file": "docs/js/components/auth-dialog.js",
+      "line": 1
+    },
+    {
+      "kind": "handler",
+      "value": "onSuccess null",
+      "line": 44,
+      "file": "docs/js/components/auth-dialog.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/autocomplete.js",
+      "file": "docs/js/components/autocomplete.js",
+      "line": 1
+    },
+    {
+      "kind": "handler",
+      "value": "onSelect null",
+      "line": 17,
+      "file": "docs/js/components/autocomplete.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/chat-modal.js",
+      "file": "docs/js/components/chat-modal.js",
+      "line": 1
+    },
+    {
+      "kind": "link",
+      "value": "/chat",
+      "line": 95,
+      "file": "docs/js/components/chat-modal.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/chat-widget.js",
+      "file": "docs/js/components/chat-widget.js",
+      "line": 1
+    },
+    {
+      "kind": "handler",
+      "value": "onNavigateProfile null",
+      "line": 93,
+      "file": "docs/js/components/chat-widget.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/cooldown-manager.js",
+      "file": "docs/js/components/cooldown-manager.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/dialog.js",
+      "file": "docs/js/components/dialog.js",
+      "line": 1
+    },
+    {
+      "kind": "handler",
+      "value": "onClose null",
+      "line": 31,
+      "file": "docs/js/components/dialog.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/hikka-icon.js",
+      "file": "docs/js/components/hikka-icon.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/hikka-watchlist-dialog.js",
+      "file": "docs/js/components/hikka-watchlist-dialog.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/holiday.js",
+      "file": "docs/js/components/holiday.js",
+      "line": 1
+    },
+    {
+      "kind": "id",
+      "value": "hg-glow-gold",
+      "line": 841,
+      "file": "docs/js/components/holiday.js"
+    },
+    {
+      "kind": "id",
+      "value": "hg-glow-sakura",
+      "line": 846,
+      "file": "docs/js/components/holiday.js"
+    },
+    {
+      "kind": "id",
+      "value": "hg-glow-ice",
+      "line": 851,
+      "file": "docs/js/components/holiday.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/notification-center.js",
+      "file": "docs/js/components/notification-center.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/order-dialog.js",
+      "file": "docs/js/components/order-dialog.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/pager.js",
+      "file": "docs/js/components/pager.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/pip-player.js",
+      "file": "docs/js/components/pip-player.js",
+      "line": 1
+    },
+    {
+      "kind": "handler",
+      "value": "onAccent isDark",
+      "line": 122,
+      "file": "docs/js/components/pip-player.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/playlist-picker.js",
+      "file": "docs/js/components/playlist-picker.js",
+      "line": 1
+    },
+    {
+      "kind": "link",
+      "value": "/playlists",
+      "line": 317,
+      "file": "docs/js/components/playlist-picker.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onSaved null",
+      "line": 337,
+      "file": "docs/js/components/playlist-picker.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onUpdated null",
+      "line": 515,
+      "file": "docs/js/components/playlist-picker.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onUpdated null",
+      "line": 723,
+      "file": "docs/js/components/playlist-picker.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/profile-banners.js",
+      "file": "docs/js/components/profile-banners.js",
+      "line": 1
+    },
+    {
+      "kind": "id",
+      "value": "skSky",
+      "line": 11,
+      "file": "docs/js/components/profile-banners.js"
+    },
+    {
+      "kind": "id",
+      "value": "skMoon",
+      "line": 11,
+      "file": "docs/js/components/profile-banners.js"
+    },
+    {
+      "kind": "id",
+      "value": "skHill",
+      "line": 11,
+      "file": "docs/js/components/profile-banners.js"
+    },
+    {
+      "kind": "id",
+      "value": "smPaper",
+      "line": 12,
+      "file": "docs/js/components/profile-banners.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/profile-dialogs.js",
+      "file": "docs/js/components/profile-dialogs.js",
+      "line": 1
+    },
+    {
+      "kind": "handler",
+      "value": "onSaved null",
+      "line": 25,
+      "file": "docs/js/components/profile-dialogs.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onChanged null",
+      "line": 852,
+      "file": "docs/js/components/profile-dialogs.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/profile-hovercard.js",
+      "file": "docs/js/components/profile-hovercard.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/profile-share-card.js",
+      "file": "docs/js/components/profile-share-card.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/search-modal.js",
+      "file": "docs/js/components/search-modal.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/shell.js",
+      "file": "docs/js/components/shell.js",
+      "line": 1
+    },
+    {
+      "kind": "link",
+      "value": "/premium",
+      "line": 158,
+      "file": "docs/js/components/shell.js"
+    },
+    {
+      "kind": "link",
+      "value": "/",
+      "line": 265,
+      "file": "docs/js/components/shell.js"
+    },
+    {
+      "kind": "link",
+      "value": "/",
+      "line": 267,
+      "file": "docs/js/components/shell.js"
+    },
+    {
+      "kind": "link",
+      "value": "/share",
+      "line": 302,
+      "file": "docs/js/components/shell.js"
+    },
+    {
+      "kind": "link",
+      "value": "/profile",
+      "line": 406,
+      "file": "docs/js/components/shell.js"
+    },
+    {
+      "kind": "link",
+      "value": "/premium",
+      "line": 469,
+      "file": "docs/js/components/shell.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onAction null",
+      "line": 377,
+      "file": "docs/js/components/shell.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onAction null",
+      "line": 457,
+      "file": "docs/js/components/shell.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/sort-control.js",
+      "file": "docs/js/components/sort-control.js",
+      "line": 1
+    },
+    {
+      "kind": "handler",
+      "value": "onChange null",
+      "line": 37,
+      "file": "docs/js/components/sort-control.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/toast.js",
+      "file": "docs/js/components/toast.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/tv-video-modal.js",
+      "file": "docs/js/components/tv-video-modal.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/view-mode-switcher.js",
+      "file": "docs/js/components/view-mode-switcher.js",
+      "line": 1
+    },
+    {
+      "kind": "handler",
+      "value": "onChange null",
+      "line": 35,
+      "file": "docs/js/components/view-mode-switcher.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/visualizer.js",
+      "file": "docs/js/components/visualizer.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/components/ytm-version-modal.js",
+      "file": "docs/js/components/ytm-version-modal.js",
+      "line": 1
+    },
+    {
+      "kind": "handler",
+      "value": "onUpdated null",
+      "line": 14,
+      "file": "docs/js/components/ytm-version-modal.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/achievement-logic.js",
+      "file": "docs/js/core/achievement-logic.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/api.js",
+      "file": "docs/js/core/api.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/audio-transition-logic.js",
+      "file": "docs/js/core/audio-transition-logic.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/audio.js",
+      "file": "docs/js/core/audio.js",
+      "line": 1
+    },
+    {
+      "kind": "handler",
+      "value": "onReady async",
+      "line": 688,
+      "file": "docs/js/core/audio.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/catalog-logic.js",
+      "file": "docs/js/core/catalog-logic.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/chat-logic.js",
+      "file": "docs/js/core/chat-logic.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/config.js",
+      "file": "docs/js/core/config.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/dom.js",
+      "file": "docs/js/core/dom.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/hikka-watchlist-logic.js",
+      "file": "docs/js/core/hikka-watchlist-logic.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/icons.js",
+      "file": "docs/js/core/icons.js",
+      "line": 1
+    },
+    {
+      "kind": "id",
+      "value": "i-live",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-library",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-requests",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-database",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-settings",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-search",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-play",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-stop",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-pause",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-vol2",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-vol1",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-vol0",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-mail",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-add",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-subtract",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-check",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-dismiss",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-delete",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-edit",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-link",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-attach",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-note",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-history",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-queue",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-person",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-upload",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-fileMusic",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-rename",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-tv",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-mic",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-folder",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-chevronDown",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-chevronRight",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-nav",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-moon",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-sun",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-heart",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-heartFilled",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-trophy",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-sync",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-info",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-error",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-success",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-download",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-globe",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-shield",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-color",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-dark",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-open",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-skip",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-prev",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-repeat",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-repeatOne",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-ytm",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-spotify",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-chat",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-send",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-arrowUp",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-mention",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-prohibited",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-playlist",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-playlistAdd",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-shuffle",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-lock",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-copy",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-share",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-arrowDown",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-star",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-hikka",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-panelBottom",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-calendar",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-sortDesc",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-sortAsc",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-sortAlpha",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-video",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-layers",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-musicPlus",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-playlistCreate",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-headphones",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-viewCompact",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-viewList",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-viewGrid",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-puzzle",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-queueAdd",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-snowflake",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-moreHorizontal",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-expand",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-collapse",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-bell",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-pip",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "id",
+      "value": "i-install",
+      "line": 3,
+      "file": "docs/js/core/icons.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/notifications.js",
+      "file": "docs/js/core/notifications.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/partners-data.js",
+      "file": "docs/js/core/partners-data.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/personal-player-logic.js",
+      "file": "docs/js/core/personal-player-logic.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/playlist-logic.js",
+      "file": "docs/js/core/playlist-logic.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/preview.js",
+      "file": "docs/js/core/preview.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/profile-logic.js",
+      "file": "docs/js/core/profile-logic.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/pwa.js",
+      "file": "docs/js/core/pwa.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/queue-deck-logic.js",
+      "file": "docs/js/core/queue-deck-logic.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/router.js",
+      "file": "docs/js/core/router.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/stats-logic.js",
+      "file": "docs/js/core/stats-logic.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/store.js",
+      "file": "docs/js/core/store.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/theme.js",
+      "file": "docs/js/core/theme.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/visualizer-engine.js",
+      "file": "docs/js/core/visualizer-engine.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/core/ws.js",
+      "file": "docs/js/core/ws.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/embed.js",
+      "file": "docs/js/embed.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/i18n/uk.js",
+      "file": "docs/js/i18n/uk.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/main.js",
+      "file": "docs/js/main.js",
+      "line": 1
+    },
+    {
+      "kind": "link",
+      "value": "/",
+      "line": 67,
+      "file": "docs/js/main.js"
+    },
+    {
+      "kind": "link",
+      "value": "/",
+      "line": 92,
+      "file": "docs/js/main.js"
+    },
+    {
+      "kind": "link",
+      "value": "/",
+      "line": 157,
+      "file": "docs/js/main.js"
+    },
+    {
+      "kind": "link",
+      "value": "/settings",
+      "line": 170,
+      "file": "docs/js/main.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/admin-achievements.js",
+      "file": "docs/js/views/admin-achievements.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/admin-modals.js",
+      "file": "docs/js/views/admin-modals.js",
+      "line": 1
+    },
+    {
+      "kind": "handler",
+      "value": "onAnalyzed null",
+      "line": 14,
+      "file": "docs/js/views/admin-modals.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onSaved null",
+      "line": 280,
+      "file": "docs/js/views/admin-modals.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onDone null",
+      "line": 332,
+      "file": "docs/js/views/admin-modals.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onSaved null",
+      "line": 575,
+      "file": "docs/js/views/admin-modals.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onSaved null",
+      "line": 756,
+      "file": "docs/js/views/admin-modals.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onSaved null",
+      "line": 912,
+      "file": "docs/js/views/admin-modals.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onSaved null",
+      "line": 994,
+      "file": "docs/js/views/admin-modals.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onSaved null",
+      "line": 1117,
+      "file": "docs/js/views/admin-modals.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onSaved null",
+      "line": 1167,
+      "file": "docs/js/views/admin-modals.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onSaved null",
+      "line": 1597,
+      "file": "docs/js/views/admin-modals.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onSaved null",
+      "line": 2001,
+      "file": "docs/js/views/admin-modals.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onSaved null",
+      "line": 2076,
+      "file": "docs/js/views/admin-modals.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/admin-ost-overview.js",
+      "file": "docs/js/views/admin-ost-overview.js",
+      "line": 1
+    },
+    {
+      "kind": "handler",
+      "value": "onToggleIgnore null",
+      "line": 60,
+      "file": "docs/js/views/admin-ost-overview.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/admin-rewards.js",
+      "file": "docs/js/views/admin-rewards.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/admin.js",
+      "file": "docs/js/views/admin.js",
+      "line": 1
+    },
+    {
+      "kind": "handler",
+      "value": "onCollapseAll null",
+      "line": 191,
+      "file": "docs/js/views/admin.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onPageSizeChange null",
+      "line": 289,
+      "file": "docs/js/views/admin.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/artist.js",
+      "file": "docs/js/views/artist.js",
+      "line": 1
+    },
+    {
+      "kind": "link",
+      "value": "/catalog",
+      "line": 391,
+      "file": "docs/js/views/artist.js"
+    },
+    {
+      "kind": "link",
+      "value": "/catalog",
+      "line": 611,
+      "file": "docs/js/views/artist.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/catalog.js",
+      "file": "docs/js/views/catalog.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/chat.js",
+      "file": "docs/js/views/chat.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/partners.js",
+      "file": "docs/js/views/partners.js",
+      "line": 1
+    },
+    {
+      "kind": "link",
+      "value": "/chat",
+      "line": 112,
+      "file": "docs/js/views/partners.js"
+    },
+    {
+      "kind": "link",
+      "value": "/share",
+      "line": 125,
+      "file": "docs/js/views/partners.js"
+    },
+    {
+      "kind": "link",
+      "value": "/share",
+      "line": 151,
+      "file": "docs/js/views/partners.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/playlist-detail.js",
+      "file": "docs/js/views/playlist-detail.js",
+      "line": 1
+    },
+    {
+      "kind": "link",
+      "value": "/playlists",
+      "line": 413,
+      "file": "docs/js/views/playlist-detail.js"
+    },
+    {
+      "kind": "link",
+      "value": "/playlists",
+      "line": 468,
+      "file": "docs/js/views/playlist-detail.js"
+    },
+    {
+      "kind": "link",
+      "value": "/playlists",
+      "line": 654,
+      "file": "docs/js/views/playlist-detail.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/playlists.js",
+      "file": "docs/js/views/playlists.js",
+      "line": 1
+    },
+    {
+      "kind": "handler",
+      "value": "onChanged null",
+      "line": 27,
+      "file": "docs/js/views/playlists.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/premium.js",
+      "file": "docs/js/views/premium.js",
+      "line": 1
+    },
+    {
+      "kind": "link",
+      "value": "/settings",
+      "line": 129,
+      "file": "docs/js/views/premium.js"
+    },
+    {
+      "kind": "link",
+      "value": "/settings/visualizer",
+      "line": 165,
+      "file": "docs/js/views/premium.js"
+    },
+    {
+      "kind": "link",
+      "value": "/playlists",
+      "line": 204,
+      "file": "docs/js/views/premium.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/profile-edit.js",
+      "file": "docs/js/views/profile-edit.js",
+      "line": 1
+    },
+    {
+      "kind": "link",
+      "value": "/profile",
+      "line": 135,
+      "file": "docs/js/views/profile-edit.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/profile-history.js",
+      "file": "docs/js/views/profile-history.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/profile.js",
+      "file": "docs/js/views/profile.js",
+      "line": 1
+    },
+    {
+      "kind": "link",
+      "value": "/",
+      "line": 255,
+      "file": "docs/js/views/profile.js"
+    },
+    {
+      "kind": "link",
+      "value": "/profile/edit#edit-showcase",
+      "line": 412,
+      "file": "docs/js/views/profile.js"
+    },
+    {
+      "kind": "link",
+      "value": "/premium",
+      "line": 756,
+      "file": "docs/js/views/profile.js"
+    },
+    {
+      "kind": "link",
+      "value": "/premium",
+      "line": 782,
+      "file": "docs/js/views/profile.js"
+    },
+    {
+      "kind": "link",
+      "value": "/",
+      "line": 1469,
+      "file": "docs/js/views/profile.js"
+    },
+    {
+      "kind": "link",
+      "value": "/profile/edit",
+      "line": 1486,
+      "file": "docs/js/views/profile.js"
+    },
+    {
+      "kind": "link",
+      "value": "/",
+      "line": 1695,
+      "file": "docs/js/views/profile.js"
+    },
+    {
+      "kind": "handler",
+      "value": "onDark false",
+      "line": 101,
+      "file": "docs/js/views/profile.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/radio.js",
+      "file": "docs/js/views/radio.js",
+      "line": 1
+    },
+    {
+      "kind": "link",
+      "value": "/playlists",
+      "line": 860,
+      "file": "docs/js/views/radio.js"
+    },
+    {
+      "kind": "link",
+      "value": "/catalog",
+      "line": 866,
+      "file": "docs/js/views/radio.js"
+    },
+    {
+      "kind": "link",
+      "value": "/catalog",
+      "line": 922,
+      "file": "docs/js/views/radio.js"
+    },
+    {
+      "kind": "link",
+      "value": "/catalog",
+      "line": 945,
+      "file": "docs/js/views/radio.js"
+    },
+    {
+      "kind": "link",
+      "value": "/users",
+      "line": 1729,
+      "file": "docs/js/views/radio.js"
+    },
+    {
+      "kind": "link",
+      "value": "/chat",
+      "line": 1790,
+      "file": "docs/js/views/radio.js"
+    },
+    {
+      "kind": "link",
+      "value": "/chat",
+      "line": 2141,
+      "file": "docs/js/views/radio.js"
+    },
+    {
+      "kind": "link",
+      "value": "/partners",
+      "line": 2175,
+      "file": "docs/js/views/radio.js"
+    },
+    {
+      "kind": "link",
+      "value": "/share",
+      "line": 2216,
+      "file": "docs/js/views/radio.js"
+    },
+    {
+      "kind": "link",
+      "value": "/chat",
+      "line": 2240,
+      "file": "docs/js/views/radio.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/requests.js",
+      "file": "docs/js/views/requests.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/settings.js",
+      "file": "docs/js/views/settings.js",
+      "line": 1
+    },
+    {
+      "kind": "link",
+      "value": "/profile",
+      "line": 427,
+      "file": "docs/js/views/settings.js"
+    },
+    {
+      "kind": "link",
+      "value": "/admin",
+      "line": 952,
+      "file": "docs/js/views/settings.js"
+    },
+    {
+      "kind": "link",
+      "value": "/settings/timer",
+      "line": 1027,
+      "file": "docs/js/views/settings.js"
+    },
+    {
+      "kind": "link",
+      "value": "/premium",
+      "line": 1181,
+      "file": "docs/js/views/settings.js"
+    },
+    {
+      "kind": "link",
+      "value": "/settings/visualizer",
+      "line": 1541,
+      "file": "docs/js/views/settings.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/share.js",
+      "file": "docs/js/views/share.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/timer-settings.js",
+      "file": "docs/js/views/timer-settings.js",
+      "line": 1
+    },
+    {
+      "kind": "link",
+      "value": "/settings",
+      "line": 128,
+      "file": "docs/js/views/timer-settings.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/users.js",
+      "file": "docs/js/views/users.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "docs/js/views/visualizer-settings.js",
+      "file": "docs/js/views/visualizer-settings.js",
+      "line": 1
+    },
+    {
+      "kind": "link",
+      "value": "/premium",
+      "line": 122,
+      "file": "docs/js/views/visualizer-settings.js"
+    },
+    {
+      "kind": "link",
+      "value": "/settings",
+      "line": 159,
+      "file": "docs/js/views/visualizer-settings.js"
+    },
+    {
+      "kind": "file",
+      "value": "docs/sw.js",
+      "file": "docs/sw.js",
+      "line": 1
+    }
+  ]
+}

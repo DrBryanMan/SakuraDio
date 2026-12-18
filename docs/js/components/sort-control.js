@@ -33,6 +33,7 @@ export function createSortControl({
   options = [],
   value = "",
   dir = "asc",
+  showDirection = true,
   ariaLabel = "Сортування",
   onChange = null,
 } = {}) {
@@ -68,7 +69,7 @@ export function createSortControl({
     triggerChevEl,
   );
 
-  const dirBtn = h("button", {
+  const dirBtn = showDirection && h("button", {
     type: "button",
     class: "sort-dir-btn",
     onclick: () => {
@@ -233,6 +234,7 @@ export function createSortControl({
   };
 
   const syncDirButton = () => {
+    if (!dirBtn) return;
     const isDesc = currentDir === "desc";
     dirBtn.dataset.dir = currentDir;
     dirBtn.setAttribute("aria-pressed", String(isDesc));

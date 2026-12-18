@@ -314,7 +314,7 @@ export const VISUALIZER_CURATED_PRESETS = Object.freeze([
     subtitle: "Сніжинки та рожеві пелюстки кружляють у плеєрі — безкоштовно на свята",
     placement: "center",
     style: "winterSakura",
-    tag: "❄️ Сезонний",
+    tag: "Сезонний",
   },
   {
     id: "curated-garland-lights",
@@ -322,7 +322,7 @@ export const VISUALIZER_CURATED_PRESETS = Object.freeze([
     subtitle: "Вогники гірлянди переливаються й гойдаються синхронно з частотами треку",
     placement: "center",
     style: "garlandLights",
-    tag: "❄️ Сезонний",
+    tag: "Сезонний",
   },
   {
     id: "curated-frost-aurora",
@@ -330,7 +330,7 @@ export const VISUALIZER_CURATED_PRESETS = Object.freeze([
     subtitle: "М'які стрічки зимової аврори та кришталеві іскри на високих частотах",
     placement: "backdrop",
     style: "frostAurora",
-    tag: "❄️ Сезонний",
+    tag: "Сезонний",
   },
 ]);
 

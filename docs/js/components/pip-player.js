@@ -189,10 +189,10 @@ function buildPiPStyles(scheme, hue) {
     }
     .pip-pill-dot {
       width: 6px; height: 6px; border-radius: 50%;
-      background: #4ade80; box-shadow: 0 0 8px #4ade80;
+      background: #4ade80;
     }
     .pip-pill.is-personal .pip-pill-dot {
-      background: ${accent}; box-shadow: 0 0 8px ${accent};
+      background: ${accent};
     }
     .pip-top-actions {
       display: inline-flex; align-items: center; gap: 5px;

@@ -6,7 +6,7 @@
  *  Wall & Dedications, Achievements.
  */
 
-import { createPosterEl, fmtRelativeTime, h, icon } from "../core/dom.js";
+import { createPosterEl, fmtRelativeTime, h, icon, tierIcon } from "../core/dom.js";
 import { mediaUrl } from "../core/config.js";
 import { getBlossomTierMeta, getServerNowMs, store, subscribe } from "../core/store.js";
 import { apiRequest, logoutAccount } from "../core/api.js";
@@ -44,6 +44,8 @@ import {
 import {
   renderAnimeLink,
   renderAnimeTrackCards,
+  renderTrackStatusBadge,
+  availabilityReason,
   renderMetaLinks,
   tickCooldownBadges,
   typeChipClass,
@@ -64,6 +66,8 @@ import { openFollowsDialog } from "../components/profile-dialogs.js";
 import { openShareCardDialog } from "../components/profile-share-card.js";
 import { invalidateHovercardCache } from "../components/profile-hovercard.js";
 import { showToast } from "../components/toast.js";
+import { createSortControl } from "../components/sort-control.js";
+import { renderStatsStrip } from "../components/stats-strip.js";
 import {
   createPlaylistCardEl,
   LS_PLAYLISTS_VIEW_MODE,
@@ -136,11 +140,16 @@ export function mountProfileView(container, routeUsername = null) {
   let recentActivityTab = "orders"; // orders | votes
   let playlistsSubTab = "created"; // created | liked
   let favFilter = "";
-  let favType = "ALL"; // ALL | OP | ED | OST
+  let favType = "ALL";
   let favMood = "ALL"; // ALL | calm | balanced | energetic | intense
   let favSharedOnly = false;
   let favSort = "date"; // date | alpha
   let favListHost = null;
+  const favMenus = [];
+  const destroyFavMenus = () => {
+    for (const menu of favMenus) menu.destroy();
+    favMenus.length = 0;
+  };
   let favMetaEl = null;
 
   // Wall tab state
@@ -257,6 +266,33 @@ export function mountProfileView(container, routeUsername = null) {
     );
   };
 
+  const renderOrderAction = (track, avail, compact = false) => {
+    if (avail.canOrder) {
+      return h(
+        "button",
+        {
+          type: "button",
+          class: compact ? "btn sm icon-only profile-showcase-order" : "btn sm accent",
+          title: "Замовити в етер",
+          "aria-label": `Замовити в етер: ${track.title}`,
+          onclick: () => quickOrderTrack(track),
+        },
+        icon("queueAdd", "sm"),
+        compact ? null : "Замовити",
+      );
+    }
+    const reason = avail.nightMessage || availabilityReason(avail.status);
+    const badge = renderTrackStatusBadge(track, avail) ?? h(
+      "span",
+      { class: "badge" },
+      icon("lock", "sm"),
+      avail.status === "busy" ? "Є замовлення" : "Заблоковано",
+    );
+    badge.title = reason;
+    badge.setAttribute("aria-description", reason);
+    return badge;
+  };
+
   const renderPinnedTrackCard = (track) => {
     if (!track) return null;
     const nowMs = getServerNowMs();
@@ -267,7 +303,7 @@ export function mountProfileView(container, routeUsername = null) {
       h(
         "div",
         { class: "profile-pinned-head" },
-        h("span", { class: "badge accent" }, "📌 Трек-візитівка"),
+        h("span", { class: "badge accent" }, icon("pin", "sm"), "Трек-візитівка"),
         track.typeLabel ? h("span", { class: typeChipClass(track.type) }, track.typeLabel) : null,
       ),
       h(
@@ -284,17 +320,7 @@ export function mountProfileView(container, routeUsername = null) {
           "div",
           { class: "row-actions" },
           createPreviewButton(track, { size: "sm" }),
-          h(
-            "button",
-            {
-              type: "button",
-              class: `btn sm${avail?.canOrder ? " accent" : ""}`,
-              disabled: !avail?.canOrder,
-              onclick: () => quickOrderTrack(track),
-            },
-            avail?.canOrder ? icon("add", "sm") : null,
-            avail?.canOrder ? "Замовити" : avail?.status === "playing" ? "Грає" : "Черга/КД",
-          ),
+          renderOrderAction(track, avail),
           createFavoriteButton(track, { size: "sm" }),
         ),
       ),
@@ -366,25 +392,13 @@ export function mountProfileView(container, routeUsername = null) {
       h(
         "div",
         { class: "profile-streak-main" },
-        h("div", { class: "profile-streak-val num" }, `🔥 ${streak.current || 0} дн.`),
+        h("div", { class: "profile-streak-val num" }, icon("flame", "sm"), `${streak.current || 0} дн.`),
         h("div", { class: "muted", style: { fontSize: "0.78rem" } }, "замовлень поспіль"),
       ),
-      h(
-        "div",
-        { class: "profile-streak-stats" },
-        h(
-          "div",
-          { class: "profile-streak-mini" },
-          h("span", { class: "muted" }, "Рекорд"),
-          h("strong", { class: "num" }, `${streak.best || 0} дн.`),
-        ),
-        h(
-          "div",
-          { class: "profile-streak-mini" },
-          h("span", { class: "muted" }, "Усього"),
-          h("strong", { class: "num" }, `${streak.totalActiveDays || 0} дн.`),
-        ),
-      ),
+      renderStatsStrip([
+        { label: "Рекорд", value: `${streak.best || 0} дн.` },
+        { label: "Усього", value: `${streak.totalActiveDays || 0} дн.` },
+      ]),
     );
 
     return h("div", { class: "profile-activity-streak-row" }, heatmapCard, streakCard);
@@ -442,7 +456,8 @@ export function mountProfileView(container, routeUsername = null) {
                       navigate(catalogRoute(an.animeTitle));
                     },
                   },
-                  "У каталог →",
+                  "У каталог",
+                  icon("chevronRight", "sm"),
                 ),
               ),
             ),
@@ -460,17 +475,7 @@ export function mountProfileView(container, routeUsername = null) {
                     "div",
                     { class: "profile-showcase-track-btns" },
                     createPreviewButton(tr, { size: "sm" }),
-                    h(
-                      "button",
-                      {
-                        type: "button",
-                        class: `btn subtle sm icon-only${avail?.canOrder ? " accent" : ""}`,
-                        disabled: !avail?.canOrder,
-                        title: avail?.canOrder ? "Замовити в етер" : "Зараз недоступний",
-                        onclick: () => quickOrderTrack(tr),
-                      },
-                      icon("add", "sm"),
-                    ),
+                    renderOrderAction(tr, avail, true),
                   ),
                 );
               }),
@@ -624,8 +629,8 @@ export function mountProfileView(container, routeUsername = null) {
         h(
           "div",
           { class: "card-head" },
-          h("h2", null, icon("trophy"), "Найчастіше замовлені"),
-          h("div", { class: "selector-bar profile-pill-tabs", role: "tablist" }, ...topTabBtns),
+          h("h2", null, icon("trophy"), "Найчастіше"),
+          h("div", { class: "segmented", role: "tablist", "aria-label": "Найчастіше замовлені" }, ...topTabBtns),
         ),
         topListHost,
       );
@@ -709,8 +714,8 @@ export function mountProfileView(container, routeUsername = null) {
         h(
           "div",
           { class: "card-head" },
-          h("h2", null, icon("history"), "Останні голоси та замовлення"),
-          h("div", { class: "selector-bar profile-pill-tabs", role: "tablist" }, ...activityTabBtns),
+          h("h2", null, icon("history"), "Останні"),
+          h("div", { class: "segmented", role: "tablist", "aria-label": "Останні голоси та замовлення" }, ...activityTabBtns),
         ),
         recentListHost,
         totalHistoryCnt > 0
@@ -747,7 +752,7 @@ export function mountProfileView(container, routeUsername = null) {
           h(
             "section",
             { class: "card profile-blossom-card" },
-            h("div", { class: "profile-blossom-icon", "aria-hidden": "true" }, "🌸"),
+            h("div", { class: "profile-blossom-icon", "aria-hidden": "true" }, tierIcon("sakura", "lg")),
             h(
               "div",
               { class: "profile-blossom-copy" },
@@ -765,7 +770,7 @@ export function mountProfileView(container, routeUsername = null) {
           h(
             "section",
             { class: "card profile-blossom-card profile-premium-card" },
-            h("div", { class: "profile-blossom-icon profile-premium-icon", "aria-hidden": "true" }, activeTierMeta ? activeTierMeta.icon : icon("star")),
+            h("div", { class: "profile-blossom-icon profile-premium-icon", "aria-hidden": "true" }, activeTierMeta ? tierIcon(activeTierMeta.id, "lg") : icon("star")),
             h(
               "div",
               { class: "profile-blossom-copy" },
@@ -810,15 +815,24 @@ export function mountProfileView(container, routeUsername = null) {
     });
 
     const groups = groupAndSortFavorites(filtered, favSort);
+    const anime = groups.filter((group) => !group.releaseId);
+    const releases = groups.filter((group) => group.releaseId);
     if (favMetaEl) {
       const durStr = formatFavoritesDuration(filtered);
       const statPills = [
-        h(
+        anime.length > 0 && h(
           "span",
           { class: "badge fav-stat-pill num", title: "Кількість аніме-тайтлів" },
           icon("tv", "sm"),
           h("span", { class: "fav-stat-label" }, "Тайтлів"),
-          h("strong", null, String(groups.length)),
+          h("strong", null, String(anime.length)),
+        ),
+        releases.length > 0 && h(
+          "span",
+          { class: "badge fav-stat-pill num", title: "Кількість релізів виконавців" },
+          icon("mic", "sm"),
+          h("span", { class: "fav-stat-label" }, "Релізів"),
+          h("strong", null, String(releases.length)),
         ),
         h(
           "span",
@@ -838,7 +852,7 @@ export function mountProfileView(container, routeUsername = null) {
           ),
         );
       }
-      favMetaEl.replaceChildren(...statPills);
+      favMetaEl.replaceChildren(...statPills.filter(Boolean));
     }
 
     if (!groups.length) {
@@ -853,9 +867,14 @@ export function mountProfileView(container, routeUsername = null) {
       return;
     }
 
-    favListHost.replaceChildren(
-      renderAnimeTrackCards(groups, { nowMs: getServerNowMs(), showArtist: true }),
-    );
+    const nowMs = getServerNowMs();
+    const sections = [];
+    for (const [label, items] of [["Саундтреки аніме", anime], ["Релізи виконавців", releases]]) {
+      if (!items.length) continue;
+      if (anime.length && releases.length) sections.push(h("h3", { class: "fav-section-title" }, label));
+      sections.push(renderAnimeTrackCards(items, { nowMs, showArtist: true }));
+    }
+    favListHost.replaceChildren(...sections);
   };
 
   const renderFavoritesTab = () => {
@@ -880,67 +899,55 @@ export function mountProfileView(container, routeUsername = null) {
     favListHost = h("div", { class: "fav-list-host" });
 
     const sortOptions = [
-      { id: "date", label: "За датою" },
-      { id: "alpha", label: "За алфавітом" },
+      { id: "date", label: "За датою", icon: "calendar" },
+      { id: "alpha", label: "За алфавітом", icon: "sortAlpha" },
     ];
-    const sortBtns = sortOptions.map((opt) =>
-      h(
-        "button",
-        {
-          type: "button",
-          role: "radio",
-          "aria-checked": String(favSort === opt.id),
-          onclick: () => {
-            favSort = opt.id;
-            sortBtns.forEach((btn, idx) => btn.setAttribute("aria-checked", String(sortOptions[idx].id === favSort)));
-            renderFavoritesListOnly();
-          },
+    const filterSelect = (ariaLabel, options, value, onChange) => {
+      const menu = createSortControl({
+        ariaLabel,
+        options,
+        value,
+        showDirection: false,
+        onChange: ({ sortBy }) => {
+          onChange(sortBy);
+          renderFavoritesListOnly();
         },
-        opt.label,
-      ),
-    );
+      });
+      favMenus.push(menu);
+      return menu.el;
+    };
+    const sortSelect = filterSelect("Сортування обраного", sortOptions, favSort, (value) => {
+      favSort = value;
+    });
 
-    const typeOpts = ["ALL", "OP", "ED", "OST"];
+    const typeOpts = ["ALL", "RELEASE", "OP", "ED", "OST"];
     const typeBtns = typeOpts.map((tp) =>
       h(
         "button",
         {
           type: "button",
-          role: "radio",
-          "aria-checked": String(favType === tp),
+          role: "tab",
+          "aria-selected": String(favType === tp),
           onclick: () => {
             favType = tp;
-            typeBtns.forEach((b, i) => b.setAttribute("aria-checked", String(typeOpts[i] === favType)));
+            typeBtns.forEach((b, i) => b.setAttribute("aria-selected", String(typeOpts[i] === favType)));
             renderFavoritesListOnly();
           },
         },
-        tp === "ALL" ? "Усі" : tp,
+        tp === "ALL" ? "Усі" : tp === "RELEASE" ? "Релізи виконавців" : tp,
       ),
     );
 
     const moodOpts = [
-      { id: "ALL", label: "Будь-який настрій" },
-      { id: "calm", label: "🌙 Спокій" },
-      { id: "balanced", label: "⚖ Баланс" },
-      { id: "energetic", label: "⚡ Енергія" },
-      { id: "intense", label: "🔥 Драйв" },
+      { id: "ALL", label: "Будь-який настрій", icon: "music" },
+      { id: "calm", label: "Спокій", icon: "moon" },
+      { id: "balanced", label: "Баланс", icon: "heart" },
+      { id: "energetic", label: "Енергія", icon: "bolt" },
+      { id: "intense", label: "Драйв", icon: "flame" },
     ];
-    const moodBtns = moodOpts.map((m) =>
-      h(
-        "button",
-        {
-          type: "button",
-          role: "radio",
-          "aria-checked": String(favMood === m.id),
-          onclick: () => {
-            favMood = m.id;
-            moodBtns.forEach((b, i) => b.setAttribute("aria-checked", String(moodOpts[i].id === favMood)));
-            renderFavoritesListOnly();
-          },
-        },
-        m.label,
-      ),
-    );
+    const moodSelect = filterSelect("Настрій", moodOpts, favMood, (value) => {
+      favMood = value;
+    });
 
     const sharedBtn =
       !isOwnProfile && store.session.user && sharedCount > 0
@@ -955,7 +962,7 @@ export function mountProfileView(container, routeUsername = null) {
                 renderFavoritesListOnly();
               },
             },
-            `✨ Лише спільні · ${sharedCount}`,
+            `Лише спільні · ${sharedCount}`,
           )
         : null;
 
@@ -995,7 +1002,29 @@ export function mountProfileView(container, routeUsername = null) {
                 quickOrderTrack(picked);
               },
             },
-            "🎲 Випадковий трек",
+            icon("dice", "sm"),
+            "Випадковий трек",
+          )
+        : null;
+
+    const playlistBtn =
+      allFavs.length && isOwnProfile
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: "btn sm",
+              title: "Створити новий плейлист з усіх треків в «Обраному»",
+              onclick: () =>
+                openPlaylistFormDialog({
+                  fromFavorites: true,
+                  onSaved: (created) => {
+                    if (created?.id) navigate(playlistRoute(created.id));
+                  },
+                }),
+            },
+            icon("playlistAdd", "sm"),
+            "У плейлист",
           )
         : null;
 
@@ -1004,46 +1033,37 @@ export function mountProfileView(container, routeUsername = null) {
       { class: "card" },
       h(
         "div",
-        { class: "card-head fav-card-head" },
-        h("div", { class: "fav-head-title" }, h("h2", null, icon("heartFilled"), "Обране"), favMetaEl),
-        allFavs.length > 0
+        { class: "artist-tracks-head profile-fav-head" },
+        h(
+          "div",
+          { class: "artist-tracks-head-top" },
+          h(
+            "div",
+            { class: "fav-head-title" },
+            h("h2", null, icon("heartFilled"), "Обране"),
+            randomBtn,
+            playlistBtn,
+            sharedBtn,
+          ),
+          allFavs.length
+            ? h(
+                "div",
+                { class: "artist-tracks-tools" },
+                h("div", { class: "textbox-wrap fav-search-wrap" }, searchIn, icon("search")),
+                moodSelect,
+                sortSelect,
+              )
+            : null,
+        ),
+        allFavs.length
           ? h(
               "div",
-              { class: "fav-controls" },
-              randomBtn,
-              isOwnProfile
-                ? h(
-                    "button",
-                    {
-                      type: "button",
-                      class: "btn sm",
-                      title: "Створити новий плейлист з усіх треків в «Обраному»",
-                      onclick: () =>
-                        openPlaylistFormDialog({
-                          fromFavorites: true,
-                          onSaved: (created) => {
-                            if (created?.id) navigate(playlistRoute(created.id));
-                          },
-                        }),
-                    },
-                    icon("playlistAdd", "sm"),
-                    "У плейлист",
-                  )
-                : null,
-              h("div", { class: "segmented", role: "radiogroup" }, ...sortBtns),
-              h("div", { class: "textbox-wrap fav-search-wrap" }, searchIn, icon("search")),
+              { class: "artist-tracks-head-bottom" },
+              h("div", { class: "segmented", role: "tablist", "aria-label": "Тип треку" }, ...typeBtns),
+              favMetaEl,
             )
           : null,
       ),
-      allFavs.length > 0
-        ? h(
-            "div",
-            { class: "profile-fav-filterbar" },
-            h("div", { class: "segmented", role: "radiogroup", "aria-label": "Тип треку" }, ...typeBtns),
-            h("div", { class: "segmented", role: "radiogroup", "aria-label": "Настрій" }, ...moodBtns),
-            sharedBtn,
-          )
-        : null,
       favListHost,
     );
 
@@ -1202,7 +1222,7 @@ export function mountProfileView(container, routeUsername = null) {
 
     const filterDefs = [
       { id: "all", label: "Усі", count: wallCounts.all },
-      { id: "dedication", label: "💌 Присвяти", count: wallCounts.dedication },
+      { id: "dedication", label: "Присвяти", iconName: "mail", count: wallCounts.dedication },
       { id: "post", label: "Дописи", count: wallCounts.post },
     ];
 
@@ -1250,7 +1270,7 @@ export function mountProfileView(container, routeUsername = null) {
         )
       : !store.session.user
       ? h("p", { class: "muted profile-wall-notice" }, "Увійдіть у профіль, щоб залишати дописи на стіні.")
-      : h("p", { class: "muted profile-wall-notice" }, "🔒 Власник закрив стіну для нових дописів.");
+      : h("p", { class: "muted profile-wall-notice" }, icon("lock", "sm"), " Власник закрив стіну для нових дописів.");
 
     const feedNodes = wallLoading && !wallItems.length
       ? [h("div", { class: "empty", style: { padding: "32px 16px" } }, h("p", null, "Завантаження стіни…"))]
@@ -1288,7 +1308,7 @@ export function mountProfileView(container, routeUsername = null) {
                 { class: "profile-wall-item-head" },
                 avEl,
                 authorLink,
-                h("span", { class: "badge accent" }, "💌 Присвятив(ла) трек"),
+                h("span", { class: "badge accent" }, icon("mail", "sm"), "Присвятив(ла) трек"),
                 h("span", { class: "muted time" }, fmtRelativeTime(it.createdAt)),
               ),
               it.text ? h("p", { class: "profile-wall-text" }, `«${it.text}»`) : null,
@@ -1382,6 +1402,7 @@ export function mountProfileView(container, routeUsername = null) {
                   fetchWall({ append: false });
                 },
               },
+              f.iconName ? icon(f.iconName, "sm") : null,
               f.label,
               h("span", { class: "count num" }, String(f.count ?? 0)),
             ),
@@ -1414,6 +1435,7 @@ export function mountProfileView(container, routeUsername = null) {
   };
 
   const render = () => {
+    destroyFavMenus();
     favListHost = null;
     favMetaEl = null;
     const uname = resolveUsername();
@@ -1653,9 +1675,9 @@ export function mountProfileView(container, routeUsername = null) {
               "button",
               { type: "button", class: "hero-action-btn", onclick: toggleFollow },
               social.isMutual
-                ? "🤝 Взаємно"
+                ? [icon("mutual", "sm"), " Взаємно"]
                 : social.isFollowing
-                ? "✓ Ви підписані"
+                ? [icon("check", "sm"), " Ви підписані"]
                 : [h("span", { class: "hero-action-plus" }, "+"), "Підписатися"],
             )
           : h("button", { type: "button", class: "hero-action-btn", onclick: openEditor }, icon("edit", "sm"), "Редагувати"),
@@ -1704,39 +1726,29 @@ export function mountProfileView(container, routeUsername = null) {
     );
 
     const listenDurStr = formatListenDuration(stats.totalListenSeconds);
-    const statsStrip = h(
-      "div",
-      { class: "profile-stats-strip" },
-      h(
-        "div",
-        { class: "profile-stat-item", title: "Усі замовлення та голоси підтримки в черзі" },
-        h("span", { class: "profile-stat-val num" }, String(stats.ordersCount ?? 0)),
-        h("span", { class: "profile-stat-lbl" }, "Голосів у черзі"),
-      ),
-      h(
-        "div",
-        { class: "profile-stat-item", title: "Скільки разів замовлення реально запустилися в етері" },
-        h("span", { class: "profile-stat-val num" }, String(stats.playedOrdersCount ?? 0)),
-        h("span", { class: "profile-stat-lbl" }, "Прозвучало в етері"),
-      ),
-      h(
-        "div",
-        { class: "profile-stat-item", title: "Прослухано замовлених треків із увімкненим плеєром" },
-        h(
-          "div",
-          { class: "profile-stat-val-row" },
-          h("span", { class: "profile-stat-val num" }, String(stats.listensCount ?? 0)),
-          listenDurStr ? h("span", { class: "profile-stat-sub num" }, listenDurStr) : null,
-        ),
-        h("span", { class: "profile-stat-lbl" }, "Прослуховувань"),
-      ),
-      h(
-        "div",
-        { class: "profile-stat-item" },
-        h("span", { class: "profile-stat-val num" }, String(stats.favoritesCount ?? 0)),
-        h("span", { class: "profile-stat-lbl" }, "В обраному"),
-      ),
-    );
+    const statsStrip = renderStatsStrip([
+      {
+        label: "Голосів у черзі",
+        value: stats.ordersCount,
+        title: "Усі замовлення та голоси підтримки в черзі",
+        chips: [
+          stats.directOrdersCount != null && `Замовлень ${stats.directOrdersCount}`,
+          stats.votesCount != null && `Підтримок ${stats.votesCount}`,
+        ].filter(Boolean),
+      },
+      {
+        label: "Прозвучало в етері",
+        value: stats.playedOrdersCount,
+        title: "Скільки разів замовлення реально запустилися в етері",
+      },
+      {
+        label: "Прослуховувань",
+        value: stats.listensCount,
+        title: "Прослухано замовлених треків із увімкненим плеєром",
+        chips: listenDurStr ? [listenDurStr] : [],
+      },
+      { label: "В обраному", value: stats.favoritesCount },
+    ]);
 
     const achievementsCount = Number(stats.achievementsCount ?? 0);
     const wallCnt = Number(stats.wallItemsCount ?? 0);
@@ -1838,6 +1850,10 @@ export function mountProfileView(container, routeUsername = null) {
   ];
 
   const cdTimer = setInterval(() => {
+    if (activeTab === "overview") {
+      tickCooldownBadges(container, render);
+      return;
+    }
     if (activeTab !== "favorites" || !favListHost) return;
     tickCooldownBadges(favListHost, renderFavoritesListOnly);
   }, 1000);
@@ -1845,6 +1861,7 @@ export function mountProfileView(container, routeUsername = null) {
   fetchProfile();
   return () => {
     disposed = true;
+    destroyFavMenus();
     clearInterval(cdTimer);
     unsubs.forEach((fn) => fn());
   };

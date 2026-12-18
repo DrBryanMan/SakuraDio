@@ -1,6 +1,6 @@
 /** Users Leaderboard & Top Orders Statistics view (/users). */
 
-import { createPosterEl, debounce, fmtRelativeTime, h, icon } from "../core/dom.js";
+import { createPosterEl, debounce, fmtRelativeTime, h, icon, tierBadge } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
 import { mediaUrl } from "../core/config.js";
 import { getAllTracksFlat, getBlossomTierMeta, getServerNowMs, store, subscribe } from "../core/store.js";
@@ -271,9 +271,7 @@ export function mountUsersView(container) {
                 u.isAdmin ? h("span", { class: "badge accent" }, icon("shield", "sm"), "Адмін") : null,
                 (() => {
                   const tm = getBlossomTierMeta(u.premiumTier);
-                  return tm
-                    ? h("span", { class: "badge accent blossom-tier-badge", title: `Blossom · ${tm.name}` }, tm.label)
-                    : null;
+                  return tierBadge(tm);
                 })(),
                 u.hasHikka
                   ? h("span", { class: "badge hikka-badge", title: `Hikka: @${u.hikkaUsername || ""}` }, hikkaIcon("sm"), "Hikka")
@@ -282,7 +280,7 @@ export function mountUsersView(container) {
                   ? h(
                       "span",
                       { class: "badge accent" },
-                      followerSet.has(u.id) ? "🤝 Взаємно" : "✓ Ви підписані",
+                      followerSet.has(u.id) ? [icon("mutual", "sm"), " Взаємно"] : [icon("check", "sm"), " Ви підписані"],
                     )
                   : null,
               ),

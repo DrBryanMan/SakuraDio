@@ -701,11 +701,11 @@ export function mountPlaylistDetailView(container, playlistId) {
                       type: "button",
                       class: "btn accent pl-hero-play-btn",
                       disabled: !tracks.length,
-                      title: "Слухати плейлист в особистому потоці без черг (Blossom Lotus 🪷)",
+                      title: "Слухати плейлист в особистому потоці без черг (Blossom Lotus)",
                       onclick: () => playPersonalPlaylist(playlist, { shuffle: false }),
                     },
                     icon("headphones", "sm"),
-                    "🪷 Слухати плейлист",
+                    "Слухати плейлист",
                   )
                 : orderRandomBtn,
               canPersonalStream

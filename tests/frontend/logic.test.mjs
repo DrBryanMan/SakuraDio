@@ -375,6 +375,20 @@ test("getTrackAvailability reflects playing, queued, cooldown, busy, and unavail
   assert.equal(getTrackCooldownRemainingSec("tr1", { cooldowns: { tr1: nowMs - 500 } }, nowMs), 0);
 });
 
+test("favorites keep same-named releases separate from each other and from OSTs", async () => {
+  const { filterFavoritesEnhanced } = await import("../../docs/js/core/profile-logic.js");
+  const tracks = [
+    { id: "a", animeId: "1", animeTitle: "Echo", type: "OST" },
+    { id: "b", releaseId: "1", animeTitle: "Echo", type: "OST", mood: "calm" },
+    { id: "c", releaseId: "2", animeTitle: "Echo", type: "OST" },
+    { id: "d", releaseId: "1", animeTitle: "Echo", type: "OST" },
+  ];
+  assert.equal(groupAndSortFavorites(tracks).length, 3);
+  assert.deepEqual(filterFavoritesEnhanced(tracks, { type: "OST" }), [tracks[0]]);
+  assert.deepEqual(filterFavoritesEnhanced(tracks, { type: "RELEASE" }), tracks.slice(1));
+  assert.deepEqual(filterFavoritesEnhanced(tracks, { type: "RELEASE", mood: "calm" }), [tracks[1]]);
+});
+
 test("groupAndSortFavorites groups by anime title and sorts by date or alphabetically", () => {
   const favs = [
     { id: "t1", animeId: "a2", animeTitle: "Янгольські ритми", title: "My Soul", type: "OP", typeNumber: 1, favoritedAt: 1000 },
@@ -2428,6 +2442,7 @@ test("unread chat counter ignores automatic order messages and own messages", ()
 test("notification kind preferences default to enabled and respect per-kind disables", async () => {
   const {
     NOTIFICATION_KIND_OPTIONS,
+    filterEnabledNotifications,
     isNotificationKindEnabled,
     normalizeNotificationKindPrefs,
   } = await import("../../docs/js/core/notifications.js");
@@ -2443,6 +2458,19 @@ test("notification kind preferences default to enabled and respect per-kind disa
   assert.equal(isNotificationKindEnabled("follow", custom), false);
   assert.equal(isNotificationKindEnabled("order_playing", custom), true);
   assert.equal(isNotificationKindEnabled("unknown_kind", custom), true);
+
+  const filtered = filterEnabledNotifications(
+    [
+      { id: "1", kind: "order_next", isRead: false },
+      { id: "2", kind: "order_playing", isRead: false },
+      { id: "3", kind: "follow", isRead: false },
+    ],
+    custom,
+  );
+  assert.deepEqual(
+    filtered.map((it) => it.id),
+    ["2"],
+  );
 });
 
 test("notification center helpers deduplicate, cap, count unread, and resolve kind metadata", async () => {

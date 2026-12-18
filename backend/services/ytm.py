@@ -544,6 +544,135 @@ class YTMService:
     async def fetch_artist_metadata(self, name: str, *, alias: str | None = None) -> dict[str, Any] | None:
         return await asyncio.to_thread(self._fetch_artist_metadata_sync, name, alias)
 
+    def _get_artist_discography_sync(
+        self,
+        *,
+        channel_id: str | None = None,
+        name: str = "",
+        alias: str | None = None,
+    ) -> dict[str, Any]:
+        ytm = self._get_ytm()
+        cid = str(channel_id or "").strip() or None
+
+        if not cid:
+            queries = [str(x).strip() for x in (name, alias) if str(x or "").strip()]
+            matched: dict[str, Any] | None = None
+            for q in queries:
+                try:
+                    results = ytm.search(q, filter="artists", limit=5) or []
+                except Exception as exc:
+                    logger.warning("YTMusic artist search failed for %r: %s", q, exc)
+                    continue
+                for res in results:
+                    if not isinstance(res, dict) or not res.get("browseId"):
+                        continue
+                    cand_name = str(res.get("artist") or res.get("name") or "").strip()
+                    if cand_name and person_names_match(queries, [cand_name]):
+                        matched = res
+                        break
+                if matched:
+                    break
+            if not matched and queries:
+                # Fallback to first artist result if strict name match didn't trigger
+                try:
+                    results = ytm.search(queries[0], filter="artists", limit=1) or []
+                    if results and isinstance(results[0], dict) and results[0].get("browseId"):
+                        matched = results[0]
+                except Exception:
+                    matched = None
+            if matched:
+                cid = str(matched["browseId"]).strip()
+
+        if not cid:
+            return {"channelId": None, "artistName": name or alias or "", "albums": [], "singles": []}
+
+        try:
+            detail = ytm.get_artist(cid) or {}
+        except Exception as exc:
+            logger.warning("YTMusic get_artist failed for %s: %s", cid, exc)
+            return {"channelId": cid, "artistName": name or alias or "", "albums": [], "singles": []}
+
+        resolved_cid = str(detail.get("channelId") or cid).strip()[:64]
+        artist_name = str(detail.get("name") or name or alias or "").strip()
+
+        def _extract_section(sec: Any, default_type: str) -> list[dict[str, Any]]:
+            if not isinstance(sec, dict):
+                return []
+            raw_list = sec.get("results") or []
+            if sec.get("browseId") and sec.get("params"):
+                try:
+                    full = ytm.get_artist_albums(sec["browseId"], sec["params"])
+                    if isinstance(full, list) and full:
+                        raw_list = full
+                except Exception as exc:
+                    logger.warning("YTMusic get_artist_albums failed for %s: %s", cid, exc)
+
+            out: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for item in raw_list:
+                if not isinstance(item, dict):
+                    continue
+                bid = str(item.get("browseId") or "").strip()
+                title = str(item.get("title") or "").strip()
+                if not bid or not title or bid in seen:
+                    continue
+                seen.add(bid)
+                raw_type = str(item.get("type") or "").strip()
+                low_type = raw_type.lower()
+                if "upcoming" in low_type:
+                    continue
+                if "ep" in low_type.split():
+                    rel_type = "ep"
+                elif "single" in low_type:
+                    rel_type = "single"
+                elif "album" in low_type:
+                    rel_type = "album"
+                else:
+                    rel_type = default_type
+
+                year_val: int | None = None
+                raw_yr = item.get("year")
+                if raw_yr is not None:
+                    try:
+                        year_val = int(str(raw_yr)[:4])
+                    except (TypeError, ValueError):
+                        year_val = None
+
+                out.append(
+                    {
+                        "browseId": bid,
+                        "title": title,
+                        "releaseType": rel_type,
+                        "rawType": raw_type or rel_type.upper(),
+                        "year": year_val,
+                        "cover": _upgrade_thumb(item.get("thumbnails")),
+                    }
+                )
+            return out
+
+        albums = _extract_section(detail.get("albums"), "album")
+        singles = _extract_section(detail.get("singles"), "single")
+        return {
+            "channelId": resolved_cid,
+            "artistName": artist_name,
+            "albums": albums,
+            "singles": singles,
+        }
+
+    async def get_artist_discography(
+        self,
+        *,
+        channel_id: str | None = None,
+        name: str = "",
+        alias: str | None = None,
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            self._get_artist_discography_sync,
+            channel_id=channel_id,
+            name=name,
+            alias=alias,
+        )
+
     def invalidate_stream(self, video_id: str) -> None:
         self._stream_cache.delete(video_id)
 

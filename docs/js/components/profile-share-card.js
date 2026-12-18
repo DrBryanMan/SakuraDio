@@ -115,12 +115,15 @@ async function renderShareCardCanvas(canvas, profileData) {
 
   // 2. Top Brand Row
   ctx.fillStyle = "rgba(255,255,255,0.92)";
-  ctx.font = "700 24px 'Sakura Sans', 'Segoe UI', system-ui, sans-serif";
-  ctx.fillText("🌸 SakuraDio", 56, 74);
+  ctx.font = "800 24px 'Sakura Sans', 'Segoe UI', system-ui, sans-serif";
+  ctx.fillText("sakuradio", 56, 74);
+  const wBrand = ctx.measureText("sakuradio").width;
+  ctx.fillStyle = "#f06fae";
+  ctx.fillText(".", 56 + wBrand, 74);
 
   const rightBadges = [];
   if (stats.rank) rightBadges.push(`#${stats.rank} в рейтингу`);
-  if (streak.current > 0) rightBadges.push(`🔥 ${streak.current} дн.`);
+  if (streak.current > 0) rightBadges.push(`Стрік: ${streak.current} дн.`);
   if (rightBadges.length) {
     ctx.font = "600 20px 'DM Mono', ui-monospace, monospace";
     const badgeStr = rightBadges.join("   ·   ");
@@ -166,7 +169,7 @@ async function renderShareCardCanvas(canvas, profileData) {
   const tierMeta = getBlossomTierMeta(user.premiumTier);
   ctx.fillStyle = "#ffffff";
   ctx.font = "700 46px 'Sakura Sans', 'Segoe UI', system-ui, sans-serif";
-  const nameLine = tierMeta ? `${user.username}  ${tierMeta.icon}` : user.username || "Учасник";
+  const nameLine = tierMeta ? `${user.username} · ${tierMeta.name}` : user.username || "Учасник";
   ctx.fillText(truncateText(ctx, nameLine, 680), 216, 194);
 
   // Level + Title
@@ -219,7 +222,7 @@ async function renderShareCardCanvas(canvas, profileData) {
   if (pinned) {
     ctx.fillStyle = accentCss;
     ctx.font = "600 16px 'Sakura Sans', 'Segoe UI', system-ui, sans-serif";
-    ctx.fillText("📌 ТРЕК-ВІЗИТІВКА", 82, 480);
+    ctx.fillText("ТРЕК-ВІЗИТІВКА", 82, 480);
     ctx.fillStyle = "#ffffff";
     ctx.font = "700 24px 'Sakura Sans', 'Segoe UI', system-ui, sans-serif";
     ctx.fillText(truncateText(ctx, `${pinned.title} — ${pinned.artistDisplay || ""}`, 520), 82, 515);
@@ -229,7 +232,7 @@ async function renderShareCardCanvas(canvas, profileData) {
   } else {
     ctx.fillStyle = accentCss;
     ctx.font = "600 16px 'Sakura Sans', 'Segoe UI', system-ui, sans-serif";
-    ctx.fillText("🎧 ПРОФІЛЬ СЛУХАЧА", 82, 480);
+    ctx.fillText("ПРОФІЛЬ СЛУХАЧА", 82, 480);
     ctx.fillStyle = "#ffffff";
     ctx.font = "600 22px 'Sakura Sans', 'Segoe UI', system-ui, sans-serif";
     ctx.fillText(`sakuradio · /u/${user.username || ""}`, 82, 520);
@@ -238,7 +241,7 @@ async function renderShareCardCanvas(canvas, profileData) {
   if (topAnimes.length) {
     ctx.fillStyle = accentCss;
     ctx.font = "600 16px 'Sakura Sans', 'Segoe UI', system-ui, sans-serif";
-    ctx.fillText("🏆 ТОП ТАЙТЛІВ", 650, 480);
+    ctx.fillText("ТОП ТАЙТЛІВ", 650, 480);
     ctx.fillStyle = "rgba(255,255,255,0.9)";
     ctx.font = "500 18px 'Sakura Sans', 'Segoe UI', system-ui, sans-serif";
     topAnimes.forEach((an, idx) => {
@@ -250,7 +253,7 @@ async function renderShareCardCanvas(canvas, profileData) {
     ctx.fill();
     ctx.fillStyle = "#ffffff";
     ctx.font = "600 18px 'Sakura Sans', 'Segoe UI', system-ui, sans-serif";
-    ctx.fillText("Приєднуйся до етеру аніме-музики 🌸", 674, 513);
+    ctx.fillText("Приєднуйся до етеру аніме-музики", 674, 513);
   }
 }
 

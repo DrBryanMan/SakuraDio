@@ -1,6 +1,6 @@
 /** Admin view (/admin): sakuradio-next Fluent layout for Animes + AnimeThemes/Hikka Importer, Artists, Unbound files/tracks. */
 
-import { createPosterEl, fmtBytes, fmtDuration, h, icon } from "../core/dom.js";
+import { createPosterEl, fmtBytes, fmtDuration, h, icon, uiIcon } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
 import { getAllTracksFlat, getServerNowMs, store, subscribe } from "../core/store.js";
 import { apiRequest, fetchCatalog } from "../core/api.js";
@@ -29,10 +29,13 @@ import { showToast } from "../components/toast.js";
 import { createPager } from "../components/pager.js";
 import { hikkaIcon } from "../components/hikka-icon.js";
 import {
+  openAddReleaseModal,
+  openAddReleaseTrackModal,
   openBanTrackModal,
   openBindDialog,
   openEditAnimeModal,
   openEditArtistModal,
+  openEditReleaseModal,
   openLinkTracksModal,
   openOstAlbumModal,
   openRenameFileModal,
@@ -73,6 +76,7 @@ export function mountAdminView(container) {
   let artistSearchQuery = "";
   let artistPage = 1;
   let artistPageSize = 16;
+  const artistSubTabById = new Map();
   let unboundSearchQuery = "";
   const unboundPages = { files: 1, notFound: 1, noArtist: 1 };
   const UNBOUND_PAGE_SIZE = 10;
@@ -98,7 +102,8 @@ export function mountAdminView(container) {
         class: `badge mood-chip ${mm.cls}`,
         title: `Настрій: ${mm.label}${tr.energy != null ? ` (енергія ${Math.round(tr.energy * 100)}%)` : ""}${tr.bpm ? ` · ~${Math.round(tr.bpm)} BPM` : ""}${tr.moodLocked ? " · вручну" : ""}`,
       },
-      `${mm.icon} ${mm.shortLabel}`,
+      uiIcon(mm.iconName, "sm"),
+      mm.shortLabel,
     );
   };
 
@@ -121,7 +126,7 @@ export function mountAdminView(container) {
             const mm = formatMoodMeta(res?.mood);
             showToast(
               mm
-                ? `Настрій «${tr.title}»: ${mm.icon} ${mm.label} (${Math.round((res.energy || 0) * 100)}%)`
+                ? `Настрій «${tr.title}»: ${mm.label} (${Math.round((res.energy || 0) * 100)}%)`
                 : "Настрій треку визначено!",
               "ok",
             );
@@ -354,7 +359,7 @@ export function mountAdminView(container) {
   };
 
   const tabContent = h("div", { class: "admin-stack" });
-  const tabsWrap = h("div", { class: "selector-bar", role: "tablist" });
+  const tabsWrap = h("div", { class: "segmented", role: "tablist", "aria-label": t.nav.admin });
 
   const loadUnbound = async () => {
     try {
@@ -2085,6 +2090,17 @@ export function mountAdminView(container) {
                   "button",
                   {
                     type: "button",
+                    class: "btn sm accent",
+                    title: "Додати власний сингл або альбом виконавцю",
+                    onclick: () => openAddReleaseModal(art, renderArtistsList),
+                  },
+                  icon("add", "sm"),
+                  "Реліз",
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
                     class: "btn icon-only sm",
                     title: t.common.edit,
                     "aria-label": t.common.edit,
@@ -2123,63 +2139,203 @@ export function mountAdminView(container) {
               h("span", { class: "chev", "aria-hidden": "true" }, icon("chevron-down")),
             ),
             isOpen
-              ? h(
-                  "div",
-                  { class: "expander-body" },
-                  artTracks.length
-                    ? h(
+              ? (() => {
+                  const artReleases = (store.catalog.releases || []).filter((r) => r.artistId === art.id);
+                  const animeTracks = artTracks.filter((tr) => !tr.releaseId);
+                  const subTab = artistSubTabById.get(art.id) || (artReleases.length ? "releases" : "anime");
+                  const renderTrackRow = (tr) =>
+                    h(
+                      "div",
+                      { class: "list-row admin-track-row" },
+                      tr.typeLabel
+                        ? h("span", { class: typeChipClass(tr.type, { muted: true }) }, tr.typeLabel)
+                        : h("span", { class: "type-chip is-muted" }, tr.trackNumber ? `#${tr.trackNumber}` : "—"),
+                      h(
                         "div",
-                        { class: "admin-artist-tracks" },
-                        ...artTracks.map((tr) =>
+                        { class: "row-main" },
+                        h("strong", { title: tr.title }, tr.title),
+                        h("small", null, tr.releaseId ? (tr.releaseTitle || "Реліз") : renderMetaLinks(tr)),
+                      ),
+                      h(
+                        "div",
+                        { class: "row-side admin-track-side" },
+                        renderAudioSourceBadge(tr),
+                        renderTrackMoodBadge(tr),
+                        h(
+                          "div",
+                          { class: "row-actions" },
                           h(
+                            "button",
+                            {
+                              type: "button",
+                              class: "btn sm",
+                              title: "Обрати або замінити версію треку / кліпу",
+                              onclick: () => openYtmVersionModal(tr, { onUpdated: renderArtistsList }),
+                            },
+                            icon("ytm", "sm"),
+                            "Версія",
+                          ),
+                          !tr.isBanned ? createAnalyzeMoodButton(tr, renderArtistsList) : null,
+                          h(
+                            "button",
+                            {
+                              type: "button",
+                              class: "btn sm",
+                              onclick: () =>
+                                openTrackFormModal({ animeId: tr.animeId, track: tr, onSaved: renderArtistsList }),
+                            },
+                            "Редагувати",
+                          ),
+                          tr.releaseId
+                            ? h(
+                                "button",
+                                {
+                                  type: "button",
+                                  class: "btn danger sm icon-only",
+                                  title: "Видалити трек",
+                                  onclick: async () => {
+                                    const ok = await openConfirmDialog({
+                                      title: `Видалити трек «${tr.title}»`,
+                                      message: "Трек буде видалено з релізу.",
+                                      confirmLabel: t.common.delete,
+                                    });
+                                    if (!ok) return;
+                                    try {
+                                      await apiRequest(`/api/tracks/${encodeURIComponent(tr.id)}`, { method: "DELETE" });
+                                      showToast("Трек видалено", "ok");
+                                      await fetchCatalog();
+                                      renderArtistsList();
+                                    } catch (err) {
+                                      showToast(err.message, "err");
+                                    }
+                                  },
+                                },
+                                icon("delete", "sm"),
+                              )
+                            : null,
+                        ),
+                      ),
+                    );
+
+                  const relTypeLabel = (rt) => (rt === "album" ? "Альбом" : rt === "ep" ? "EP" : "Сингл");
+
+                  return h(
+                    "div",
+                    { class: "expander-body" },
+                    h(
+                      "div",
+                      { class: "admin-artist-subtabs" },
+                      h(
+                        "button",
+                        {
+                          type: "button",
+                          class: `btn sm${subTab === "releases" ? " accent" : " subtle"}`,
+                          onclick: () => {
+                            artistSubTabById.set(art.id, "releases");
+                            renderArtistsList();
+                          },
+                        },
+                        `Власні релізи (${artReleases.length})`,
+                      ),
+                      h(
+                        "button",
+                        {
+                          type: "button",
+                          class: `btn sm${subTab === "anime" ? " accent" : " subtle"}`,
+                          onclick: () => {
+                            artistSubTabById.set(art.id, "anime");
+                            renderArtistsList();
+                          },
+                        },
+                        `Аніме-OST (${animeTracks.length})`,
+                      ),
+                    ),
+                    subTab === "releases"
+                      ? artReleases.length
+                        ? h(
                             "div",
-                            { class: "list-row admin-track-row" },
-                            tr.typeLabel
-                              ? h("span", { class: typeChipClass(tr.type, { muted: true }) }, tr.typeLabel)
-                              : h("span", { class: "type-chip is-muted" }, "—"),
-                            h(
-                              "div",
-                              { class: "row-main" },
-                              h("strong", { title: tr.title }, tr.title),
-                              h("small", null, renderMetaLinks(tr)),
-                            ),
-                            h(
-                              "div",
-                              { class: "row-side admin-track-side" },
-                              renderAudioSourceBadge(tr),
-                              renderTrackMoodBadge(tr),
+                            { class: "admin-artist-tracks", style: { gap: "10px" } },
+                            ...artReleases.map((rel) =>
                               h(
                                 "div",
-                                { class: "row-actions" },
+                                { class: "admin-release-card" },
                                 h(
-                                  "button",
-                                  {
-                                    type: "button",
-                                    class: "btn sm",
-                                    title: "Обрати або замінити версію треку / кліпу",
-                                    onclick: () => openYtmVersionModal(tr, { onUpdated: renderArtistsList }),
-                                  },
-                                  icon("ytm", "sm"),
-                                  "Версія",
+                                  "div",
+                                  { class: "admin-release-head" },
+                                  h(
+                                    "div",
+                                    { class: "row-actions" },
+                                    h("strong", null, rel.title),
+                                    h("span", { class: "badge" }, relTypeLabel(rel.releaseType)),
+                                    rel.year ? h("span", { class: "badge num" }, String(rel.year)) : null,
+                                  ),
+                                  h(
+                                    "div",
+                                    { class: "row-actions" },
+                                    h(
+                                      "button",
+                                      {
+                                        type: "button",
+                                        class: "btn sm",
+                                        onclick: () => openAddReleaseTrackModal(rel, renderArtistsList),
+                                      },
+                                      icon("add", "sm"),
+                                      "Трек",
+                                    ),
+                                    h(
+                                      "button",
+                                      {
+                                        type: "button",
+                                        class: "btn sm",
+                                        onclick: () => openEditReleaseModal(rel, renderArtistsList),
+                                      },
+                                      "Ред.",
+                                    ),
+                                    h(
+                                      "button",
+                                      {
+                                        type: "button",
+                                        class: "btn danger sm icon-only",
+                                        title: "Видалити реліз",
+                                        onclick: async () => {
+                                          const ok = await openConfirmDialog({
+                                            title: `Видалити реліз «${rel.title}»`,
+                                            message: "Буде видалено реліз і всі його треки.",
+                                            confirmLabel: t.common.delete,
+                                          });
+                                          if (!ok) return;
+                                          try {
+                                            await apiRequest(`/api/releases/${encodeURIComponent(rel.id)}`, { method: "DELETE" });
+                                            showToast("Реліз видалено", "ok");
+                                            await fetchCatalog();
+                                            renderArtistsList();
+                                          } catch (err) {
+                                            showToast(err.message, "err");
+                                          }
+                                        },
+                                      },
+                                      icon("delete", "sm"),
+                                    ),
+                                  ),
                                 ),
-                                !tr.isBanned ? createAnalyzeMoodButton(tr, renderArtistsList) : null,
                                 h(
-                                  "button",
-                                  {
-                                    type: "button",
-                                    class: "btn sm",
-                                    onclick: () =>
-                                      openTrackFormModal({ animeId: tr.animeId, track: tr, onSaved: renderArtistsList }),
-                                  },
-                                  "Редагувати",
+                                  "div",
+                                  { class: "admin-release-tracks" },
+                                  ...(rel.tracks || []).map((tr) => renderTrackRow(tr)),
                                 ),
                               ),
                             ),
-                          ),
-                        ),
-                      )
-                    : h("div", { class: "empty" }, h("p", null, "До цього виконавця ще не прив'язано треків.")),
-                )
+                          )
+                        : h(
+                            "p",
+                            { class: "field-hint", style: { padding: "0 14px 10px" } },
+                            "Ще немає власних синглів чи альбомів. Натисніть «+ Реліз», щоб додати.",
+                          )
+                      : animeTracks.length
+                      ? h("div", { class: "admin-artist-tracks" }, ...animeTracks.map((tr) => renderTrackRow(tr)))
+                      : h("div", { class: "empty" }, h("p", null, "Аніме-OST не прив'язані.")),
+                  );
+                })()
               : null,
           );
         })

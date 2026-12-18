@@ -104,6 +104,12 @@ export function isNotificationKindEnabled(kind, prefs = null) {
   return map[key] !== false;
 }
 
+export function filterEnabledNotifications(items, prefs = null) {
+  if (!Array.isArray(items)) return [];
+  const map = prefs || getNotificationKindPrefs();
+  return items.filter((it) => it && isNotificationKindEnabled(it.kind, map));
+}
+
 export function setNotificationKindEnabled(kind, enabled) {
   if (!kind || !Object.hasOwn(NOTIFICATION_KIND_META, kind)) return;
   const next = getNotificationKindPrefs();
@@ -111,6 +117,15 @@ export function setNotificationKindEnabled(kind, enabled) {
   try {
     localStorage.setItem(LS_NOTIF_KINDS, JSON.stringify(next));
   } catch {}
+  if (!next[kind]) {
+    const filtered = filterEnabledNotifications(store.notifications.items, next);
+    if (filtered.length !== store.notifications.items.length) {
+      store.notifications.items = filtered;
+      store.notifications.unreadCount = countUnreadNotifications(filtered);
+    }
+  } else if (store.session.user) {
+    fetchNotifications({ silent: true });
+  }
   emit("notifications");
 }
 
@@ -188,22 +203,40 @@ export async function requestBrowserNotificationPermission() {
   }
 }
 
-export function maybeShowBrowserNotification(notif) {
-  if (!notif || !isBrowserNotificationsEnabled() || !isNotificationKindEnabled(notif.kind)) return false;
-  // Show OS notification when tab is in background (or for order_playing/order_next even if minimized)
-  if (typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus?.()) {
+export async function maybeShowBrowserNotification(notif, { force = false } = {}) {
+  if (!notif || !isBrowserNotificationsEnabled()) return false;
+  if (!force && !isNotificationKindEnabled(notif.kind)) return false;
+  // Show OS notification when tab is in background or unfocused (unless forced by test button)
+  if (!force && typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus?.()) {
     return false;
   }
+  const appBase = typeof window !== "undefined" ? window.__SAKURADIO_BASE__ || "" : "";
+  const meta = getNotificationKindMeta(notif.kind);
+  const title = notif.title || `${meta.emoji} SakuraDio`;
+  const options = {
+    body: notif.body || "",
+    icon: `${appBase}/assets/logo.png`,
+    badge: `${appBase}/assets/logo.png`,
+    tag: `sakuradio:${notif.kind}:${notif.id}`,
+    data: { link: notif.link || null },
+    silent: false,
+  };
+
+  // Prefer ServiceWorkerRegistration.showNotification (more reliable in background tabs, PWA, and Windows 11)
   try {
-    const appBase = typeof window !== "undefined" ? window.__SAKURADIO_BASE__ || "" : "";
-    const meta = getNotificationKindMeta(notif.kind);
-    const n = new Notification(notif.title || `${meta.emoji} SakuraDio`, {
-      body: notif.body || "",
-      icon: `${appBase}/assets/logo.png`,
-      badge: `${appBase}/assets/logo.png`,
-      tag: `sakuradio:${notif.kind}:${notif.id}`,
-      silent: false,
-    });
+    if (typeof navigator !== "undefined" && navigator.serviceWorker?.getRegistration) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg && typeof reg.showNotification === "function") {
+        await reg.showNotification(title, options);
+        return true;
+      }
+    }
+  } catch {
+    // Fall back to window.Notification below
+  }
+
+  try {
+    const n = new Notification(title, options);
     n.onclick = () => {
       try {
         window.focus();
@@ -215,6 +248,19 @@ export function maybeShowBrowserNotification(notif) {
   } catch {
     return false;
   }
+}
+
+export async function sendTestBrowserNotification() {
+  return maybeShowBrowserNotification(
+    {
+      id: `test-${Date.now()}`,
+      kind: "system",
+      title: "SakuraDio — Тестове сповіщення",
+      body: "Якщо ви бачите це вікно, системні сповіщення браузера на ПК працюють!",
+      link: "/settings#settings-app",
+    },
+    { force: true },
+  );
 }
 
 let loadedForUserId = null;
@@ -238,8 +284,9 @@ export async function fetchNotifications({ silent = false } = {}) {
   try {
     const res = await apiRequest("/api/me/notifications?limit=40");
     if ((store.session.user?.id || null) !== uid) return;
-    store.notifications.items = Array.isArray(res.items) ? res.items : [];
-    store.notifications.unreadCount = Number(res.unreadCount ?? countUnreadNotifications(store.notifications.items));
+    const enabledItems = filterEnabledNotifications(Array.isArray(res.items) ? res.items : []);
+    store.notifications.items = enabledItems;
+    store.notifications.unreadCount = countUnreadNotifications(enabledItems);
     store.notifications.loaded = true;
     loadedForUserId = uid;
   } catch {
@@ -250,8 +297,10 @@ export async function fetchNotifications({ silent = false } = {}) {
   }
 }
 
-export function handleIncomingWsNotification(notif) {
+export async function handleIncomingWsNotification(notif) {
   if (!notif || typeof notif !== "object" || !notif.id) return;
+  if (!isNotificationKindEnabled(notif.kind)) return;
+
   const alreadyExists = store.notifications.items.some((it) => it && it.id === notif.id);
   store.notifications.items = mergeIncomingNotification(store.notifications.items, notif, MAX_LOCAL_NOTIFICATIONS);
   if (!alreadyExists && !notif.isRead) {
@@ -260,9 +309,8 @@ export function handleIncomingWsNotification(notif) {
   store.notifications.loaded = true;
   emit("notifications", notif);
 
-  const kindEnabled = isNotificationKindEnabled(notif.kind);
-  const shownOs = kindEnabled ? maybeShowBrowserNotification(notif) : false;
-  if (kindEnabled && !shownOs && isInAppNotificationToastsEnabled()) {
+  const shownOs = await maybeShowBrowserNotification(notif);
+  if (!shownOs && isInAppNotificationToastsEnabled()) {
     const meta = getNotificationKindMeta(notif.kind);
     const toastText = notif.body ? `${meta.emoji} ${notif.title} — ${notif.body}` : `${meta.emoji} ${notif.title}`;
     showToast(toastText, "info", 4200);

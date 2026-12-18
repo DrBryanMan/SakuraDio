@@ -1,6 +1,6 @@
 /** Participant Profile Dialogs: 3-tab Profile Editor and Followers/Following List Dialog. */
 
-import { fmtRelativeTime, h, icon } from "../core/dom.js";
+import { fmtRelativeTime, h, icon, tierBadge, tierIcon } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
 import { mediaUrl } from "../core/config.js";
 import { apiRequest, fetchSession } from "../core/api.js";
@@ -326,7 +326,7 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
           "span",
           { class: "profile-preset-thumb" },
           art,
-          !unlocked ? h("span", { class: "profile-preset-lock" }, `${p.tierIcon} ${p.tierName}`) : null,
+          !unlocked ? h("span", { class: "profile-preset-lock" }, tierIcon(p.tierId, "sm"), p.tierName) : null,
         ),
         h("span", { class: "profile-preset-name" }, p.label),
       );
@@ -613,7 +613,7 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
         "div",
         { class: "field-label-row" },
         h("label", null, "Персональний колір профілю"),
-        !canBlossom1 ? h("span", { class: "badge" }, "🌸 Потрібен Blossom Sakura") : null,
+        !canBlossom1 ? h("span", { class: "badge" }, tierIcon("sakura", "sm"), "Потрібен Blossom Sakura") : null,
       ),
       hueHost,
     ),
@@ -622,8 +622,8 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
   const tabShowcase = h(
     "div",
     { class: "profile-edit-pane" },
-    h("div", { class: "field" }, h("label", null, "📌 Трек-візитівка"), pinnedHost),
-    h("div", { class: "field" }, h("label", null, "⭐ Вітрина улюблених тайтлів (до 3)"), showcaseHost),
+    h("div", { class: "field" }, h("label", null, icon("pin", "sm"), " Трек-візитівка"), pinnedHost),
+    h("div", { class: "field" }, h("label", null, icon("star", "sm"), " Вітрина улюблених тайтлів (до 3)"), showcaseHost),
     h(
       "div",
       { class: "profile-social-inputs-grid" },
@@ -687,8 +687,8 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
       h(
         "div",
         { class: "field-label-row" },
-        h("label", null, "🔒 Приватність профілю"),
-        !canBlossom1 ? h("span", { class: "badge" }, "🌸 Потрібен Blossom Sakura") : null,
+        h("label", null, icon("lock", "sm"), " Приватність профілю"),
+        !canBlossom1 ? h("span", { class: "badge" }, tierIcon("sakura", "sm"), "Потрібен Blossom Sakura") : null,
       ),
       h("label", { class: "checkbox-row" }, hidePresenceCheck, h("span", null, "Приховати статус «Онлайн / Слухає»")),
       h("label", { class: "checkbox-row" }, hideHistoryCheck, h("span", null, "Приховати історію замовлень від інших")),
@@ -929,7 +929,7 @@ export function openFollowsDialog(username, initialTab = "followers", { onChange
                       }
                     },
                   },
-                  u.isMutual ? "🤝 Взаємно" : u.isFollowing ? "✓ Ви підписані" : "+ Підписатися",
+                  u.isMutual ? [icon("mutual", "sm"), " Взаємно"] : u.isFollowing ? [icon("check", "sm"), " Ви підписані"] : "+ Підписатися",
                 )
               : null;
 
@@ -954,7 +954,7 @@ export function openFollowsDialog(username, initialTab = "followers", { onChange
                 "div",
                 { class: "follows-dialog-name" },
                 h("strong", null, u.username),
-                tierMeta ? h("span", { class: "badge accent" }, tierMeta.icon) : null,
+                tierBadge(tierMeta, { compact: true }),
                 u.isMutual ? h("span", { class: "badge accent" }, "Взаємно") : null,
               ),
               h("small", { class: "muted" }, presText),

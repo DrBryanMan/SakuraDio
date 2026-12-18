@@ -405,21 +405,21 @@ export function getAnimeOrderState(animeId, radioState, nowMs = Date.now()) {
  * Evaluate whether a track can be ordered right now by the current client.
  */
 export const MOOD_META = {
-  calm: { label: "Спокійний", shortLabel: "Спокійний", icon: "🌙", cls: "mood-calm" },
-  balanced: { label: "Помірний", shortLabel: "Помірний", icon: "🌸", cls: "mood-balanced" },
-  energetic: { label: "Енергійний", shortLabel: "Драйв", icon: "⚡", cls: "mood-energetic" },
-  intense: { label: "Хардкор", shortLabel: "Хардкор", icon: "🔥", cls: "mood-intense" },
+  calm: { label: "Спокійний", shortLabel: "Спокійний", iconName: "moon", cls: "mood-calm" },
+  balanced: { label: "Помірний", shortLabel: "Помірний", iconName: "sakura", cls: "mood-balanced" },
+  energetic: { label: "Енергійний", shortLabel: "Драйв", iconName: "bolt", cls: "mood-energetic" },
+  intense: { label: "Хардкор", shortLabel: "Хардкор", iconName: "flame", cls: "mood-intense" },
 };
 
 export const DEEP_NIGHT_JOKES = [
-  "🌙 Тссс… люди вже сплять! Цей трек розбудить половину чату — давай щось спокійніше до {until} 😴",
-  "🛌 Гей, ти розбудиш усіх сусідів по етеру! Вночі хардкор під замком — обери щось м'якше 🌙",
-  "🔇 Занадто гучно для нічного етеру! Слухачі вже вкрилися пледиком — збережи цей бенгер на ранок ✨",
-  "🦉 Навіть нічні сови попросили прикрутити гучність. До {until} граємо лише спокійні треки 🌙",
-  "🌸 Тссс! Сакура вже спить, а цей трек підніме на ноги весь Токіо. Обери щось затишніше до ранку 🌙",
-  "⚔️ Шонен-бійка серед ночі?! Люди сплять — розбудиш! Повертайся з цим треком після {until} 😴",
-  "🎸 Гітари вже відпочивають у чохлах. Вночі в етері лише спокійні вайби, щоб нікого не розбудити 🌙",
-  "🍵 Зараз час для теплого чаю і тихих ендінгів, а не для слему під вікнами. Спробуй щось спокійніше! ✨",
+  "Тссс… люди вже сплять! Цей трек розбудить половину чату — давай щось спокійніше до {until}",
+  "Гей, ти розбудиш усіх сусідів по етеру! Вночі хардкор під замком — обери щось м'якше",
+  "Занадто гучно для нічного етеру! Слухачі вже вкрилися пледиком — збережи цей бенгер на ранок",
+  "Навіть нічні сови попросили прикрутити гучність. До {until} граємо лише спокійні треки",
+  "Тссс! Сакура вже спить, а цей трек підніме на ноги весь Токіо. Обери щось затишніше до ранку",
+  "Шонен-бійка серед ночі?! Люди сплять — розбудиш! Повертайся з цим треком після {until}",
+  "Гітари вже відпочивають у чохлах. Вночі в етері лише спокійні вайби, щоб нікого не розбудити",
+  "Зараз час для теплого чаю і тихих ендінгів, а не для слему під вікнами. Спробуй щось спокійніше!",
 ];
 
 export function formatMoodMeta(mood) {
@@ -462,7 +462,7 @@ export function getTrackNightStatus(track, nightMode) {
       phase: "transition_start",
       until,
       message:
-        "🌙 Починається нічний етер — цей трек досить гучний. Після перехідної години подібні треки будуть заблоковані до ранку. Ти точно хочеш розкачати чат перед сном?",
+        "Починається нічний етер — цей трек досить гучний. Після перехідної години подібні треки будуть заблоковані до ранку. Ти точно хочеш розкачати чат перед сном?",
     };
   }
   if (nightMode.phase === "transition_end") {
@@ -471,7 +471,7 @@ export function getTrackNightStatus(track, nightMode) {
       phase: "transition_end",
       until: nightMode.nightEnd || "07:00",
       message:
-        "🌅 Етер ще прокидається — дехто ще досипає під спокійну музику, а цей трек доволі гучний. Точно влаштовуємо ранковий будильник?",
+        "Етер ще прокидається — дехто ще досипає під спокійну музику, а цей трек доволі гучний. Точно влаштовуємо ранковий будильник?",
     };
   }
   return { status: "ok", phase: nightMode.phase || "day", message: "" };
@@ -533,11 +533,13 @@ export function groupTracksByAnime(tracks, sortBy = "alpha", trackRequestCounts 
   const reqCount = (tr) => Number(trackRequestCounts?.[tr.id] || 0);
   for (const tr of tracks || []) {
     if (!tr) continue;
-    const animeTitle = (tr.animeTitle || tr.animeOriginalTitle || "Без тайтлу").trim();
-    const key = tr.animeId ? `id:${tr.animeId}` : `t:${animeTitle.toLowerCase()}`;
+    const releaseId = tr.animeId ? null : tr.releaseId;
+    const animeTitle = ((releaseId && tr.releaseTitle) || tr.animeTitle || tr.animeOriginalTitle || "Без тайтлу").trim();
+    const key = releaseId ? `release:${releaseId}` : tr.animeId ? `id:${tr.animeId}` : `t:${animeTitle.toLowerCase()}`;
     const favAt = Number(tr.favoritedAt || 0);
     if (!byAnime.has(key)) {
       byAnime.set(key, {
+        releaseId,
         animeId: tr.animeId || null,
         animeTitle,
         animeOriginalTitle: (tr.animeOriginalTitle || "").trim(),
@@ -1213,11 +1215,17 @@ export function computeAnimeSummaryStats(tracks, trackRequestCounts = {}) {
 export function computeArtistPageStats(artist, tracks, allArtists = [], trackRequestCounts = {}) {
   const base = computeAnimeSummaryStats(tracks, trackRequestCounts);
   const animeIds = new Set();
+  const releaseIds = new Set();
+  let releaseTracksCount = 0;
   const collabCounts = new Map();
   const votedCandidates = [];
 
   for (const tr of tracks || []) {
     if (tr?.animeId) animeIds.add(tr.animeId);
+    if (tr?.releaseId) {
+      releaseIds.add(tr.releaseId);
+      releaseTracksCount += 1;
+    }
     const votes = Number(trackRequestCounts?.[tr?.id] || 0);
     if (votes > 0) {
       votedCandidates.push({ track: tr, votes });
@@ -1256,7 +1264,37 @@ export function computeArtistPageStats(artist, tracks, allArtists = [], trackReq
   return {
     ...base,
     animeCount: animeIds.size,
+    releasesCount: releaseIds.size,
+    releaseTracksCount,
     topTracks: votedCandidates.slice(0, 3),
     collaborators,
   };
+}
+
+export function groupTracksByRelease(tracks, releases = []) {
+  const byId = new Map();
+  const releaseMeta = new Map((releases || []).map((r) => [r.id, r]));
+  for (const tr of tracks || []) {
+    if (!tr?.releaseId) continue;
+    let group = byId.get(tr.releaseId);
+    if (!group) {
+      const meta = releaseMeta.get(tr.releaseId);
+      group = {
+        id: tr.releaseId,
+        title: meta?.title || tr.releaseTitle || tr.album || "Реліз",
+        releaseType: meta?.releaseType || tr.releaseType || "single",
+        year: meta?.year ?? tr.releaseYear ?? null,
+        cover: meta?.cover || tr.animePoster || null,
+        tracks: [],
+      };
+      byId.set(tr.releaseId, group);
+    }
+    group.tracks.push(tr);
+  }
+  const out = Array.from(byId.values());
+  for (const g of out) {
+    g.tracks.sort((a, b) => (a.trackNumber || 999) - (b.trackNumber || 999) || compareUk(a.title, b.title));
+  }
+  out.sort((a, b) => (b.year || 0) - (a.year || 0) || compareUk(a.title, b.title));
+  return out;
 }

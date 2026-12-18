@@ -101,7 +101,7 @@ export function createPlaylistCardEl(pl, { onChanged = null, viewMode = "compact
         {
           type: "button",
           class: "btn subtle sm icon-only personal-play-btn",
-          title: "🪷 Слухати плейлист в особистому потоці (Blossom Lotus)",
+          title: "Слухати плейлист в особистому потоці (Blossom Lotus)",
           "aria-label": `Слухати «${pl.title}» в особистому потоці`,
           onclick: triggerPersonalPlay,
         },
@@ -202,7 +202,7 @@ export function createPlaylistCardEl(pl, { onChanged = null, viewMode = "compact
           {
             type: "button",
             class: "pl-card-play-fab",
-            title: "🪷 Слухати плейлист в особистому потоці (Blossom Lotus)",
+            title: "Слухати плейлист в особистому потоці (Blossom Lotus)",
             "aria-label": `Слухати «${pl.title}» в особистому потоці`,
             onclick: triggerPersonalPlay,
           },

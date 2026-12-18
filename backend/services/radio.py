@@ -786,6 +786,7 @@ class RadioEngine:
                         .where(Track.id.in_(track_ids))
                         .options(
                             selectinload(Track.anime),
+                            selectinload(Track.release),
                             selectinload(Track.audio_file),
                             selectinload(Track.artist_links).selectinload(TrackArtist.artist),
                         )
@@ -967,6 +968,7 @@ class RadioEngine:
             .where(Track.is_banned.is_(False))
             .options(
                 selectinload(Track.anime),
+                selectinload(Track.release),
                 selectinload(Track.audio_file),
                 selectinload(Track.artist_links).selectinload(TrackArtist.artist),
             )
@@ -987,6 +989,7 @@ class RadioEngine:
         stmt = select(QueueItem).options(
             selectinload(QueueItem.votes).selectinload(QueueVote.user),
             selectinload(QueueItem.track).selectinload(Track.anime),
+            selectinload(QueueItem.track).selectinload(Track.release),
             selectinload(QueueItem.track).selectinload(Track.audio_file),
             selectinload(QueueItem.track)
             .selectinload(Track.artist_links)

@@ -381,7 +381,7 @@ export function mountShareView(container) {
             const enabled = Boolean(data.stream.enabled);
             const br = data.stream.bitrate || 192;
             streamBadgeEl.className = `badge ${enabled ? "accent" : ""}`;
-            streamBadgeEl.textContent = enabled ? `MP3 • ${br} kbps • ICY` : "FFmpeg недоступний";
+            streamBadgeEl.textContent = enabled ? `MP3 ${br} kbps (ICY)` : "FFmpeg недоступний";
           }
           if (streamUrlInputEl && data.stream.mp3Url) {
             streamUrlInputEl.value = data.stream.mp3Url;
@@ -663,7 +663,7 @@ export function mountShareView(container) {
           (streamBadgeEl = h(
             "span",
             { class: `badge ${streamEnabled ? "accent" : ""}` },
-            streamEnabled ? `MP3 • ${bitrate} kbps • ICY` : "FFmpeg недоступний",
+            streamEnabled ? `MP3 ${bitrate} kbps (ICY)` : "FFmpeg недоступний",
           )),
         ),
 

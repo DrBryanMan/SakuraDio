@@ -841,7 +841,7 @@ export function switchStream(streamId, { persist = true } = {}) {
 
 export function playPersonalTrack(track, { contextTracks = null, source = null } = {}) {
   if (!hasPersonalStreamAccess()) {
-    showToast("Особистий потік доступний на рівні Blossom Lotus 🪷", "info");
+    showToast("Особистий потік доступний на рівні Blossom Lotus", "info");
     return false;
   }
   const hasContext = Array.isArray(contextTracks) && contextTracks.length > 0;
@@ -868,7 +868,7 @@ export function playPersonalTrack(track, { contextTracks = null, source = null }
 
 export function playPersonalPlaylist(playlist, { shuffle = false, startTrackId = null } = {}) {
   if (!hasPersonalStreamAccess()) {
-    showToast("Особистий потік доступний на рівні Blossom Lotus 🪷", "info");
+    showToast("Особистий потік доступний на рівні Blossom Lotus", "info");
     return false;
   }
   const built = buildPersonalQueueFromPlaylist(playlist, { shuffle, startTrackId });
@@ -893,7 +893,7 @@ export function playPersonalPlaylist(playlist, { shuffle = false, startTrackId =
 
 export function appendToPersonalQueue(track) {
   if (!hasPersonalStreamAccess()) {
-    showToast("Особистий потік доступний на рівні Blossom Lotus 🪷", "info");
+    showToast("Особистий потік доступний на рівні Blossom Lotus", "info");
     return false;
   }
   const norm = normalizePersonalTrack(track);

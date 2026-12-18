@@ -101,7 +101,7 @@ export function mountProfileHistoryView(container, routeUsername = null) {
       { id: "order", label: "Замовлення", count: counts.order },
       { id: "vote", label: "Голоси", count: counts.vote },
       { id: "played", label: "Прозвучали", count: counts.played },
-      { id: "dedication", label: "💌 Присвяти", count: counts.dedication },
+      { id: "dedication", label: "Присвяти", iconName: "mail", count: counts.dedication },
     ];
     tabsHost.replaceChildren(
       ...defs.map((tb) =>
@@ -117,6 +117,7 @@ export function mountProfileHistoryView(container, routeUsername = null) {
               fetchHistory({ append: false });
             },
           },
+          tb.iconName ? icon(tb.iconName, "sm") : null,
           tb.label,
           h("span", { class: "count num" }, String(tb.count ?? 0)),
         ),
@@ -193,7 +194,7 @@ export function mountProfileHistoryView(container, routeUsername = null) {
               { class: "history-title-row" },
               h("strong", { title: it.title }, it.title),
               eventTypeBadge(it.eventType),
-              dedStr ? h("span", { class: "badge history-badge-ded" }, "💌 Присвята") : null,
+              dedStr ? h("span", { class: "badge history-badge-ded" }, icon("mail", "sm"), "Присвята") : null,
             ),
             h("small", null, renderMetaLinks(it)),
             dedStr ? h("div", { class: "queue-note" }, `«${dedStr}»`) : null,

@@ -62,6 +62,7 @@ export const store = {
   catalog: {
     catalogVersion: 0,
     animes: [],
+    releases: [],
     artists: [],
     loaded: false,
   },
@@ -264,6 +265,9 @@ export function getAllTracksFlat() {
   const out = [];
   for (const anime of store.catalog.animes || []) {
     for (const tr of anime.tracks || []) out.push(tr);
+  }
+  for (const rel of store.catalog.releases || []) {
+    for (const tr of rel.tracks || []) out.push(tr);
   }
   return out;
 }

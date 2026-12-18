@@ -72,6 +72,39 @@ class Artist(Base):
     track_links: Mapped[list[TrackArtist]] = relationship(
         "TrackArtist", back_populates="artist", cascade="all, delete-orphan", passive_deletes=True
     )
+    releases: Mapped[list[ArtistRelease]] = relationship(
+        "ArtistRelease",
+        back_populates="artist",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class ArtistRelease(Base):
+    __tablename__ = "artist_releases"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    artist_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("artists.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    release_type: Mapped[str] = mapped_column(String(20), nullable=False, default="single")  # single | album | ep
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cover: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ytm_browse_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    artist: Mapped[Artist] = relationship("Artist", back_populates="releases")
+    tracks: Mapped[list[Track]] = relationship(
+        "Track",
+        back_populates="release",
+        order_by="Track.track_number, Track.created_at",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
 
 class AudioFile(Base):
@@ -93,9 +126,13 @@ class Track(Base):
     __tablename__ = "tracks"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    anime_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("animes.id", ondelete="CASCADE"), index=True, nullable=False
+    anime_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("animes.id", ondelete="CASCADE"), index=True, nullable=True
     )
+    release_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("artist_releases.id", ondelete="CASCADE"), index=True, nullable=True
+    )
+    track_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     type: Mapped[str | None] = mapped_column(String(10), nullable=True)  # OP | ED | OST | None
     type_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -131,7 +168,8 @@ class Track(Base):
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
 
-    anime: Mapped[Anime] = relationship("Anime", back_populates="tracks")
+    anime: Mapped[Anime | None] = relationship("Anime", back_populates="tracks")
+    release: Mapped[ArtistRelease | None] = relationship("ArtistRelease", back_populates="tracks")
     audio_file: Mapped[AudioFile | None] = relationship("AudioFile", back_populates="track")
     artist_links: Mapped[list[TrackArtist]] = relationship(
         "TrackArtist",

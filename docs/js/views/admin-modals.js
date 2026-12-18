@@ -170,10 +170,10 @@ function buildTrackFormControls({ animeId = "", track = null, prefillFile = null
     "select",
     { class: "select" },
     h("option", { value: "" }, "Авто (не задано)"),
-    h("option", { value: "calm" }, "🌙 Спокійний (calm)"),
-    h("option", { value: "balanced" }, "🌸 Помірний (balanced)"),
-    h("option", { value: "energetic" }, "⚡ Енергійний (energetic)"),
-    h("option", { value: "intense" }, "🔥 Хардкор (intense)"),
+    h("option", { value: "calm" }, "Спокійний (calm)"),
+    h("option", { value: "balanced" }, "Помірний (balanced)"),
+    h("option", { value: "energetic" }, "Енергійний (energetic)"),
+    h("option", { value: "intense" }, "Хардкор (intense)"),
   );
   moodSelect.value = baseMood || "";
   const moodHint = h(
@@ -1591,4 +1591,536 @@ export function openOstAlbumModal({ anime, onSaved = null }) {
 
   renderTracks();
   runSearch(defaultQuery);
+}
+
+/** Modal to add a solo release (single / album / EP) for an artist, with automatic YTM discography discovery. */
+export function openAddReleaseModal(artist, onSaved = null) {
+  let releaseType = "single"; // single | album | ep
+  let ytmBrowseId = null;
+  let trackRows = [{ title: "", url: "", duration: null, ytmVideoId: null }];
+  let discoFilter = "all"; // all | albums | singles
+  let discoData = { channelId: null, artistName: artist.name || "", albums: [], singles: [] };
+  let discoLoading = true;
+  let discoError = null;
+  let loadingBrowseId = null;
+
+  const titleInput = h("input", {
+    type: "text",
+    class: "textbox",
+    required: true,
+    placeholder: "Назва синглу або альбому…",
+  });
+  const yearInput = h("input", {
+    type: "number",
+    class: "textbox",
+    min: "1950",
+    max: "2035",
+    placeholder: "Рік",
+  });
+  const coverInput = h("input", {
+    type: "url",
+    class: "textbox",
+    placeholder: "https://... (автоматично з YTM)",
+  });
+
+  const ytmQueryInput = h("input", {
+    type: "search",
+    class: "textbox",
+    value: artist.name || "",
+    placeholder: "Інше ім'я виконавця на YTM (якщо потрібно)…",
+  });
+  const discoHost = h("div", { class: "modal-ytm-disco" });
+  const tracksHost = h("div", { class: "modal-release-tracks" });
+
+  const typeDefs = [
+    { id: "single", label: "Сингл" },
+    { id: "album", label: "Альбом" },
+    { id: "ep", label: "EP" },
+  ];
+  const typeBtns = typeDefs.map((d) =>
+    h(
+      "button",
+      {
+        type: "button",
+        role: "tab",
+        "aria-selected": String(releaseType === d.id),
+        onclick: () => {
+          releaseType = d.id;
+          syncTypeTabs();
+          renderTracksEditor();
+        },
+      },
+      d.label,
+    ),
+  );
+  function syncTypeTabs() {
+    typeBtns.forEach((b, i) => b.setAttribute("aria-selected", String(typeDefs[i].id === releaseType)));
+  }
+
+  const renderTracksEditor = () => {
+    if (releaseType === "single" && trackRows.length <= 1) {
+      const row = trackRows[0] || { title: "", url: "", duration: null, ytmVideoId: null };
+      trackRows = [row];
+      const urlIn = h("input", {
+        type: "text",
+        class: "textbox",
+        value: row.url || "",
+        placeholder: "https://music.youtube.com/watch?v=... або ID відео",
+        oninput: (e) => {
+          row.url = e.target.value;
+        },
+      });
+      tracksHost.replaceChildren(
+        h("div", { class: "field" }, h("label", null, "Посилання YouTube Music"), urlIn),
+      );
+      return;
+    }
+
+    tracksHost.replaceChildren(
+      h(
+        "div",
+        { class: "row-actions", style: { justifyContent: "space-between" } },
+        h("span", { class: "t-caption text-2" }, `Треки релізу (${trackRows.length})`),
+        h(
+          "button",
+          {
+            type: "button",
+            class: "btn sm subtle",
+            onclick: () => {
+              trackRows.push({ title: "", url: "", duration: null, ytmVideoId: null });
+              renderTracksEditor();
+            },
+          },
+          icon("add", "sm"),
+          "Додати трек",
+        ),
+      ),
+      ...trackRows.map((row, idx) =>
+        h(
+          "div",
+          { class: "modal-release-track-row" },
+          h("input", {
+            type: "text",
+            class: "textbox",
+            value: row.title || "",
+            placeholder: `${idx + 1}. Назва треку`,
+            oninput: (e) => {
+              row.title = e.target.value;
+            },
+          }),
+          h("input", {
+            type: "text",
+            class: "textbox",
+            value: row.url || "",
+            placeholder: "YTM URL / videoId",
+            oninput: (e) => {
+              row.url = e.target.value;
+            },
+          }),
+          trackRows.length > 1
+            ? h(
+                "button",
+                {
+                  type: "button",
+                  class: "btn danger icon-only sm",
+                  title: "Видалити рядок",
+                  onclick: () => {
+                    trackRows.splice(idx, 1);
+                    renderTracksEditor();
+                  },
+                },
+                icon("delete", "sm"),
+              )
+            : h("span"),
+        ),
+      ),
+    );
+  };
+
+  const selectDiscographyItem = async (item) => {
+    if (!item?.browseId || loadingBrowseId) return;
+    loadingBrowseId = item.browseId;
+    renderDiscography();
+    try {
+      const detail = await apiRequest(`/api/admin/ost-albums/${encodeURIComponent(item.browseId)}`);
+      titleInput.value = detail?.title || item.title || "";
+      if (detail?.year || item.year) yearInput.value = String(detail?.year || item.year);
+      if (detail?.thumbnail || item.cover) coverInput.value = detail?.thumbnail || item.cover;
+      ytmBrowseId = item.browseId;
+
+      const trs = Array.isArray(detail?.tracks) ? detail.tracks : [];
+      if (item.releaseType === "album" || item.releaseType === "ep") {
+        releaseType = item.releaseType;
+      } else {
+        releaseType = trs.length >= 4 ? "ep" : "single";
+      }
+      syncTypeTabs();
+
+      if (trs.length) {
+        trackRows = trs.map((tr) => ({
+          title: tr.title || "",
+          url: tr.url || "",
+          duration: tr.duration || null,
+          ytmVideoId: tr.videoId || null,
+        }));
+      } else {
+        trackRows = [{ title: titleInput.value, url: "", duration: null, ytmVideoId: null }];
+      }
+      renderTracksEditor();
+      showToast(`Завантажено треки: ${titleInput.value} (${trackRows.length})`, "ok");
+    } catch (err) {
+      showToast(err.message || "Не вдалося завантажити треки релізу", "err");
+    } finally {
+      loadingBrowseId = null;
+      renderDiscography();
+    }
+  };
+
+  const renderDiscography = () => {
+    if (discoLoading) {
+      discoHost.replaceChildren(
+        h("div", { class: "modal-ytm-disco-empty" }, "Пошук дискографії виконавця на YouTube Music…"),
+      );
+      return;
+    }
+    if (discoError) {
+      discoHost.replaceChildren(h("div", { class: "modal-ytm-disco-empty" }, discoError));
+      return;
+    }
+
+    const albums = Array.isArray(discoData.albums) ? discoData.albums : [];
+    const singles = Array.isArray(discoData.singles) ? discoData.singles : [];
+    const allItems = [...albums, ...singles];
+
+    if (!allItems.length) {
+      discoHost.replaceChildren(
+        h(
+          "div",
+          { class: "modal-ytm-disco-empty" },
+          "На YouTube Music не знайдено релізів. Спробуйте інше ім'я або заповніть поля вручну нижче.",
+        ),
+      );
+      return;
+    }
+
+    const list =
+      discoFilter === "albums" ? albums : discoFilter === "singles" ? singles : allItems;
+
+    const filterTabs = [
+      { id: "all", label: `Усі (${allItems.length})` },
+      { id: "albums", label: `Альбоми (${albums.length})` },
+      { id: "singles", label: `Сингли та EP (${singles.length})` },
+    ];
+    const relLabel = (rt) => (rt === "album" ? "Альбом" : rt === "ep" ? "EP" : "Сингл");
+
+    discoHost.replaceChildren(
+      h(
+        "div",
+        { class: "modal-ytm-disco-bar" },
+        h(
+          "div",
+          { class: "segmented", role: "tablist" },
+          ...filterTabs.map((ft) =>
+            h(
+              "button",
+              {
+                type: "button",
+                role: "tab",
+                "aria-selected": String(discoFilter === ft.id),
+                onclick: () => {
+                  discoFilter = ft.id;
+                  renderDiscography();
+                },
+              },
+              ft.label,
+            ),
+          ),
+        ),
+        discoData.artistName
+          ? h("span", { class: "t-caption text-2" }, `YTM: ${discoData.artistName}`)
+          : null,
+      ),
+      h(
+        "div",
+        { class: "modal-ytm-disco-grid" },
+        ...list.map((it) => {
+          const isSelected = ytmBrowseId === it.browseId;
+          const isBusy = loadingBrowseId === it.browseId;
+          return h(
+            "button",
+            {
+              type: "button",
+              class: `modal-ytm-disco-item${isSelected ? " is-selected" : ""}`,
+              disabled: Boolean(loadingBrowseId),
+              onclick: () => selectDiscographyItem(it),
+            },
+            it.cover
+              ? h("img", { class: "modal-ytm-disco-cover", src: it.cover, alt: "", loading: "lazy" })
+              : h("div", { class: "modal-ytm-disco-cover is-placeholder" }, icon("music", "sm")),
+            h(
+              "div",
+              { class: "modal-ytm-disco-meta" },
+              h("strong", { class: "truncate", title: it.title }, it.title),
+              h(
+                "div",
+                { class: "modal-ytm-disco-sub" },
+                h("span", { class: "badge" }, relLabel(it.releaseType)),
+                it.year ? h("span", { class: "field-hint num" }, String(it.year)) : null,
+                it.alreadyAdded ? h("span", { class: "badge success" }, "Вже є") : null,
+              ),
+            ),
+            isBusy ? h("span", { class: "field-hint" }, "…") : null,
+          );
+        }),
+      ),
+    );
+  };
+
+  const loadDiscography = async (customQuery = "") => {
+    discoLoading = true;
+    discoError = null;
+    renderDiscography();
+    try {
+      const qs = customQuery ? `?q=${encodeURIComponent(customQuery)}` : "";
+      const res = await apiRequest(`/api/artists/${encodeURIComponent(artist.id)}/ytm-discography${qs}`);
+      discoData = res || { albums: [], singles: [] };
+    } catch (err) {
+      discoError = err.message || "Не вдалося завантажити дискографію з YTM";
+    } finally {
+      discoLoading = false;
+      renderDiscography();
+    }
+  };
+
+  let dlg = null;
+  const saveBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn accent",
+      onclick: async () => {
+        const title = titleInput.value.trim();
+        if (!title) {
+          showToast("Вкажіть назву релізу", "err");
+          return;
+        }
+        const tracks =
+          releaseType === "single" && trackRows.length <= 1
+            ? [
+                {
+                  title: trackRows[0]?.title?.trim() || title,
+                  trackNumber: 1,
+                  duration: trackRows[0]?.duration || null,
+                  linkYoutubeMusic: trackRows[0]?.url?.trim() || null,
+                  ytmVideoId: trackRows[0]?.ytmVideoId || null,
+                },
+              ]
+            : trackRows
+                .filter((r) => r.title.trim())
+                .map((r, i) => ({
+                  title: r.title.trim(),
+                  trackNumber: i + 1,
+                  duration: r.duration || null,
+                  linkYoutubeMusic: r.url?.trim() || null,
+                  ytmVideoId: r.ytmVideoId || null,
+                }));
+
+        if (!tracks.length) {
+          showToast("Додайте хоча б один трек", "err");
+          return;
+        }
+
+        saveBtn.disabled = true;
+        try {
+          await apiRequest(`/api/artists/${encodeURIComponent(artist.id)}/releases`, {
+            method: "POST",
+            body: {
+              title,
+              releaseType,
+              year: yearInput.value ? Number(yearInput.value) : null,
+              cover: coverInput.value.trim() || null,
+              ytmBrowseId,
+              tracks,
+            },
+          });
+          await fetchCatalog();
+          showToast(`Реліз «${title}» додано!`, "ok");
+          dlg.close();
+          if (typeof onSaved === "function") onSaved();
+        } catch (err) {
+          showToast(err.message || "Не вдалося створити реліз", "err");
+        } finally {
+          saveBtn.disabled = false;
+        }
+      },
+    },
+    "Зберегти",
+  );
+
+  renderTracksEditor();
+  loadDiscography();
+
+  dlg = openFluentDialog({
+    title: `Додати реліз: ${artist.alias || artist.name}`,
+    wide: true,
+    body: [
+      h(
+        "div",
+        { class: "row-actions" },
+        ytmQueryInput,
+        h(
+          "button",
+          {
+            type: "button",
+            class: "btn sm",
+            onclick: () => loadDiscography(ytmQueryInput.value.trim()),
+          },
+          icon("search", "sm"),
+          "Знайти виконавця на YTM",
+        ),
+      ),
+      discoHost,
+      h("div", { class: "segmented", role: "tablist" }, ...typeBtns),
+      h(
+        "div",
+        { class: "grid-2" },
+        h("div", { class: "field" }, h("label", { class: "req" }, "Назва релізу"), titleInput),
+        h("div", { class: "field" }, h("label", null, "Рік"), yearInput),
+      ),
+      h("div", { class: "field" }, h("label", null, "Обкладинка (URL)"), coverInput),
+      tracksHost,
+    ],
+    footer: [
+      h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, t.common.cancel),
+      saveBtn,
+    ],
+  });
+}
+
+/** Modal to edit release metadata or add a track to it. */
+export function openEditReleaseModal(release, onSaved = null) {
+  const titleInput = h("input", { type: "text", class: "textbox", value: release.title || "" });
+  const typeSelect = h(
+    "select",
+    { class: "select" },
+    h("option", { value: "single", selected: release.releaseType === "single" }, "Сингл"),
+    h("option", { value: "album", selected: release.releaseType === "album" }, "Альбом"),
+    h("option", { value: "ep", selected: release.releaseType === "ep" }, "EP"),
+  );
+  const yearInput = h("input", {
+    type: "number",
+    class: "textbox",
+    min: "1950",
+    max: "2035",
+    value: release.year ? String(release.year) : "",
+  });
+  const coverInput = h("input", { type: "url", class: "textbox", value: release.cover || "" });
+
+  let dlg = null;
+  const saveBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn accent",
+      onclick: async () => {
+        const title = titleInput.value.trim();
+        if (!title) {
+          showToast("Вкажіть назву релізу", "err");
+          return;
+        }
+        saveBtn.disabled = true;
+        try {
+          await apiRequest(`/api/releases/${encodeURIComponent(release.id)}`, {
+            method: "PUT",
+            body: {
+              title,
+              releaseType: typeSelect.value,
+              year: yearInput.value ? Number(yearInput.value) : null,
+              cover: coverInput.value.trim(),
+            },
+          });
+          await fetchCatalog();
+          showToast("Реліз оновлено", "ok");
+          dlg.close();
+          if (typeof onSaved === "function") onSaved();
+        } catch (err) {
+          showToast(err.message || "Помилка оновлення релізу", "err");
+        } finally {
+          saveBtn.disabled = false;
+        }
+      },
+    },
+    "Зберегти",
+  );
+
+  dlg = openFluentDialog({
+    title: `Редагувати реліз: ${release.title}`,
+    body: [
+      h("div", { class: "field" }, h("label", { class: "req" }, "Назва"), titleInput),
+      h(
+        "div",
+        { class: "grid-2" },
+        h("div", { class: "field" }, h("label", null, "Тип"), typeSelect),
+        h("div", { class: "field" }, h("label", null, "Рік"), yearInput),
+      ),
+      h("div", { class: "field" }, h("label", null, "Обкладинка (URL)"), coverInput),
+    ],
+    footer: [
+      h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, t.common.cancel),
+      saveBtn,
+    ],
+  });
+}
+
+/** Modal to add one track to an existing release. */
+export function openAddReleaseTrackModal(release, onSaved = null) {
+  const titleInput = h("input", { type: "text", class: "textbox", placeholder: "Назва треку…" });
+  const ytmInput = h("input", { type: "text", class: "textbox", placeholder: "https://music.youtube.com/watch?v=..." });
+
+  let dlg = null;
+  const saveBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn accent",
+      onclick: async () => {
+        const title = titleInput.value.trim();
+        if (!title) {
+          showToast("Вкажіть назву треку", "err");
+          return;
+        }
+        saveBtn.disabled = true;
+        try {
+          await apiRequest(`/api/releases/${encodeURIComponent(release.id)}/tracks`, {
+            method: "POST",
+            body: {
+              title,
+              linkYoutubeMusic: ytmInput.value.trim() || null,
+            },
+          });
+          await fetchCatalog();
+          showToast(`Трек «${title}» додано до «${release.title}»`, "ok");
+          dlg.close();
+          if (typeof onSaved === "function") onSaved();
+        } catch (err) {
+          showToast(err.message || "Помилка додавання треку", "err");
+        } finally {
+          saveBtn.disabled = false;
+        }
+      },
+    },
+    "Додати",
+  );
+
+  dlg = openFluentDialog({
+    title: `Новий трек у «${release.title}»`,
+    body: [
+      h("div", { class: "field" }, h("label", { class: "req" }, "Назва треку"), titleInput),
+      h("div", { class: "field" }, h("label", null, "Посилання YouTube Music"), ytmInput),
+    ],
+    footer: [
+      h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, t.common.cancel),
+      saveBtn,
+    ],
+  });
 }

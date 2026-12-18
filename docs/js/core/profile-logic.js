@@ -13,7 +13,7 @@ export const PROFILE_BANNER_PRESETS = Object.freeze([
     kind: "vector",
     minTierRank: 1,
     tierName: "Sakura",
-    tierIcon: "🌸",
+    tierId: "sakura",
   },
   {
     id: "sumie-ink",
@@ -21,7 +21,7 @@ export const PROFILE_BANNER_PRESETS = Object.freeze([
     kind: "vector",
     minTierRank: 1,
     tierName: "Sakura",
-    tierIcon: "🌸",
+    tierId: "sakura",
   },
   {
     id: "sakura-detailed",
@@ -31,7 +31,7 @@ export const PROFILE_BANNER_PRESETS = Object.freeze([
     objectPosition: "center 42%",
     minTierRank: 2,
     tierName: "Peony",
-    tierIcon: "🪻",
+    tierId: "peony",
   },
   {
     id: "christmas-cozy",
@@ -41,7 +41,7 @@ export const PROFILE_BANNER_PRESETS = Object.freeze([
     objectPosition: "center 48%",
     minTierRank: 2,
     tierName: "Peony",
-    tierIcon: "🪻",
+    tierId: "peony",
   },
   {
     id: "tokyo-lofi",
@@ -51,7 +51,7 @@ export const PROFILE_BANNER_PRESETS = Object.freeze([
     objectPosition: "center 46%",
     minTierRank: 2,
     tierName: "Peony",
-    tierIcon: "🪻",
+    tierId: "peony",
   },
   {
     id: "fresco-frieren",
@@ -61,7 +61,7 @@ export const PROFILE_BANNER_PRESETS = Object.freeze([
     objectPosition: "center 35%",
     minTierRank: 3,
     tierName: "Lotus",
-    tierIcon: "🪷",
+    tierId: "lotus",
   },
   {
     id: "stained-glass-frieren",
@@ -71,7 +71,7 @@ export const PROFILE_BANNER_PRESETS = Object.freeze([
     objectPosition: "center 42%",
     minTierRank: 3,
     tierName: "Lotus",
-    tierIcon: "🪷",
+    tierId: "lotus",
   },
   {
     id: "araki-frieren",
@@ -81,7 +81,7 @@ export const PROFILE_BANNER_PRESETS = Object.freeze([
     objectPosition: "center 26%",
     minTierRank: 3,
     tierName: "Lotus",
-    tierIcon: "🪷",
+    tierId: "lotus",
   },
   {
     id: "araki-morioh",
@@ -91,7 +91,7 @@ export const PROFILE_BANNER_PRESETS = Object.freeze([
     objectPosition: "center 45%",
     minTierRank: 3,
     tierName: "Lotus",
-    tierIcon: "🪷",
+    tierId: "lotus",
   },
   {
     id: "araki-venice",
@@ -101,7 +101,7 @@ export const PROFILE_BANNER_PRESETS = Object.freeze([
     objectPosition: "center 45%",
     minTierRank: 3,
     tierName: "Lotus",
-    tierIcon: "🪷",
+    tierId: "lotus",
   },
 ]);
 
@@ -335,7 +335,10 @@ export function filterFavoritesEnhanced(
   const mySet = myFavoriteIds instanceof Set ? myFavoriteIds : new Set(myFavoriteIds || []);
   return (tracks || []).filter((tr) => {
     if (!tr) return false;
-    if (type && type !== "ALL" && String(tr.type || "").toUpperCase() !== type) return false;
+    if (type && type !== "ALL") {
+      const category = tr.releaseId && !tr.animeId ? "RELEASE" : String(tr.type || "").toUpperCase();
+      if (category !== type) return false;
+    }
     if (mood && mood !== "ALL" && String(tr.mood || "").toLowerCase() !== mood) return false;
     if (onlyShared && !mySet.has(tr.id)) return false;
     if (!needle) return true;

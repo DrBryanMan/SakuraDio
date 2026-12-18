@@ -461,3 +461,26 @@ async def test_admin_holiday_timer_style_setting(test_env):
     }
 
 
+def test_validate_optional_url_strips_si_tracking_param():
+    from backend.services.security import strip_url_tracking_params, validate_optional_url
+
+    assert (
+        validate_optional_url("https://music.youtube.com/watch?v=abc123&si=TRACKING_ID")
+        == "https://music.youtube.com/watch?v=abc123"
+    )
+    assert (
+        validate_optional_url("https://music.youtube.com/watch?si=TRACKING_ID&v=abc123")
+        == "https://music.youtube.com/watch?v=abc123"
+    )
+    assert (
+        validate_optional_url("https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC?si=abc123")
+        == "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"
+    )
+    assert (
+        strip_url_tracking_params("https://youtu.be/abc123?si=xyz&t=12")
+        == "https://youtu.be/abc123?t=12"
+    )
+    assert validate_optional_url("   ") is None
+
+
+

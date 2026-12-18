@@ -142,6 +142,33 @@ class ArtistLinkTrackRequest(BaseModel):
     trackId: str = Field(min_length=1, max_length=64)
 
 
+class ReleaseTrackInput(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+    trackNumber: int | None = Field(default=None, ge=1, le=500)
+    duration: float | None = Field(default=None, ge=1.0, le=7200.0)
+    linkYoutubeMusic: str | None = Field(default=None, max_length=500)
+    linkSpotify: str | None = Field(default=None, max_length=500)
+    ytmVideoId: str | None = Field(default=None, max_length=64)
+    audioFileId: str | None = Field(default=None, max_length=64)
+    extraArtists: list[str] | str | None = None
+
+
+class ArtistReleaseCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+    releaseType: str = Field(default="single", max_length=20)
+    year: int | None = Field(default=None, ge=1950, le=2035)
+    cover: str | None = Field(default=None, max_length=1000)
+    ytmBrowseId: str | None = Field(default=None, max_length=64)
+    tracks: list[ReleaseTrackInput] = Field(default_factory=list)
+
+
+class ArtistReleaseUpdateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+    releaseType: str = Field(default="single", max_length=20)
+    year: int | None = Field(default=None, ge=1950, le=2035)
+    cover: str | None = Field(default=None, max_length=1000)
+
+
 class FileRenameRequest(BaseModel):
     newName: str = Field(min_length=1, max_length=200)
 

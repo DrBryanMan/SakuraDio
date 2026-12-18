@@ -1,4 +1,4 @@
-import { debounce, h } from "../core/dom.js";
+import { debounce, h, tierIcon } from "../core/dom.js";
 import { apiRequest } from "../core/api.js";
 import { mediaUrl } from "../core/config.js";
 import { navigate, profileRoute, routeHref } from "../core/router.js";
@@ -6,9 +6,9 @@ import { showToast } from "../components/toast.js";
 import { openConfirmDialog } from "../components/dialog.js";
 
 const TIER_META = {
-  sakura: { label: "🌸 Sakura", short: "Sakura", icon: "🌸" },
-  peony: { label: "🪻 Peony", short: "Peony", icon: "🪻" },
-  lotus: { label: "🪷 Lotus", short: "Lotus", icon: "🪷" },
+  sakura: { label: "Sakura", short: "Sakura", id: "sakura" },
+  peony: { label: "Peony", short: "Peony", id: "peony" },
+  lotus: { label: "Lotus", short: "Lotus", id: "lotus" },
 };
 
 function createRewardAvatar(user) {
@@ -75,7 +75,8 @@ export function mountAdminRewards(container) {
           ? h(
               "span",
               { class: `reward-tier-pill tier-${tierKey}` },
-              `${TIER_META[tierKey].icon} ${TIER_META[tierKey].short}`,
+              tierIcon(tierKey, "sm"),
+              TIER_META[tierKey].short,
               h("span", { class: "reward-tier-exp" }, `· до ${new Date(u.premiumExpiresAt).toLocaleDateString("uk-UA")}`),
             )
           : h("span", { class: "reward-status-none" }, "Без Premium");

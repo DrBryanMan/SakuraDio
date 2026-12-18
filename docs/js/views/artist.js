@@ -8,12 +8,16 @@ import {
   computeArtistPageStats,
   getTrackAvailability,
   groupTracksByAnime,
+  groupTracksByRelease,
   normalizeQuery,
 } from "../core/catalog-logic.js";
 import { artistRoute, catalogArtistsRoute, navigate, routeHref } from "../core/router.js";
 import { showToast } from "../components/toast.js";
+import { createSortControl } from "../components/sort-control.js";
+import { renderStatsStrip } from "../components/stats-strip.js";
 import { quickOrderTrack } from "../components/order-dialog.js";
 import { createPreviewButton } from "../core/preview.js";
+import { createFavoriteButton } from "../components/auth-dialog.js";
 import {
   availabilityReason,
   renderAnimeLink,
@@ -61,6 +65,7 @@ function createSmallAvatar(person, className = "artist-collab-avatar") {
 
 export function mountArtistView(container, artistKey) {
   let sortBy = "alpha"; // alpha | popular
+  let sortControl = null;
   let filterType = "ALL"; // ALL | OP | ED | OST
   let filterText = "";
   let bioExpanded = false;
@@ -135,7 +140,13 @@ export function mountArtistView(container, artistKey) {
               "div",
               { class: "row-main" },
               h("strong", { title: track.title }, track.title),
-              h("small", null, renderAnimeLink(track.animeTitle, { query: track.animeTitle })),
+              h(
+                "small",
+                null,
+                track.releaseId
+                  ? (track.releaseTitle || "Власний реліз")
+                  : renderAnimeLink(track.animeTitle, { query: track.animeTitle }),
+              ),
             ),
             h(
               "div",
@@ -171,7 +182,9 @@ export function mountArtistView(container, artistKey) {
     const allTracks = getArtistTracks(artist);
     const needle = normalizeQuery(filterText);
     const filtered = allTracks.filter((tr) => {
-      if (filterType !== "ALL" && String(tr.type || "").toUpperCase() !== filterType) {
+      if (filterType === "RELEASES") {
+        if (!tr.releaseId) return false;
+      } else if (filterType !== "ALL" && String(tr.type || "").toUpperCase() !== filterType) {
         return false;
       }
       if (!needle) return true;
@@ -179,21 +192,39 @@ export function mountArtistView(container, artistKey) {
         normalizeQuery(tr.title).includes(needle) ||
         normalizeQuery(tr.animeTitle).includes(needle) ||
         normalizeQuery(tr.animeOriginalTitle).includes(needle) ||
-        normalizeQuery(tr.animeTitleJa).includes(needle)
+        normalizeQuery(tr.animeTitleJa).includes(needle) ||
+        normalizeQuery(tr.releaseTitle).includes(needle)
       );
     });
 
-    const groups = groupTracksByAnime(
-      filtered,
+    const releaseGroups = groupTracksByRelease(
+      filtered.filter((tr) => tr.releaseId),
+      store.catalog.releases || [],
+    );
+    const animeGroups = groupTracksByAnime(
+      filtered.filter((tr) => tr.animeId),
       sortBy,
       store.radio.stats?.trackRequestCounts || {},
     );
 
     if (metaEl) {
-      metaEl.textContent = `Тайтлів: ${groups.length} · Треків: ${filtered.length}`;
+      const pills = [];
+      const addPill = (label, val, accent = false) =>
+        pills.push(
+          h(
+            "span",
+            { class: `badge fav-stat-pill num${accent ? " accent" : ""}` },
+            h("span", { class: "fav-stat-label" }, `${label}:`),
+            h("strong", null, String(val)),
+          ),
+        );
+      if (releaseGroups.length) addPill("Релізів", releaseGroups.length);
+      if (animeGroups.length || !releaseGroups.length) addPill("Тайтлів", animeGroups.length);
+      addPill("Треків", filtered.length, true);
+      metaEl.replaceChildren(...pills);
     }
 
-    if (!groups.length) {
+    if (!releaseGroups.length && !animeGroups.length) {
       listHost.replaceChildren(
         h(
           "div",
@@ -205,13 +236,136 @@ export function mountArtistView(container, artistKey) {
       return;
     }
 
-    listHost.replaceChildren(
-      renderAnimeTrackCards(groups, {
-        nowMs: getServerNowMs(),
+    const nowMs = getServerNowMs();
+    const sections = [];
+
+    if (releaseGroups.length) {
+      const typeLabel = (t) => (t === "album" ? "Альбом" : t === "ep" ? "EP" : "Сингл");
+      sections.push(
+        h(
+          "div",
+          { class: "artist-releases-section" },
+          animeGroups.length ? h("h3", { class: "artist-section-kicker" }, "Сингли та альбоми") : null,
+          h(
+            "div",
+            { class: "artist-releases-grid" },
+            ...releaseGroups.map((rel) => {
+              const coverSrc = mediaUrl(rel.cover);
+              const coverEl = coverSrc
+                ? h("img", { class: "artist-release-cover", src: coverSrc, alt: rel.title, loading: "lazy" })
+                : h("div", { class: "artist-release-cover is-placeholder" }, rel.releaseType === "album" ? "ALB" : "SGL");
+              return h(
+                "article",
+                { class: "card artist-release-card" },
+                h(
+                  "div",
+                  { class: "artist-release-head" },
+                  coverEl,
+                  h(
+                    "div",
+                    { class: "artist-release-meta" },
+                    h("strong", { title: rel.title }, rel.title),
+                    h(
+                      "div",
+                      { class: "anime-card-badges" },
+                      h("span", { class: "badge" }, typeLabel(rel.releaseType)),
+                      rel.year ? h("span", { class: "badge num" }, String(rel.year)) : null,
+                      h("span", { class: "field-hint num" }, `${rel.tracks.length} трек.`),
+                    ),
+                  ),
+                ),
+                h(
+                  "div",
+                  { class: "artist-release-tracks" },
+                  ...rel.tracks.map((tr, i) => {
+                    const avail = getTrackAvailability(tr, store.radio, nowMs);
+                    return h(
+                      "div",
+                      {
+                        class: `list-row artist-release-track${avail.status === "playing" ? " is-current" : ""}`,
+                        onclick: (e) => {
+                          if (!avail.canOrder) return;
+                          if (e.target instanceof Element && e.target.closest("a, button")) return;
+                          quickOrderTrack(tr);
+                        },
+                      },
+                      h("span", { class: "field-hint num artist-release-num" }, String(tr.trackNumber || i + 1)),
+                      h(
+                        "div",
+                        { class: "row-main" },
+                        h("strong", { title: tr.title }, tr.title),
+                        h(
+                          "small",
+                          null,
+                          tr.duration ? fmtDuration(tr.duration) : "",
+                          !avail.canOrder && availabilityReason(avail.status)
+                            ? ` · ${availabilityReason(avail.status)}`
+                            : "",
+                        ),
+                      ),
+                      h(
+                        "div",
+                        { class: "row-side" },
+                        createPreviewButton(tr),
+                        createFavoriteButton(tr, { size: "sm" }),
+                        avail.canOrder
+                          ? h(
+                              "button",
+                              {
+                                type: "button",
+                                class: "btn sm subtle icon-only",
+                                title: availabilityReason(avail.status),
+                                "aria-label": `Замовити ${tr.title}`,
+                                onclick: () => quickOrderTrack(tr),
+                              },
+                              icon("orderTrack", "sm"),
+                            )
+                          : null,
+                      ),
+                    );
+                  }),
+                ),
+              );
+            }),
+          ),
+        ),
+      );
+    }
+
+    if (animeGroups.length) {
+      const gridEl = renderAnimeTrackCards(animeGroups, {
+        nowMs,
         showArtist: false,
         excludeArtistId: artist.id,
-      }),
-    );
+      });
+      const cards = Array.from(gridEl.children);
+      let animeLayout = gridEl;
+      if (cards.length > 1) {
+        const cols = [[], []];
+        const heights = [0, 0];
+        cards.forEach((card, idx) => {
+          const target = heights[0] <= heights[1] ? 0 : 1;
+          cols[target].push(card);
+          heights[target] += 1.5 + (animeGroups[idx]?.tracks?.length || 1);
+        });
+        animeLayout = h(
+          "div",
+          { class: "artist-masonry" },
+          h("div", { class: "artist-masonry-col" }, ...cols[0]),
+          h("div", { class: "artist-masonry-col" }, ...cols[1]),
+        );
+      }
+      sections.push(
+        h(
+          "div",
+          { class: "artist-anime-section" },
+          releaseGroups.length ? h("h3", { class: "artist-section-kicker" }, "Саундтреки до аніме") : null,
+          animeLayout,
+        ),
+      );
+    }
+
+    listHost.replaceChildren(...sections);
   };
 
   const syncArtistMeta = async (artist) => {
@@ -236,6 +390,8 @@ export function mountArtistView(container, artistKey) {
   };
 
   const render = () => {
+    sortControl?.destroy();
+    sortControl = null;
     listHost = null;
     metaEl = null;
     topHost = null;
@@ -291,13 +447,12 @@ export function mountArtistView(container, artistKey) {
       avatarEl.textContent = initial;
     }
 
-    const typeBreakdown = [
-      stats.opCount ? `OP: ${stats.opCount}` : null,
-      stats.edCount ? `ED: ${stats.edCount}` : null,
-      stats.ostCount ? `OST: ${stats.ostCount}` : null,
-    ]
-      .filter(Boolean)
-      .join(" · ");
+    const typeBadgeItems = [
+      stats.opCount ? { label: "OP", count: stats.opCount } : null,
+      stats.edCount ? { label: "ED", count: stats.edCount } : null,
+      stats.ostCount ? { label: "OST", count: stats.ostCount } : null,
+      stats.releaseTracksCount ? { label: "Релізи", count: stats.releaseTracksCount } : null,
+    ].filter(Boolean);
 
     const bioText = String(artist.bio || "").trim();
     const bioIsLong = bioText.length > 220 || bioText.split("\n").length > 3;
@@ -326,9 +481,11 @@ export function mountArtistView(container, artistKey) {
       bioBox = h("div", { class: "artist-bio-box" }, bioParagraph, toggleBtn);
     }
 
+    const hasReleases = allTracks.some((tr) => Boolean(tr.releaseId));
     const availableTypes = ["OP", "ED", "OST"].filter((tp) =>
       allTracks.some((tr) => String(tr.type || "").toUpperCase() === tp),
     );
+    if (hasReleases) availableTypes.unshift("RELEASES");
     if (filterType !== "ALL" && !availableTypes.includes(filterType)) {
       filterType = "ALL";
     }
@@ -348,32 +505,23 @@ export function mountArtistView(container, artistKey) {
             renderListOnly();
           },
         },
-        code === "ALL" ? "Усі" : code,
+        code === "ALL" ? "Усі" : code === "RELEASES" ? "Власні релізи" : code,
       ),
     );
 
-    const sortOptions = [
-      { id: "alpha", label: "За алфавітом" },
-      { id: "popular", label: "За популярністю" },
-    ];
-    const sortBtns = sortOptions.map((opt) =>
-      h(
-        "button",
-        {
-          type: "button",
-          role: "radio",
-          "aria-checked": String(sortBy === opt.id),
-          onclick: () => {
-            sortBy = opt.id;
-            sortBtns.forEach((btn, idx) =>
-              btn.setAttribute("aria-checked", String(sortOptions[idx].id === sortBy)),
-            );
-            renderListOnly();
-          },
-        },
-        opt.label,
-      ),
-    );
+    sortControl = createSortControl({
+      options: [
+        { id: "alpha", label: "За алфавітом", icon: "sortAlpha" },
+        { id: "popular", label: "За популярністю", icon: "star" },
+      ],
+      value: sortBy,
+      ariaLabel: "Сортування треків виконавця",
+      showDirection: false,
+      onChange: ({ sortBy: field }) => {
+        sortBy = field;
+        renderListOnly();
+      },
+    });
 
     const searchIn = h("input", {
       type: "search",
@@ -391,7 +539,7 @@ export function mountArtistView(container, artistKey) {
     const spotifyUrl = artist.links?.spotify || null;
 
     topHost = h("section", { class: "card artist-top-tracks", hidden: true });
-    metaEl = h("span", { class: "fav-summary-meta num" });
+    metaEl = h("div", { class: "fav-summary-meta" });
     listHost = h("div", { class: "fav-list-host" });
 
     const pageSections = [
@@ -427,8 +575,10 @@ export function mountArtistView(container, artistKey) {
                       class: "badge anime-badge-link ytm",
                     },
                     icon("ytm", "sm"),
-                    "YouTube Music",
+                    artist.subscribers ? `YouTube Music · ${artist.subscribers}` : "YouTube Music",
                   )
+                : artist.subscribers
+                ? h("span", { class: "badge num" }, `YTM · ${artist.subscribers}`)
                 : null,
               spotifyUrl
                 ? h(
@@ -443,7 +593,6 @@ export function mountArtistView(container, artistKey) {
                     "Spotify",
                   )
                 : null,
-              h("span", { class: "field-hint" }, "Натисніть на трек, щоб замовити"),
             ),
           ),
           h(
@@ -491,69 +640,53 @@ export function mountArtistView(container, artistKey) {
           ),
         ),
         bioBox,
-        h(
-          "div",
-          { class: "profile-stats-strip" },
-          h(
-            "div",
-            { class: "profile-stat-item is-primary" },
-            h("span", { class: "profile-stat-label" }, "Треків у каталозі"),
-            h("strong", { class: "profile-stat-value num" }, String(stats.totalTracks)),
-            typeBreakdown ? h("span", { class: "profile-stat-sub" }, typeBreakdown) : null,
-          ),
-          h(
-            "div",
-            { class: "profile-stat-item" },
-            h("span", { class: "profile-stat-label" }, "Тайтлів"),
-            h("strong", { class: "profile-stat-value num" }, String(stats.animeCount)),
-          ),
-          h(
-            "div",
-            { class: "profile-stat-item" },
-            h("span", { class: "profile-stat-label" }, "Голосів слухачів"),
-            h("strong", { class: "profile-stat-value num" }, String(stats.totalVotes)),
-          ),
-          artist.subscribers
-            ? h(
-                "div",
-                { class: "profile-stat-item" },
-                h("span", { class: "profile-stat-label" }, "Підписників YTM"),
-                h("strong", { class: "profile-stat-value num" }, artist.subscribers),
-              )
-            : h(
-                "div",
-                { class: "profile-stat-item" },
-                h("span", { class: "profile-stat-label" }, "Загальна тривалість"),
-                h("strong", { class: "profile-stat-value num" }, fmtDuration(stats.totalDurationSec)),
-              ),
-        ),
+        renderStatsStrip([
+          {
+            label: "Треків у каталозі",
+            value: stats.totalTracks,
+            chips: typeBadgeItems.map((it) => `${it.label} ${it.count}`),
+          },
+          { label: "Тайтлів", value: stats.animeCount },
+          stats.releasesCount > 0 && {
+            label: "Власних релізів",
+            value: stats.releasesCount,
+            chips: [`${stats.releaseTracksCount} трек.`],
+          },
+          { label: "Голосів слухачів", value: stats.totalVotes },
+        ]),
       ),
-      topHost,
-      stats.collaborators.length
+      (topHost || stats.collaborators.length)
         ? h(
-            "section",
-            { class: "card artist-collabs-card" },
-            h("div", { class: "card-head" }, h("h2", null, icon("queue"), "Спільні роботи")),
-            h(
-              "div",
-              { class: "artist-collab-row" },
-              ...stats.collaborators.map((c) =>
-                h(
-                  "a",
-                  {
-                    href: routeHref(artistRoute(c.id)),
-                    class: "artist-collab-chip",
-                    onclick: (e) => {
-                      e.preventDefault();
-                      navigate(artistRoute(c.id));
-                    },
-                  },
-                  createSmallAvatar(c),
-                  h("span", { class: "artist-collab-name" }, c.alias || c.name),
-                  h("span", { class: "badge num" }, String(c.sharedCount)),
-                ),
-              ),
-            ),
+            "div",
+            { class: "artist-summary-grid" },
+            topHost,
+            stats.collaborators.length
+              ? h(
+                  "section",
+                  { class: "card artist-collabs-card" },
+                  h("div", { class: "card-head" }, h("h2", null, icon("queue"), "Спільні роботи")),
+                  h(
+                    "div",
+                    { class: "artist-collab-row" },
+                    ...stats.collaborators.map((c) =>
+                      h(
+                        "a",
+                        {
+                          href: routeHref(artistRoute(c.id)),
+                          class: "artist-collab-chip",
+                          onclick: (e) => {
+                            e.preventDefault();
+                            navigate(artistRoute(c.id));
+                          },
+                        },
+                        createSmallAvatar(c),
+                        h("span", { class: "artist-collab-name" }, c.alias || c.name),
+                        h("span", { class: "badge num" }, String(c.sharedCount)),
+                      ),
+                    ),
+                  ),
+                )
+              : null,
           )
         : null,
       h(
@@ -561,22 +694,28 @@ export function mountArtistView(container, artistKey) {
         { class: "card" },
         h(
           "div",
-          { class: "card-head fav-card-head" },
+          { class: "artist-tracks-head" },
           h(
             "div",
-            { class: "fav-head-title" },
+            { class: "artist-tracks-head-top" },
             h("h2", null, icon("mic"), "Тайтли та треки"),
-            metaEl,
+            allTracks.length > 0
+              ? h(
+                  "div",
+                  { class: "artist-tracks-tools" },
+                  h("div", { class: "textbox-wrap fav-search-wrap" }, searchIn, icon("search")),
+                  sortControl.el,
+                )
+              : null,
           ),
           allTracks.length > 0
             ? h(
                 "div",
-                { class: "fav-controls" },
+                { class: "artist-tracks-head-bottom" },
                 typeBtns.length
-                  ? h("div", { class: "selector-bar artist-type-tabs", role: "tablist", "aria-label": "Тип треку" }, ...typeBtns)
-                  : null,
-                h("div", { class: "segmented", role: "radiogroup", "aria-label": "Сортування треків виконавця" }, ...sortBtns),
-                h("div", { class: "textbox-wrap fav-search-wrap" }, searchIn, icon("search")),
+                  ? h("div", { class: "segmented", role: "tablist", "aria-label": "Тип треку" }, ...typeBtns)
+                  : h("span"),
+                metaEl,
               )
             : null,
         ),
@@ -601,6 +740,7 @@ export function mountArtistView(container, artistKey) {
 
   render();
   return () => {
+    sortControl?.destroy();
     clearInterval(cdTimer);
     unsubs.forEach((fn) => fn());
   };

@@ -1402,16 +1402,16 @@ export function mountRadioView(container) {
       const endStr = `${String(nm.endHour ?? 7).padStart(2, "0")}:00`;
       let phaseDesc = "";
       if (nm.phase === "deep_night") {
-        phaseDesc = `Тиха ніч — хардкор і драйв на паузі до ${nm.deepNightUntil || "06:00"}, щоб не розбудити слухачів 😴`;
+        phaseDesc = `Тиха ніч — хардкор і драйв на паузі до ${nm.deepNightUntil || "06:00"}, щоб не розбудити слухачів`;
       } else if (nm.phase === "transition_start") {
         phaseDesc = `Сутінки — Авто-DJ уже грає спокійні треки, гучні замовлення ще дозволені з попередженням`;
       } else if (nm.phase === "transition_end") {
-        phaseDesc = `Світанок — етер поступово прокидається, гучні замовлення з ранковим попередженням 🌅`;
+        phaseDesc = `Світанок — етер поступово прокидається, гучні замовлення з ранковим попередженням`;
       }
       nightBanner = h(
         "div",
         { class: `night-mode-banner is-${nm.phase}` },
-        h("span", { class: "night-mode-banner-title" }, `🌙 Нічний етер (${startStr}–${endStr})`),
+        h("span", { class: "night-mode-banner-title" }, icon(nm.phase === "transition_end" ? "sunrise" : "moon", "sm"), ` Нічний етер (${startStr}–${endStr})`),
         h("span", { class: "night-mode-banner-sub" }, phaseDesc),
       );
     }

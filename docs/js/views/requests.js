@@ -363,7 +363,7 @@ export function mountRequestsView(container) {
       activeFilter === "all" ? proposals : proposals.filter((p) => p.status === activeFilter);
 
     if (!visible.length) {
-      listWrap.replaceChildren(h("div", { class: "empty" }, icon("sparkle"), h("p", null, t.requests.empty)));
+      listWrap.replaceChildren(h("div", { class: "empty" }, icon("requests"), h("p", null, t.requests.empty)));
       return;
     }
 
@@ -844,7 +844,7 @@ export function mountRequestsView(container) {
 
     if (!visible.length) {
       animeListWrap.replaceChildren(
-        h("div", { class: "empty" }, icon("sparkle"), h("p", null, "Поки немає запитів на аніме-тайтли")),
+        h("div", { class: "empty" }, icon("requests"), h("p", null, "Поки немає запитів на аніме-тайтли")),
       );
       return;
     }
@@ -1066,7 +1066,7 @@ export function mountRequestsView(container) {
     h(
       "section",
       { class: "card" },
-      h("div", { class: "card-head" }, h("h2", null, icon("sparkle"), "Список пропозицій"), tabsWrap),
+      h("div", { class: "card-head" }, h("h2", null, icon("requests"), "Список пропозицій"), tabsWrap),
       listWrap,
     ),
   );
@@ -1093,7 +1093,7 @@ export function mountRequestsView(container) {
     h(
       "section",
       { class: "card" },
-      h("div", { class: "card-head" }, h("h2", null, icon("sparkle"), "Запити на тайтли"), animeTabsWrap),
+      h("div", { class: "card-head" }, h("h2", null, icon("requests"), "Запити на тайтли"), animeTabsWrap),
       animeListWrap,
     ),
   );

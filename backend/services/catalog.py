@@ -19,6 +19,7 @@ from backend.config import settings
 from backend.db.models import (
     Anime,
     Artist,
+    ArtistRelease,
     AudioFile,
     IgnoredAnime,
     IgnoredTrack,
@@ -282,14 +283,33 @@ def serialize_artist(artist: Artist, track_ids: list[str] | None = None) -> dict
     return data
 
 
-def serialize_track(track: Track, anime: Anime | None = None) -> dict[str, Any]:
+def serialize_track(
+    track: Track,
+    anime: Anime | None = None,
+    release: ArtistRelease | None = None,
+) -> dict[str, Any]:
     ordered_links = sorted(track.artist_links or [], key=lambda lnk: lnk.position)
     artist_ids = [lnk.artist_id for lnk in ordered_links]
     artist_names = [lnk.artist.name for lnk in ordered_links if lnk.artist is not None]
     artist_display = ", ".join(artist_names) if artist_names else "Невідомий"
 
     target_anime = anime or track.anime
-    anime_display = (target_anime.title_ua or target_anime.title) if target_anime else ""
+    target_release = release or (track.release if track.release_id else None)
+    if target_anime is not None:
+        anime_display = target_anime.title_ua or target_anime.title
+        anime_orig = target_anime.title
+        anime_ja = target_anime.title_ja
+        anime_poster = target_anime.poster
+    elif target_release is not None:
+        anime_display = target_release.title
+        anime_orig = target_release.title
+        anime_ja = None
+        anime_poster = target_release.cover
+    else:
+        anime_display = ""
+        anime_orig = ""
+        anime_ja = None
+        anime_poster = None
 
     if track.audio_file_id:
         audio_source = "local"
@@ -313,9 +333,14 @@ def serialize_track(track: Track, anime: Anime | None = None) -> dict[str, Any]:
         "id": track.id,
         "animeId": track.anime_id,
         "animeTitle": anime_display,
-        "animeOriginalTitle": target_anime.title if target_anime else "",
-        "animeTitleJa": target_anime.title_ja if target_anime else None,
-        "animePoster": target_anime.poster if target_anime else None,
+        "animeOriginalTitle": anime_orig,
+        "animeTitleJa": anime_ja,
+        "animePoster": anime_poster,
+        "releaseId": track.release_id,
+        "releaseTitle": target_release.title if target_release else None,
+        "releaseType": target_release.release_type if target_release else None,
+        "releaseYear": target_release.year if target_release else None,
+        "trackNumber": track.track_number,
         "title": track.title,
         "artistIds": artist_ids,
         "artists": artist_names,
@@ -327,7 +352,7 @@ def serialize_track(track: Track, anime: Anime | None = None) -> dict[str, Any]:
         "part": track.part,
         "partLabel": track.part_label,
         "partTitle": format_part_title(track.part, track.part_label),
-        "album": track.album,
+        "album": track.album or (target_release.title if target_release else None),
         "links": {
             "youtubeMusic": track.link_youtube_music,
             "spotify": track.link_spotify,
@@ -404,6 +429,32 @@ def serialize_anime(
     return data
 
 
+def serialize_artist_release(
+    release: ArtistRelease,
+    include_tracks: bool = True,
+    *,
+    include_banned: bool = False,
+) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "id": release.id,
+        "artistId": release.artist_id,
+        "title": release.title,
+        "releaseType": release.release_type,
+        "year": release.year,
+        "cover": release.cover,
+        "ytmBrowseId": release.ytm_browse_id,
+        "createdAt": release.created_at.isoformat() if release.created_at else None,
+        "updatedAt": release.updated_at.isoformat() if release.updated_at else None,
+    }
+    if include_tracks:
+        data["tracks"] = [
+            serialize_track(t, release=release)
+            for t in (release.tracks or [])
+            if include_banned or not t.is_banned or t.ban_visible
+        ]
+    return data
+
+
 async def load_full_catalog(
     session: AsyncSession,
     *,
@@ -419,10 +470,24 @@ async def load_full_catalog(
     )
     animes = (await session.execute(animes_stmt)).scalars().all()
 
+    releases_stmt = (
+        select(ArtistRelease)
+        .options(
+            selectinload(ArtistRelease.tracks).selectinload(Track.artist_links).selectinload(TrackArtist.artist),
+            selectinload(ArtistRelease.tracks).selectinload(Track.audio_file),
+        )
+        .order_by(ArtistRelease.year.desc().nullslast(), ArtistRelease.title.asc())
+    )
+    releases = (await session.execute(releases_stmt)).scalars().all()
+
     hidden_banned_track_ids: set[str] = set()
     if not include_banned:
         for a in animes:
             for tr in a.tracks or []:
+                if tr.is_banned and not tr.ban_visible:
+                    hidden_banned_track_ids.add(tr.id)
+        for rel in releases:
+            for tr in rel.tracks or []:
                 if tr.is_banned and not tr.ban_visible:
                     hidden_banned_track_ids.add(tr.id)
 
@@ -431,6 +496,9 @@ async def load_full_catalog(
 
     return {
         "animes": [serialize_anime(a, include_tracks=True, include_banned=include_banned) for a in animes],
+        "releases": [
+            serialize_artist_release(r, include_tracks=True, include_banned=include_banned) for r in releases
+        ],
         "artists": [
             serialize_artist(
                 art,
@@ -451,6 +519,7 @@ async def load_track_with_relations(session: AsyncSession, track_id: str) -> Tra
         .where(Track.id == track_id)
         .options(
             selectinload(Track.anime),
+            selectinload(Track.release),
             selectinload(Track.audio_file),
             selectinload(Track.artist_links).selectinload(TrackArtist.artist),
         )
@@ -948,6 +1017,88 @@ async def cleanup_orphan_artists(
     if orphans:
         await session.flush()
     return len(orphans)
+
+
+async def load_release_with_relations(session: AsyncSession, release_id: str) -> ArtistRelease | None:
+    stmt = (
+        select(ArtistRelease)
+        .where(ArtistRelease.id == release_id)
+        .options(
+            selectinload(ArtistRelease.artist),
+            selectinload(ArtistRelease.tracks).selectinload(Track.artist_links).selectinload(TrackArtist.artist),
+            selectinload(ArtistRelease.tracks).selectinload(Track.audio_file),
+        )
+        .execution_options(populate_existing=True)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def create_release_track(
+    session: AsyncSession,
+    *,
+    release: ArtistRelease,
+    primary_artist: Artist,
+    title: str,
+    track_number: int | None = None,
+    duration: float | None = None,
+    link_youtube_music: str | None = None,
+    link_spotify: str | None = None,
+    ytm_video_id: str | None = None,
+    audio_file_id: str | None = None,
+    extra_artists: list[str] | str | None = None,
+) -> Track:
+    """Create a track belonging to an ArtistRelease (no anime)."""
+    cleaned_title = title.strip()[:255]
+    if not cleaned_title:
+        raise HTTPException(status_code=400, detail="Назва треку обов'язкова")
+
+    norm = normalize_track_fields(
+        track_type=None,
+        type_number=None,
+        episode=None,
+        part=None,
+        part_label=None,
+        album=release.title,
+        link_youtube_music=link_youtube_music,
+        link_spotify=link_spotify,
+    )
+
+    audio_file: AudioFile | None = None
+    if audio_file_id:
+        audio_file = await session.get(AudioFile, audio_file_id)
+        if not audio_file or audio_file.status != "library":
+            raise HTTPException(status_code=404, detail="Аудіофайл у бібліотеці не знайдено")
+        bound = (
+            await session.execute(select(Track).where(Track.audio_file_id == audio_file_id))
+        ).scalar_one_or_none()
+        if bound:
+            raise HTTPException(status_code=409, detail="Цей файл уже прив'язано до іншого треку")
+
+    vid = (ytm_video_id or "").strip() or extract_video_id(norm["link_youtube_music"])
+    ytm_url = norm["link_youtube_music"] or (f"https://music.youtube.com/watch?v={vid}" if vid else None)
+    eff_duration = duration if duration and duration > 0 else (audio_file.duration if audio_file else None)
+
+    track = Track(
+        anime_id=None,
+        release_id=release.id,
+        track_number=track_number,
+        title=cleaned_title,
+        type=None,
+        album=release.title[:200],
+        link_youtube_music=ytm_url,
+        link_spotify=norm["link_spotify"],
+        ytm_video_id=vid or None,
+        ytm_status="resolved" if vid else "unsearched",
+        audio_file_id=audio_file.id if audio_file else None,
+        duration=normalize_playable_duration(eff_duration),
+    )
+    session.add(track)
+    await session.flush()
+
+    extra = await resolve_artist_list(session, extra_artists=extra_artists)
+    artists = [primary_artist, *[a for a in extra if a.id != primary_artist.id]]
+    await set_track_artists(session, track, artists)
+    return track
 
 
 async def sync_themes_into_anime(

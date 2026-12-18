@@ -267,23 +267,84 @@ async def test_ost_overview_filters_and_ignore_lifecycle(test_env, monkeypatch):
             "source": "hikka",
         }
 
-    monkeypatch.setattr(importers_mod, "browse_hikka_page", fake_browse_hikka_page)
+    async def fake_fetch_hikka_raw_page(**kwargs):
+        data = await fake_browse_hikka_page(**kwargs)
+        raw_items = [
+            {
+                "slug": it["hikkaSlug"],
+                "mal_id": it["malId"],
+                "title_en": it["title"],
+                "title_ua": it["titleUa"],
+                "media_type": it["mediaType"],
+                "year": it["year"],
+                "season": it["season"],
+                "_enriched": it,
+            }
+            for it in data["items"]
+        ]
+        # Add a music-format item to verify it is filtered out by default
+        raw_items.append(
+            {
+                "slug": "idol-music-pv",
+                "mal_id": 55016,
+                "title_en": "Idol",
+                "title_ua": None,
+                "media_type": "music",
+                "year": 2023,
+                "season": "spring",
+                "_enriched": {
+                    "animethemesId": None,
+                    "malId": 55016,
+                    "hikkaSlug": "idol-music-pv",
+                    "title": "Idol",
+                    "titleUa": None,
+                    "displayTitle": "Idol",
+                    "poster": None,
+                    "year": 2023,
+                    "season": "Spring",
+                    "mediaType": "music",
+                    "score": 8.0,
+                    "themes": [],
+                    "themesCount": 0,
+                    "opCount": 0,
+                    "edCount": 0,
+                    "ostCount": 0,
+                    "source": "hikka",
+                },
+            }
+        )
+        if kwargs.get("media_type") == "music":
+            raw_items = [r for r in raw_items if r["media_type"] == "music"]
+        return {"items": raw_items, "page": 1, "total": len(raw_items), "totalPages": 1}
 
-    # 2. status=all with onlyWithOst=true excludes 0-OST item and annotates statuses
-    r_all = await client.get("/api/admin/ost-overview?status=all&onlyWithOst=true", headers=headers)
+    async def fake_enrich_hikka_raw_items(raw_list):
+        return [r["_enriched"] for r in raw_list]
+
+    monkeypatch.setattr(importers_mod, "fetch_hikka_raw_page", fake_fetch_hikka_raw_page)
+    monkeypatch.setattr(importers_mod, "enrich_hikka_raw_items", fake_enrich_hikka_raw_items)
+    importers_mod._overview_indexes.clear()
+
+    # 2. status=all excludes music-format by default and annotates statuses
+    r_all = await client.get("/api/admin/ost-overview?status=all", headers=headers)
     assert r_all.status_code == 200
     d_all = r_all.json()
     assert d_all["counts"] == {"added": 1, "ignored": 1, "ignoredTracks": 0}
     assert [(x["malId"], x["status"]) for x in d_all["items"]] == [
         (52991, "added"),
         (99999, "ignored"),
+        (88888, "not_added"),
         (16498, "not_added"),
     ]
 
-    # 3. status=not_added returns only Attack on Titan
+    # 3. status=not_added returns not-added non-music items (Attack on Titan & No OST Short)
     r_not = await client.get("/api/admin/ost-overview?status=not_added", headers=headers)
     assert r_not.status_code == 200
-    assert [x["malId"] for x in r_not.json()["items"]] == [16498]
+    assert [x["malId"] for x in r_not.json()["items"]] == [88888, 16498]
+
+    # 3b. Explicitly choosing mediaType=music returns the music item
+    r_music = await client.get("/api/admin/ost-overview?status=not_added&mediaType=music", headers=headers)
+    assert r_music.status_code == 200
+    assert [x["malId"] for x in r_music.json()["items"]] == [55016]
 
     # 4. status=added returns local DB anime with its tracks and supports search
     r_added = await client.get("/api/admin/ost-overview?status=added&q=yuusha", headers=headers)
@@ -1713,6 +1774,82 @@ def test_merge_theme_lists_deduplicates_romanization_translations_and_preserves_
         "Fake Verthandi",
     ]
     assert len({t["slug"] for t in sg_merged}) == 3
+
+
+@pytest.mark.asyncio
+async def test_artist_releases_crud_and_catalog(test_env):
+    from backend.db.models import Artist
+
+    client = test_env["client"]
+    sf = test_env["session_factory"]
+
+    login = await client.post("/api/auth/login", json={"password": "secret123"})
+    assert login.status_code == 200
+    headers = {"X-CSRF-Token": login.json()["csrfToken"]}
+
+    async with sf() as s:
+        art = Artist(name="YOASOBI", name_normalized="yoasobi")
+        s.add(art)
+        await s.commit()
+        artist_id = art.id
+
+    # Create album with 2 tracks
+    r_create = await client.post(
+        f"/api/artists/{artist_id}/releases",
+        headers=headers,
+        json={
+            "title": "THE BOOK",
+            "releaseType": "album",
+            "year": 2021,
+            "cover": "https://cdn.example.com/the-book.jpg",
+            "tracks": [
+                {"title": "Yoru ni Kakeru", "linkYoutubeMusic": "https://music.youtube.com/watch?v=x8VYWazR5mE"},
+                {"title": "Halzion", "ytmVideoId": "kzdJkT4kp-A"},
+            ],
+        },
+    )
+    assert r_create.status_code == 201
+    rel = r_create.json()["item"]
+    assert rel["title"] == "THE BOOK"
+    assert rel["releaseType"] == "album"
+    assert len(rel["tracks"]) == 2
+    assert rel["tracks"][0]["animeId"] is None
+    assert rel["tracks"][0]["releaseId"] == rel["id"]
+    assert rel["tracks"][0]["animeTitle"] == "THE BOOK"
+    assert rel["tracks"][0]["animePoster"] == "https://cdn.example.com/the-book.jpg"
+
+    # Catalog includes releases & artist trackIds
+    r_cat = await client.get("/api/catalog")
+    assert r_cat.status_code == 200
+    cat = r_cat.json()
+    assert len(cat["releases"]) == 1
+    assert cat["releases"][0]["id"] == rel["id"]
+    art_cat = next(a for a in cat["artists"] if a["id"] == artist_id)
+    assert len(art_cat["trackIds"]) == 2
+
+    # Update release + add 3rd track
+    r_upd = await client.put(
+        f"/api/releases/{rel['id']}",
+        headers=headers,
+        json={"title": "THE BOOK (Deluxe)", "releaseType": "album", "year": 2022},
+    )
+    assert r_upd.status_code == 200
+    assert r_upd.json()["item"]["title"] == "THE BOOK (Deluxe)"
+
+    r_add_tr = await client.post(
+        f"/api/releases/{rel['id']}/tracks",
+        headers=headers,
+        json={"title": "Gunjou", "ytmVideoId": "Y4nEEZwckuU"},
+    )
+    assert r_add_tr.status_code == 201
+    assert r_add_tr.json()["item"]["trackNumber"] == 3
+
+    # Delete release
+    r_del = await client.delete(f"/api/releases/{rel['id']}", headers=headers)
+    assert r_del.status_code == 200
+    r_cat2 = await client.get("/api/catalog")
+    assert r_cat2.json()["releases"] == []
+
 
 
 

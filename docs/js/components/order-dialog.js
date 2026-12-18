@@ -1,6 +1,6 @@
 /** Track order with dedication dialog, quick order logic, and nickname dialog (PROMPT.md 6.5). */
 
-import { h } from "../core/dom.js";
+import { h, icon, tierIcon } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
 import { fetchSession, updateGuestNick } from "../core/api.js";
 import { formatGuestCooldownRemaining } from "../core/chat-logic.js";
@@ -22,7 +22,7 @@ export function checkCanOrderOrToast(track) {
   const avail = getTrackAvailability(track, store.radio, getServerNowMs());
   if (avail.canOrder) return true;
   if (avail.status === "nightBlocked") {
-    showToast(avail.nightMessage || "🌙 Люди вже сплять — розбудиш! Обери щось спокійніше.", "info", 5200);
+    showToast(avail.nightMessage || "Люди вже сплять — розбудиш! Обери щось спокійніше.", "info", 5200);
     return false;
   }
   const errMap = {
@@ -64,12 +64,12 @@ export async function chooseQueueVote(track, { support = false } = {}) {
       subtitle: track.title || "Оберіть тип голосу",
       body: [
         h("p", null, "Оберіть, яким голосом підтримати цей трек."),
-        h("p", { class: "field-hint" }, `🌸 Доступно пелюсток: ${balance}. Одна пелюстка додає +99 до ваги вашого голосу.`),
+        h("p", { class: "field-hint" }, `Доступно пелюсток: ${balance}. Одна пелюстка додає +99 до ваги вашого голосу.`),
       ],
       footer: [
         h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, "Скасувати"),
         h("button", { type: "button", class: "btn", onclick: () => choose(false) }, "Звичайний голос"),
-        h("button", { type: "button", class: "btn accent", onclick: () => choose(true) }, "🌸 Голос із пелюсткою"),
+        h("button", { type: "button", class: "btn accent", onclick: () => choose(true) }, tierIcon("sakura", "sm"), "Голос із пелюсткою"),
       ],
       onClose: () => {
         orderDialogBusy = false;
@@ -100,7 +100,7 @@ export function quickOrderTrack(track) {
     let confirmed = false;
     let dlg;
     dlg = openFluentDialog({
-      title: isMorning ? "🌅 Ранковий будильник?" : "🌙 Нічний етер уже почався",
+      title: isMorning ? "Ранковий будильник?" : "Нічний етер уже почався",
       subtitle: `${track.title || ""}${track.artistDisplay ? ` — ${track.artistDisplay}` : ""}`,
       body: [
         h("div", { class: "infobar caution" }, h("div", { class: "infobar-text" }, avail.nightMessage)),
@@ -118,7 +118,8 @@ export function quickOrderTrack(track) {
               dlg.close("confirm");
             },
           },
-          isMorning ? "Розбудити всіх ⚡" : "Все одно замовити ⚡",
+          isMorning ? "Розбудити всіх" : "Все одно замовити",
+          icon("bolt", "sm"),
         ),
       ],
       onClose: (val) => {
@@ -174,7 +175,8 @@ export async function openOrderDialog(track) {
           "label",
           { class: "choice-item" },
           blossomInput,
-          h("span", null, `🌸 Підсилити пелюсткою (+99). Баланс: ${signedInUser.blossomBalance || 0}`),
+          tierIcon("sakura", "sm"),
+          h("span", null, `Підсилити пелюсткою (+99). Баланс: ${signedInUser.blossomBalance || 0}`),
         )
       : null;
 

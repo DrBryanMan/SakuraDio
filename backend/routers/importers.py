@@ -597,7 +597,13 @@ async def _fetch_overview_index_chunk(entry: dict[str, Any]) -> None:
         for raw in res["items"]:
             norm = normalize_hikka_anime(raw)
             lites.append(
-                {"malId": norm.get("malId"), "hikkaSlug": norm.get("hikkaSlug"), "title": norm.get("title"), "raw": raw}
+                {
+                    "malId": norm.get("malId"),
+                    "hikkaSlug": norm.get("hikkaSlug"),
+                    "title": norm.get("title"),
+                    "mediaType": (raw.get("media_type") or "").strip().lower(),
+                    "raw": raw,
+                }
             )
         entry["pages"][p] = lites
         entry["rawTotal"] = res["total"]
@@ -1283,6 +1289,11 @@ async def admin_ost_overview(
         if norm_status == "all":
             raw_res = await fetch_hikka_raw_page(page=page, page_size=pageSize, **filters)
             page_raws = raw_res["items"]
+            if not mediaType:
+                page_raws = [
+                    r for r in page_raws
+                    if str(r.get("media_type") or "").strip().lower() != "music"
+                ]
             total = raw_res["total"]
             total_pages = raw_res["totalPages"]
             safe_page = raw_res["page"]
@@ -1293,7 +1304,8 @@ async def admin_ost_overview(
             def _not_added() -> list[dict[str, Any]]:
                 return [
                     lite for lite in _iter_overview_index(entry)
-                    if _annotate_overview_item(lite, maps, track_counts)["status"] == "not_added"
+                    if (mediaType or lite.get("mediaType") != "music")
+                    and _annotate_overview_item(lite, maps, track_counts)["status"] == "not_added"
                 ]
 
             async with entry["lock"]:

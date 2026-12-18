@@ -1,6 +1,6 @@
 /** Dedicated Profile Editor view (/profile/edit): Settings-style layout with sticky anchors, live preview, and toggle switches. */
 
-import { h, icon } from "../core/dom.js";
+import { h, icon, tierIcon } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
 import { apiRequest, fetchSession } from "../core/api.js";
 import { getAllTracksFlat, store, subscribe } from "../core/store.js";
@@ -456,7 +456,7 @@ export function mountProfileEditView(container) {
             "span",
             { class: "profile-preset-thumb" },
             art,
-            !unlocked ? h("span", { class: "profile-preset-lock" }, `${p.tierIcon} ${p.tierName}`) : null,
+            !unlocked ? h("span", { class: "profile-preset-lock" }, tierIcon(p.tierId, "sm"), p.tierName) : null,
           ),
           h("span", { class: "profile-preset-name" }, p.label),
         );
@@ -982,7 +982,7 @@ export function mountProfileEditView(container) {
               "div",
               { class: "field-label-row" },
               h("strong", { class: "profile-edit-sublabel" }, "Персональний колір профілю"),
-              !canBlossom1 ? h("span", { class: "badge" }, "🌸 Потрібен Blossom Sakura") : null,
+              !canBlossom1 ? h("span", { class: "badge" }, tierIcon("sakura", "sm"), "Потрібен Blossom Sakura") : null,
             ),
             hueHost,
           ),
@@ -1000,14 +1000,14 @@ export function mountProfileEditView(container) {
           h(
             "div",
             { class: "profile-edit-block" },
-            h("strong", { class: "profile-edit-sublabel" }, "📌 Трек-візитівка"),
+            h("strong", { class: "profile-edit-sublabel" }, icon("pin", "sm"), " Трек-візитівка"),
             h("small", { class: "muted" }, "Обраний трек закріплюється у шапці вашого профілю та картці-прев'ю"),
             pinnedHost,
           ),
           h(
             "div",
             { class: "profile-edit-block profile-edit-divider" },
-            h("strong", { class: "profile-edit-sublabel" }, "⭐ Вітрина улюблених тайтлів (до 3)"),
+            h("strong", { class: "profile-edit-sublabel" }, icon("star", "sm"), " Вітрина улюблених тайтлів (до 3)"),
             showcaseHost,
           ),
         ),
@@ -1106,7 +1106,7 @@ export function mountProfileEditView(container) {
               desc: "Інші учасники не бачитимуть вашу присутність та поточний статус прослуховування",
               checked: hidePresence,
               disabled: !canBlossom1,
-              badge: !canBlossom1 ? h("span", { class: "badge" }, "🌸 Blossom Sakura") : null,
+              badge: !canBlossom1 ? h("span", { class: "badge" }, tierIcon("sakura", "sm"), "Blossom Sakura") : null,
               onToggle: (v) => { hidePresence = v; },
             }),
             makeSwitchRow({
@@ -1114,7 +1114,7 @@ export function mountProfileEditView(container) {
               desc: "Приховати історію ваших замовлень у профілі від інших учасників",
               checked: hideHistory,
               disabled: !canBlossom1,
-              badge: !canBlossom1 ? h("span", { class: "badge" }, "🌸 Blossom Sakura") : null,
+              badge: !canBlossom1 ? h("span", { class: "badge" }, tierIcon("sakura", "sm"), "Blossom Sakura") : null,
               onToggle: (v) => { hideHistory = v; },
             }),
             makeSwitchRow({
@@ -1122,7 +1122,7 @@ export function mountProfileEditView(container) {
               desc: "Список ваших обраних треків буде видимий лише вам",
               checked: hideFavorites,
               disabled: !canBlossom1,
-              badge: !canBlossom1 ? h("span", { class: "badge" }, "🌸 Blossom Sakura") : null,
+              badge: !canBlossom1 ? h("span", { class: "badge" }, tierIcon("sakura", "sm"), "Blossom Sakura") : null,
               onToggle: (v) => { hideFavorites = v; },
             }),
           ),

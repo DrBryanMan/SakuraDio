@@ -5,7 +5,7 @@
  * and preview both countdown & celebration modes live before saving.
  */
 
-import { h, icon } from "../core/dom.js";
+import { h, icon, uiIcon } from "../core/dom.js";
 import { navigate } from "../core/router.js";
 import { setHolidayTimerConfigApi } from "../core/api.js";
 import {
@@ -332,7 +332,7 @@ export function mountTimerSettingsView(container) {
             }
           },
         },
-        h("span", { class: "ts-choice-top" }, h("span", null, `${p.icon} ${p.label}`)),
+        h("span", { class: "ts-choice-top" }, h("span", null, uiIcon(p.iconName, "sm"), ` ${p.label}`)),
         h("span", { class: "ts-choice-desc" }, p.desc),
       );
       presetCardEls.set(p.id, card);
@@ -515,7 +515,8 @@ export function mountTimerSettingsView(container) {
             syncControls();
           },
         },
-        `${p.icon} ${p.label}`,
+        uiIcon(p.iconName, "sm"),
+        p.label,
       );
       autoPresetChipEls.set(p.id, chip);
       return chip;
@@ -599,7 +600,7 @@ export function mountTimerSettingsView(container) {
 
     const presetMeta = getHolidayTimerPresetMeta(draft.preset);
     const styleMeta = getHolidayTimerStyleMeta(draft.style);
-    previewSummaryLeft.textContent = `${presetMeta.icon} ${presetMeta.label} · ${styleMeta.label}${draft.enabled ? "" : " (вимкнено)"}`;
+    previewSummaryLeft.textContent = `${presetMeta.label} · ${styleMeta.label}${draft.enabled ? "" : " (вимкнено)"}`;
     previewSummaryRight.textContent = data.isCelebration ? "100% · Привітання" : `Прогрес: ${data.pctText}`;
   }
 
@@ -661,10 +662,10 @@ export function mountTimerSettingsView(container) {
       const info = resolveEffectiveHolidayTimer(new Date(), draft);
       if (info.autoActivated) {
         const m = getHolidayTimerPresetMeta(info.activePreset);
-        autoNextInfo.textContent = `Зараз автоматично активний: ${m.icon} ${m.label}`;
+        autoNextInfo.textContent = `Зараз автоматично активний: ${m.label}`;
       } else if (info.nextScheduled) {
         const m = getHolidayTimerPresetMeta(info.nextScheduled.presetId);
-        autoNextInfo.textContent = `Наступне автовмикання: ${m.icon} ${m.label} — ${formatShortDate(info.nextScheduled.startsAtMs)}`;
+        autoNextInfo.textContent = `Наступне автовмикання: ${m.label} — ${formatShortDate(info.nextScheduled.startsAtMs)}`;
       } else {
         autoNextInfo.textContent = "";
       }
@@ -705,7 +706,7 @@ export function mountTimerSettingsView(container) {
       const activeMeta = getHolidayTimerPresetMeta(post.activePreset);
       let toastMsg;
       if (post.autoActivated) {
-        toastMsg = `Налаштування збережено — зараз активний автопресет ${activeMeta.icon} ${activeMeta.label}`;
+        toastMsg = `Налаштування збережено — зараз активний автопресет ${activeMeta.label}`;
       } else if (saved.enabled) {
         toastMsg = "Налаштування таймера збережено для всіх слухачів!";
       } else if (saved.autoSchedule && post.nextScheduled) {

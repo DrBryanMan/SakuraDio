@@ -3,7 +3,7 @@
  * Preview is available to everyone; saving requires Premium or admin access.
  */
 
-import { fmtDuration, h, icon, syncSliderFill } from "../core/dom.js";
+import { fmtDuration, h, icon, syncSliderFill, tierIcon } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
 import { mediaUrl } from "../core/config.js";
 import { getPremiumTierRank, store, subscribe } from "../core/store.js";
@@ -132,13 +132,13 @@ export function mountVisualizerSettingsView(container) {
     const placementTier = config.placement === DEFAULT_VISUALIZER_CONFIG.placement ? 0 : 1;
     const requiredTier = Math.max(styleTier, placementTier);
     const canSave = rank >= requiredTier;
-    const tierBadge = requiredTier === 2 ? "🪻 Peony" : "🌸 Sakura";
+    const tierName = requiredTier === 2 ? "Peony" : "Sakura";
     saveBtn.classList.toggle("vs-save-premium", !canSave);
-    saveBtn.title = canSave ? "Зберегти налаштування" : `Потрібен рівень Blossom ${tierBadge}`;
-    saveLabel.textContent = canSave ? "Зберегти" : `Зберегти з ${tierBadge}`;
+    saveBtn.title = canSave ? "Зберегти налаштування" : `Потрібен рівень Blossom ${tierName}`;
+    saveLabel.textContent = canSave ? "Зберегти" : `Зберегти з ${tierName}`;
     saveLock.style.display = canSave ? "none" : "";
     saveNote.hidden = canSave;
-    saveNote.textContent = `Потрібен рівень Blossom ${tierBadge}`;
+    saveNote.textContent = `Потрібен рівень Blossom ${tierName}`;
   };
   syncSaveAccess();
 
@@ -161,7 +161,7 @@ export function mountVisualizerSettingsView(container) {
           icon("chevronRight", "sm"),
           t.visualizer.backToSettings,
         ),
-        h("span", { class: "badge accent vs-premium-badge" }, "🌸", "🪻", t.visualizer.premiumBadge),
+        h("span", { class: "badge accent vs-premium-badge" }, tierIcon("sakura", "sm"), tierIcon("peony", "sm"), t.visualizer.premiumBadge),
       ),
       h("h1", null, t.visualizer.title),
       h("p", null, t.visualizer.subtitle),
@@ -349,13 +349,13 @@ export function mountVisualizerSettingsView(container) {
 
   for (const s of VISUALIZER_STYLES) {
     const styleTier = getVisualizerStyleTier(s.id);
-    const tierIcon = styleTier === 0 ? "❄️" : styleTier === 1 ? "🌸" : "🪻";
+    const tierId = styleTier === 0 ? "winter" : styleTier === 1 ? "sakura" : "peony";
     const tierTitle =
       styleTier === 0
-        ? "Безкоштовний сезонний стиль для всіх ❄️"
+        ? "Безкоштовний сезонний стиль для всіх"
         : styleTier === 1
-        ? "Доступно з Blossom Sakura 🌸"
-        : "Доступно з Blossom Peony 🪻";
+        ? "Доступно з Blossom Sakura"
+        : "Доступно з Blossom Peony";
     styleGrid.appendChild(
       h(
         "button",
@@ -373,7 +373,7 @@ export function mountVisualizerSettingsView(container) {
           "div",
           { class: "vs-choice-head" },
           h("strong", null, s.name),
-          h("span", { class: "vs-choice-tag", title: tierTitle }, `${tierIcon} ${s.tag}`),
+          h("span", { class: "vs-choice-tag", title: tierTitle }, tierIcon(tierId, "sm"), s.tag),
         ),
         h("small", null, s.desc),
       ),
@@ -398,13 +398,13 @@ export function mountVisualizerSettingsView(container) {
     h(
       "div",
       { class: "vs-picker-block" },
-      h("div", { class: "vs-picker-head" }, h("span", null, `🌸 Розташування у плеєрі (${VISUALIZER_PLACEMENTS.length} варіантів)`), placementNoteEl),
+      h("div", { class: "vs-picker-head" }, h("span", null, tierIcon("sakura", "sm"), ` Розташування у плеєрі (${VISUALIZER_PLACEMENTS.length} варіантів)`), placementNoteEl),
       placementGrid,
     ),
     h(
       "div",
       { class: "vs-picker-block" },
-      h("div", { class: "vs-picker-head" }, h("span", null, `❄️/🌸/🪻 Стиль візуалізації (${VISUALIZER_STYLES.length} варіантів, 3 сезонні безкоштовно)`), styleNoteEl),
+      h("div", { class: "vs-picker-head" }, h("span", null, tierIcon("winter", "sm"), tierIcon("sakura", "sm"), tierIcon("peony", "sm"), ` Стиль візуалізації (${VISUALIZER_STYLES.length} варіантів, 3 сезонні безкоштовно)`), styleNoteEl),
       styleGrid,
     ),
     insightsGrid,

@@ -1,6 +1,6 @@
 /** Settings view (/settings): Appearance, Nickname Source (Hikka vs Custom), Local Login/Password, Hikka Link, Volume, Admin-only Tunnel URL. */
 
-import { h, icon, syncSliderFill } from "../core/dom.js";
+import { h, icon, syncSliderFill, tierIcon } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
 import { getServerNowMs, hasPremiumAccess, store, subscribe } from "../core/store.js";
 import { getApiBaseUrl, mediaUrl, setCustomServerUrl } from "../core/config.js";
@@ -66,6 +66,7 @@ import {
   isInAppNotificationToastsEnabled,
   NOTIFICATION_KIND_OPTIONS,
   requestBrowserNotificationPermission,
+  sendTestBrowserNotification,
   setBrowserNotificationsEnabled,
   setInAppNotificationToastsEnabled,
   setNotificationKindEnabled,
@@ -905,7 +906,7 @@ export function mountSettingsView(container) {
             }
           },
         },
-        isBetaBlossom ? "🌸 Увімкнено (Бета)" : "Вимкнено",
+        isBetaBlossom ? "Увімкнено (Бета)" : "Вимкнено",
       );
 
       const resolvedTimer = resolveEffectiveHolidayTimer(new Date(), holidayTimerCfg);
@@ -913,7 +914,7 @@ export function mountSettingsView(container) {
       const timerStyleMeta = getHolidayTimerStyleMeta(holidayTimerCfg.style);
       let timerSummary;
       if (resolvedTimer.autoActivated) {
-        timerSummary = `Автоактивно: ${timerPresetMeta.icon} ${timerPresetMeta.label} · ${timerStyleMeta.label}`;
+        timerSummary = `Автоактивно: ${timerPresetMeta.label} · ${timerStyleMeta.label}`;
       } else if (!resolvedTimer.visible) {
         if (holidayTimerCfg.autoSchedule && resolvedTimer.nextScheduled) {
           const nextMeta = getHolidayTimerPresetMeta(resolvedTimer.nextScheduled.presetId);
@@ -921,13 +922,13 @@ export function mountSettingsView(container) {
             day: "2-digit",
             month: "2-digit",
           });
-          timerSummary = `Вимкнено · автозапуск ${nextMeta.icon} ${nextMeta.label} з ${nextDate}`;
+          timerSummary = `Вимкнено · автозапуск ${nextMeta.label} з ${nextDate}`;
         } else {
           timerSummary = "Вимкнено — таймер у шапці приховано для всіх слухачів";
         }
       } else {
         const autoSuffix = holidayTimerCfg.autoSchedule ? ` · авто за ${holidayTimerCfg.autoLeadDays} дн` : "";
-        timerSummary = `Активно: ${timerPresetMeta.icon} ${holidayTimerCfg.targetLabel || timerPresetMeta.label} · ${timerStyleMeta.label}${autoSuffix}`;
+        timerSummary = `Активно: ${holidayTimerCfg.targetLabel || timerPresetMeta.label} · ${timerStyleMeta.label}${autoSuffix}`;
       }
 
       adminCard = h(
@@ -999,7 +1000,7 @@ export function mountSettingsView(container) {
               "small",
               null,
               isBetaBlossom
-                ? "Усі функції Blossom (🌸 акцентний колір, 🪻 повний візуалізатор, 🪷 особистий потік) тимчасово відкриті для всіх."
+                ? "Усі функції Blossom (акцентний колір, повний візуалізатор, особистий потік) тимчасово відкриті для всіх."
                 : "Вимкнено — функції Blossom доступні відповідно до рівня підписки кожного учасника.",
             ),
           ),
@@ -1142,7 +1143,7 @@ export function mountSettingsView(container) {
           "strong",
           { class: "vs-entry-title" },
           "Акцентний колір",
-          h("span", { class: "badge accent vs-premium-badge", title: "Вільний вибір кольору доступний від рівня Blossom Sakura" }, "🌸 Sakura+"),
+          h("span", { class: "badge accent vs-premium-badge", title: "Вільний вибір кольору доступний від рівня Blossom Sakura" }, tierIcon("sakura", "sm"), "Sakura+"),
           isCustomHueActive
             ? h("span", { class: "badge accent num" }, `Власний · ${activeHue}°`)
             : null,
@@ -1152,7 +1153,7 @@ export function mountSettingsView(container) {
           null,
           canUseCustomAccent
             ? "Оберіть готовий пресет або будь-який власний відтінок — застосовується до інтерфейсу та візуалізатора"
-            : "Застосовується до елементів інтерфейсу та градієнта візуалізатора. Вільний вибір кольору доступний із Blossom Sakura 🌸.",
+            : "Застосовується до елементів інтерфейсу та градієнта візуалізатора. Вільний вибір кольору доступний із Blossom Sakura.",
         ),
         canUseCustomAccent
           ? h(
@@ -1170,7 +1171,7 @@ export function mountSettingsView(container) {
           : h(
               "div",
               { class: "accent-custom-locked" },
-              h("span", { class: "badge accent vs-premium-badge" }, "🌸 Blossom"),
+              h("span", { class: "badge accent vs-premium-badge" }, tierIcon("sakura", "sm"), "Blossom"),
               h("span", null, "Вільна палітра та повзунок відтінку від рівня Sakura"),
               h(
                 "button",
@@ -1453,7 +1454,7 @@ export function mountSettingsView(container) {
                   "strong",
                   { class: "vs-entry-title" },
                   "Святкове оформлення",
-                  h("span", { class: "badge accent holiday-season-badge" }, "❄️ Зима"),
+                  h("span", { class: "badge accent holiday-season-badge" }, tierIcon("winter", "sm"), "Зима"),
                 ),
                 h(
                   "small",
@@ -1519,14 +1520,14 @@ export function mountSettingsView(container) {
                   "strong",
                   { class: "vs-entry-title" },
                   t.visualizer.title,
-                  h("span", { class: "badge accent vs-premium-badge" }, "🌸/🪻 Blossom"),
+                  h("span", { class: "badge accent vs-premium-badge" }, tierIcon("sakura", "sm"), tierIcon("peony", "sm"), "Blossom"),
                 ),
                 h(
                   "small",
                   null,
                   canCustomizeVisualizer
-                    ? `Активно: ${vizSummary} (${Math.round(vizCfg.intensity * 100)}%) — ❄️ 3 сезонні · 🌸 розташування й 3 стилі · 🪻 усі ${VISUALIZER_STYLES.length} стилів`
-                    : `3 сезонні стилі ❄️ доступні безкоштовно. Ще ${VISUALIZER_PLACEMENTS.length} розташувань і ${VISUALIZER_STYLES.length - 3} стилів — із Blossom (🌸/🪻).`,
+                    ? `Активно: ${vizSummary} (${Math.round(vizCfg.intensity * 100)}%) — 3 сезонні · розташування й 3 стилі (Sakura) · усі ${VISUALIZER_STYLES.length} стилів (Peony)`
+                    : `3 сезонні стилі доступні безкоштовно. Ще ${VISUALIZER_PLACEMENTS.length} розташувань і ${VISUALIZER_STYLES.length - 3} стилів — із Blossom (Sakura/Peony).`,
                 ),
               ),
               h(
@@ -1675,6 +1676,25 @@ export function mountSettingsView(container) {
               h(
                 "div",
                 { class: "setting-control" },
+                isBrowserNotificationsEnabled()
+                  ? h(
+                      "button",
+                      {
+                        type: "button",
+                        class: "btn sm",
+                        title: "Надіслати тестове системне сповіщення браузера",
+                        onclick: async () => {
+                          const ok = await sendTestBrowserNotification();
+                          if (ok) {
+                            showToast("Тестове сповіщення надіслано. Якщо його немає — перевірте дозволи браузера у Windows.", "info", 5000);
+                          } else {
+                            showToast("Не вдалося показати сповіщення браузера", "err");
+                          }
+                        },
+                      },
+                      "Перевірити",
+                    )
+                  : null,
                 h("button", {
                   type: "button",
                   role: "switch",

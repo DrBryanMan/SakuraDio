@@ -1,6 +1,6 @@
 /** Shared Anime-Title Track Cards (used in Profile Favorites & Artist page), Artist Links, and Live Cooldown Ticker. */
 
-import { createPosterEl, fmtDuration, h, icon } from "../core/dom.js";
+import { createPosterEl, fmtDuration, h, icon, uiIcon } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
 import { getServerNowMs, hasPersonalStreamAccess, store } from "../core/store.js";
 import { appendToPersonalQueue, playPersonalTrack } from "../core/audio.js";
@@ -55,7 +55,7 @@ export function createPersonalPlayButton(track, { size = "sm", contextTracks = n
     {
       type: "button",
       class: `btn subtle ${size} icon-only personal-play-btn`,
-      title: "🪷 Відтворити одразу в особистому потоці",
+      title: "Відтворити одразу в особистому потоці (Blossom Lotus)",
       "aria-label": `Відтворити «${track.title}» одразу в особистому потоці`,
       onclick: (e) => {
         e.stopPropagation();
@@ -76,7 +76,7 @@ export function createPersonalQueueButton(track, { size = "sm" } = {}) {
     {
       type: "button",
       class: `btn subtle ${size} icon-only personal-queue-btn`,
-      title: "🪷 Додати в чергу особистого потоку",
+      title: "Додати в чергу особистого потоку (Blossom Lotus)",
       "aria-label": `Додати «${track.title}» в чергу особистого потоку`,
       onclick: (e) => {
         e.stopPropagation();
@@ -159,7 +159,7 @@ export function availabilityReason(status) {
     case "banned":
       return t.availability.errBanned;
     case "nightBlocked":
-      return "🌙 Заблоковано під час глибокої ночі — люди вже сплять!";
+      return "Заблоковано під час глибокої ночі — люди вже сплять!";
     default:
       return "Натисніть, щоб замовити трек";
   }
@@ -417,7 +417,8 @@ export function renderTrackStatusBadge(track, avail, { showAnimeCooldown = true 
           class: "badge night-blocked-badge",
           title: avail.nightMessage || "Заблоковано під час нічного етеру",
         },
-        "🌙 тиха ніч",
+        icon("moon", "sm"),
+        "тиха ніч",
       );
     default:
       if (avail.nightWarn) {
@@ -427,7 +428,8 @@ export function renderTrackStatusBadge(track, avail, { showAnimeCooldown = true 
             class: "badge caution night-warn-badge",
             title: avail.nightMessage || "Гучний трек для нічного часу",
           },
-          avail.nightPhase === "transition_end" ? "🌅 гучний" : "🌙 гучний",
+          icon(avail.nightPhase === "transition_end" ? "sunrise" : "moon", "sm"),
+          "гучний",
         );
       }
       return null;
@@ -455,18 +457,20 @@ export function renderAnimeTrackCards(
         h(
           "div",
           { class: "fav-anime-head" },
-          renderAnimeLink(group.animeTitle, {
-            className: "anime-poster-link",
-            tabindex: "-1",
-            ariaHidden: "true",
-            label: createPosterEl(group.animePoster, group.animeTitle, "thumb poster fav-anime-poster"),
-          }),
+          group.releaseId
+            ? createPosterEl(group.animePoster, group.animeTitle, "thumb fav-anime-poster fav-release-cover")
+            : renderAnimeLink(group.animeTitle, {
+                className: "anime-poster-link",
+                tabindex: "-1",
+                ariaHidden: "true",
+                label: createPosterEl(group.animePoster, group.animeTitle, "thumb poster fav-anime-poster"),
+              }),
           (() => {
             const origTitle = getTrackAnimeOriginalTitle(group, getAnimeTitleLang());
             return h(
               "div",
               { class: "fav-anime-info" },
-              h("h3", { title: group.animeTitle }, renderAnimeLink(group.animeTitle)),
+              h("h3", { title: group.animeTitle }, group.releaseId ? group.animeTitle : renderAnimeLink(group.animeTitle)),
               origTitle && origTitle !== group.animeTitle
                 ? h("p", { title: origTitle }, origTitle)
                 : null,
@@ -597,7 +601,8 @@ export function renderAnimeTrackCards(
                           class: `badge mood-chip ${moodMeta.cls}`,
                           title: `Настрій: ${moodMeta.label}${tr.energy != null ? ` (енергія ${Math.round(tr.energy * 100)}%)` : ""}${tr.bpm ? ` · ~${Math.round(tr.bpm)} BPM` : ""}`,
                         },
-                        `${moodMeta.icon} ${moodMeta.shortLabel}`,
+                        uiIcon(moodMeta.iconName, "sm"),
+                        moodMeta.shortLabel,
                       )
                     : null,
                   renderTrackExternalLinks(tr),

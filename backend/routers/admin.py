@@ -13,11 +13,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from backend.db.database import get_session
-from backend.db.models import Anime, Artist, AudioFile, PromoCampaign, RewardLedger, Track, TrackArtist, User
+from backend.db.models import Anime, Artist, ArtistRelease, AudioFile, PromoCampaign, RewardLedger, Track, TrackArtist, User
 from backend.schemas.api import (
     ActivePlaylistRequest,
     AnimeHikkaCreateRequest,
     ArtistLinkTrackRequest,
+    ArtistReleaseCreateRequest,
+    ArtistReleaseUpdateRequest,
     CooldownSettingsRequest,
     FileRenameRequest,
     MoodAnalyzeBatchRequest,
@@ -36,6 +38,7 @@ from backend.schemas.api import (
     HolidayTimerStyleRequest,
     LevelsConfigRequest,
     PromoCampaignRequest,
+    ReleaseTrackInput,
 )
 from backend.services.animethemes import fetch_anime_by_mal_id
 from backend.services.audio_meta import normalize_playable_duration
@@ -44,6 +47,7 @@ from backend.services.catalog import (
     apply_anime_external_metadata,
     apply_artist_external_metadata,
     ban_track_visible,
+    create_release_track,
     delete_audio_file_record,
     dump_genres_json,
     enrich_anime_metadata,
@@ -52,6 +56,7 @@ from backend.services.catalog import (
     fetch_artist_external_metadata,
     get_or_create_artist,
     get_unbound_overview,
+    load_release_with_relations,
     load_track_with_relations,
     normalize_name,
     normalize_track_fields,
@@ -63,6 +68,7 @@ from backend.services.catalog import (
     save_uploaded_image,
     serialize_anime,
     serialize_artist,
+    serialize_artist_release,
     serialize_audio_file,
     serialize_track,
     set_track_artists,
@@ -1107,6 +1113,198 @@ async def link_artist_to_track(
     assert reloaded is not None
     await radio_engine.on_catalog_changed(f"artist {artist.id} linked to track {track.id}")
     return {"ok": True, "alreadyLinked": False, "item": serialize_track(reloaded)}
+
+
+# ── Artist Releases (Singles & Albums) ───────────────────────────────────────
+_VALID_RELEASE_TYPES = {"single", "album", "ep"}
+
+
+@router.get("/admin/ytm/search-songs")
+async def search_ytm_songs_for_release(
+    q: str = Query(min_length=1, max_length=200),
+    limit: int = Query(default=10, ge=1, le=20),
+) -> dict:
+    items = await ytm_service.search_songs(q.strip(), limit=limit)
+    return {"items": items}
+
+
+@router.get("/artists/{artist_id}/ytm-discography")
+async def get_artist_ytm_discography(
+    artist_id: str,
+    q: str | None = Query(default=None, max_length=200),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    artist = await session.get(Artist, artist_id)
+    if not artist:
+        raise HTTPException(status_code=404, detail="Виконавця не знайдено")
+
+    custom_q = (q or "").strip()
+    channel_id = None if custom_q else (artist.ytm_channel_id or None)
+    if not channel_id and not custom_q and artist.link_youtube_music:
+        if "/channel/" in artist.link_youtube_music:
+            channel_id = artist.link_youtube_music.split("/channel/", 1)[1].split("?", 1)[0].split("/", 1)[0].strip()
+
+    data = await ytm_service.get_artist_discography(
+        channel_id=channel_id,
+        name=custom_q or artist.name,
+        alias=None if custom_q else artist.alias,
+    )
+
+    if data.get("channelId") and not custom_q and not artist.ytm_channel_id:
+        artist.ytm_channel_id = str(data["channelId"])[:64]
+        if not artist.link_youtube_music:
+            artist.link_youtube_music = f"https://music.youtube.com/channel/{artist.ytm_channel_id}"
+        await session.commit()
+
+    existing_bids = set(
+        (
+            await session.execute(
+                select(ArtistRelease.ytm_browse_id).where(
+                    ArtistRelease.artist_id == artist.id,
+                    ArtistRelease.ytm_browse_id.is_not(None),
+                )
+            )
+        ).scalars().all()
+    )
+    for bucket in ("albums", "singles"):
+        for item in data.get(bucket) or []:
+            item["alreadyAdded"] = bool(item.get("browseId") and item["browseId"] in existing_bids)
+
+    return data
+
+
+@router.post("/artists/{artist_id}/releases", status_code=201)
+async def create_artist_release(
+    artist_id: str,
+    body: ArtistReleaseCreateRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    artist = await session.get(Artist, artist_id)
+    if not artist:
+        raise HTTPException(status_code=404, detail="Виконавця не знайдено")
+
+    cleaned_title = body.title.strip()[:255]
+    if not cleaned_title:
+        raise HTTPException(status_code=400, detail="Назва релізу обов'язкова")
+
+    rel_type = body.releaseType.strip().lower()
+    if rel_type not in _VALID_RELEASE_TYPES:
+        rel_type = "single"
+
+    cover = validate_optional_url(body.cover, 1000) if body.cover else None
+    release = ArtistRelease(
+        artist_id=artist.id,
+        title=cleaned_title,
+        release_type=rel_type,
+        year=body.year,
+        cover=cover,
+        ytm_browse_id=clean_optional_str(body.ytmBrowseId, 64),
+    )
+    session.add(release)
+    await session.flush()
+
+    if not body.tracks:
+        raise HTTPException(status_code=400, detail="Додайте хоча б один трек до релізу")
+
+    for idx, tr_in in enumerate(body.tracks, start=1):
+        await create_release_track(
+            session,
+            release=release,
+            primary_artist=artist,
+            title=tr_in.title,
+            track_number=tr_in.trackNumber or idx,
+            duration=tr_in.duration,
+            link_youtube_music=tr_in.linkYoutubeMusic,
+            link_spotify=tr_in.linkSpotify,
+            ytm_video_id=tr_in.ytmVideoId,
+            audio_file_id=tr_in.audioFileId,
+            extra_artists=tr_in.extraArtists,
+        )
+
+    await session.commit()
+    loaded = await load_release_with_relations(session, release.id)
+    assert loaded is not None
+    await radio_engine.on_catalog_changed(f"release created {release.id}")
+    return {"ok": True, "item": serialize_artist_release(loaded)}
+
+
+@router.put("/releases/{release_id}")
+async def update_artist_release(
+    release_id: str,
+    body: ArtistReleaseUpdateRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    release = await load_release_with_relations(session, release_id)
+    if not release:
+        raise HTTPException(status_code=404, detail="Реліз не знайдено")
+
+    cleaned_title = body.title.strip()[:255]
+    if not cleaned_title:
+        raise HTTPException(status_code=400, detail="Назва релізу обов'язкова")
+
+    rel_type = body.releaseType.strip().lower()
+    if rel_type not in _VALID_RELEASE_TYPES:
+        rel_type = release.release_type
+
+    release.title = cleaned_title
+    release.release_type = rel_type
+    release.year = body.year
+    if body.cover is not None:
+        release.cover = validate_optional_url(body.cover, 1000) if body.cover.strip() else None
+
+    for tr in release.tracks or []:
+        tr.album = cleaned_title[:200]
+
+    await session.commit()
+    loaded = await load_release_with_relations(session, release.id)
+    assert loaded is not None
+    await radio_engine.on_catalog_changed(f"release updated {release.id}")
+    return {"ok": True, "item": serialize_artist_release(loaded)}
+
+
+@router.post("/releases/{release_id}/tracks", status_code=201)
+async def add_track_to_release(
+    release_id: str,
+    body: ReleaseTrackInput,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    release = await load_release_with_relations(session, release_id)
+    if not release or not release.artist:
+        raise HTTPException(status_code=404, detail="Реліз не знайдено")
+
+    next_num = max((t.track_number or 0 for t in (release.tracks or [])), default=0) + 1
+    track = await create_release_track(
+        session,
+        release=release,
+        primary_artist=release.artist,
+        title=body.title,
+        track_number=body.trackNumber or next_num,
+        duration=body.duration,
+        link_youtube_music=body.linkYoutubeMusic,
+        link_spotify=body.linkSpotify,
+        ytm_video_id=body.ytmVideoId,
+        audio_file_id=body.audioFileId,
+        extra_artists=body.extraArtists,
+    )
+    await session.commit()
+    loaded = await load_track_with_relations(session, track.id)
+    assert loaded is not None
+    await radio_engine.on_catalog_changed(f"release track added {track.id}")
+    return {"ok": True, "item": serialize_track(loaded)}
+
+
+@router.delete("/releases/{release_id}")
+async def delete_artist_release(
+    release_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    release = await session.get(ArtistRelease, release_id)
+    if not release:
+        raise HTTPException(status_code=404, detail="Реліз не знайдено")
+    await session.delete(release)
+    await session.commit()
+    await radio_engine.on_catalog_changed(f"release deleted {release_id}")
+    return {"ok": True}
 
 
 # ── Files & Unbound ───────────────────────────────────────────────────────────

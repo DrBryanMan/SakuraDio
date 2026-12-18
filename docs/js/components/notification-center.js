@@ -119,7 +119,7 @@ function renderFlyoutContent() {
         "button",
         {
           type: "button",
-          class: `btn subtle icon-only sm notif-browser-btn${browserOn ? " is-active" : ""}`,
+          class: `btn subtle sm notif-browser-btn${browserOn ? " is-active" : ""}`,
           disabled: browserPerm === "denied",
           "aria-pressed": String(browserOn),
           "aria-label":
@@ -133,7 +133,7 @@ function renderFlyoutContent() {
               ? "Сповіщення заблоковано в налаштуваннях браузера"
               : browserOn
               ? "Сповіщення браузера увімкнено — натисніть, щоб вимкнути"
-              : "Увімкнути сповіщення браузера",
+              : "Отримувати сповіщення браузера, коли вкладка згорнута",
           onclick: async () => {
             if (browserOn) {
               setBrowserNotificationsEnabled(false);
@@ -150,6 +150,11 @@ function renderFlyoutContent() {
           },
         },
         icon("bell", "sm"),
+        h(
+          "span",
+          null,
+          browserPerm === "denied" ? "Заблоковано" : browserOn ? "Браузерні: Увімк." : "Браузерні",
+        ),
         browserOn ? h("span", { class: "notif-browser-dot", "aria-hidden": "true" }) : null,
       )
     : null;
@@ -163,37 +168,45 @@ function renderFlyoutContent() {
       icon("bell", "sm"),
       h("strong", null, "Сповіщення"),
     ),
-    h("div", { class: "notif-flyout-head-right" }, filterTabs, browserBtn),
+    filterTabs,
   );
 
+  const hasRightActions = unreadCount > 0 || hasRead;
   const actionsBar =
-    unreadCount > 0 || hasRead
+    browserBtn || hasRightActions
       ? h(
           "div",
           { class: "notif-flyout-actions-bar" },
-          unreadCount > 0
+          browserBtn ? h("div", { class: "notif-flyout-actions-left" }, browserBtn) : null,
+          hasRightActions
             ? h(
-                "button",
-                {
-                  type: "button",
-                  class: "btn subtle sm",
-                  title: "Позначити всі як прочитані",
-                  onclick: () => markAllNotificationsRead(),
-                },
-                "Прочитати всі",
-              )
-            : null,
-          hasRead
-            ? h(
-                "button",
-                {
-                  type: "button",
-                  class: "btn subtle sm",
-                  title: "Очистити прочитані",
-                  onclick: () => clearReadNotifications(),
-                },
-                icon("trash", "sm"),
-                "Очистити прочитані",
+                "div",
+                { class: "notif-flyout-actions-right" },
+                unreadCount > 0
+                  ? h(
+                      "button",
+                      {
+                        type: "button",
+                        class: "btn subtle sm",
+                        title: "Позначити всі як прочитані",
+                        onclick: () => markAllNotificationsRead(),
+                      },
+                      "Прочитати всі",
+                    )
+                  : null,
+                hasRead
+                  ? h(
+                      "button",
+                      {
+                        type: "button",
+                        class: "btn subtle icon-only sm",
+                        title: "Очистити прочитані",
+                        "aria-label": "Очистити прочитані",
+                        onclick: () => clearReadNotifications(),
+                      },
+                      icon("trash", "sm"),
+                    )
+                  : null,
               )
             : null,
         )

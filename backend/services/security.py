@@ -12,7 +12,7 @@ import time
 from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from fastapi import HTTPException, Request, WebSocket, status
 
@@ -329,18 +329,34 @@ def ensure_within_dir(base_dir: Path, target_path: Path) -> Path:
     return resolved_target
 
 
+_TRACKING_QUERY_PARAMS = frozenset({"si"})
+
+
+def strip_url_tracking_params(url: str) -> str:
+    """Remove tracking query parameters such as `si` from an HTTP(S) URL."""
+    parsed = urlparse(url)
+    if not parsed.query:
+        return url
+    filtered = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k.lower() not in _TRACKING_QUERY_PARAMS]
+    new_query = urlencode(filtered, doseq=True)
+    if new_query == parsed.query:
+        return url
+    return urlunparse(parsed._replace(query=new_query))
+
+
 def validate_optional_url(raw: str | None, max_len: int = 500) -> str | None:
-    """Validate optional HTTP(S) URL and normalize empty strings to None."""
+    """Validate optional HTTP(S) URL, strip tracking params like `si`, and normalize empty strings to None."""
     if raw is None:
         return None
     cleaned = raw.strip()
     if not cleaned:
         return None
-    if len(cleaned) > max_len:
-        raise HTTPException(status_code=400, detail=f"Посилання занадто довге (макс. {max_len} символів)")
     parsed = urlparse(cleaned)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise HTTPException(status_code=400, detail="Некоректний формат URL (потрібен http:// або https://)")
+    cleaned = strip_url_tracking_params(cleaned)
+    if len(cleaned) > max_len:
+        raise HTTPException(status_code=400, detail=f"Посилання занадто довге (макс. {max_len} символів)")
     return cleaned
 
 

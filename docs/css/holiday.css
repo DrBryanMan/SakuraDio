@@ -132,10 +132,7 @@
   font: 700 0.8125rem/1 var(--font-text);
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  background: linear-gradient(90deg, var(--accent-text), var(--holiday-gold), var(--holiday-frost));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  color: var(--holiday-gold);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -679,7 +676,7 @@
   background: radial-gradient(circle, rgb(255 218 128 / 0.42) 0%, rgb(255 200 96 / 0.12) 48%, transparent 72%);
 }
 .hero-holiday-bokeh.is-sakura {
-  background: radial-gradient(circle, rgb(255 154 206 / 0.38) 0%, rgb(255 130 192 / 0.10) 48%, transparent 72%);
+  background: rgb(255 186 220 / 0.16);
 }
 .hero-holiday-bokeh.is-ice {
   background: radial-gradient(circle, rgb(165 228 255 / 0.34) 0%, rgb(125 211 252 / 0.08) 48%, transparent 72%);

@@ -142,6 +142,7 @@ export async function fetchCatalog() {
   store.catalog = {
     catalogVersion: Number(data?.catalogVersion || 0),
     animes: Array.isArray(data?.animes) ? data.animes : [],
+    releases: Array.isArray(data?.releases) ? data.releases : [],
     artists: Array.isArray(data?.artists) ? data.artists : [],
     loaded: true,
   };

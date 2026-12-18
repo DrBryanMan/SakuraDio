@@ -2,7 +2,7 @@
 
 import { t } from "../i18n/uk.js";
 import { mediaUrl } from "./config.js";
-import { fluentIcon } from "./icons.js";
+import { fluentIcon, tierIcon as buildTierIcon } from "./icons.js";
 
 /**
  * Create a DOM element safely. All string children are inserted as TextNodes (zero XSS).
@@ -53,6 +53,25 @@ export function h(tag, attrs = null, ...children) {
 
 export function icon(name, sizeClass = "") {
   return fluentIcon(name, sizeClass);
+}
+
+export function tierIcon(name, sizeClass = "sm") {
+  return buildTierIcon(name, sizeClass);
+}
+
+const CUSTOM_TIER_SET = new Set(["sakura", "peony", "lotus", "winter"]);
+
+export function uiIcon(name, sizeClass = "sm") {
+  return CUSTOM_TIER_SET.has(name) ? buildTierIcon(name, sizeClass) : fluentIcon(name, sizeClass);
+}
+
+export function tierBadge(tierMeta, { compact = false, className = "" } = {}) {
+  if (!tierMeta) return null;
+  const cls = `badge accent blossom-tier-badge ${className}`.trim();
+  const title = `Blossom · ${tierMeta.name}`;
+  return compact
+    ? h("span", { class: cls, title, "aria-label": title }, tierIcon(tierMeta.id, "sm"))
+    : h("span", { class: cls, title }, tierIcon(tierMeta.id, "sm"), tierMeta.name);
 }
 
 export function syncSliderFill(sliderEl) {

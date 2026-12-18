@@ -354,6 +354,7 @@ async def load_showcase_animes(
             )
             .options(
                 selectinload(UserFavorite.track).selectinload(Track.anime),
+                selectinload(UserFavorite.track).selectinload(Track.release),
                 selectinload(UserFavorite.track).selectinload(Track.audio_file),
                 selectinload(UserFavorite.track).selectinload(Track.artist_links).selectinload(TrackArtist.artist),
             )

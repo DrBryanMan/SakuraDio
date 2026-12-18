@@ -1,6 +1,6 @@
 /** Admin Achievements Forge tab (/admin -> Досягнення): CRUD, SVG upload, condition builder, live B3 preview. */
 
-import { debounce, h, icon } from "../core/dom.js";
+import { debounce, h, icon, tierIcon } from "../core/dom.js";
 import { apiRequest } from "../core/api.js";
 import { mediaUrl } from "../core/config.js";
 import { t } from "../i18n/uk.js";
@@ -37,9 +37,9 @@ const STATUSES = [
 ];
 
 const TRIGGER_MODES = [
-  { id: "metric", label: "📊 Метрика" },
-  { id: "manual", label: "🎁 Вручну" },
-  { id: "custom", label: "⚙️ Кодовий тригер" },
+  { id: "metric", label: "Метрика", iconName: "chart" },
+  { id: "manual", label: "Вручну", iconName: "gift" },
+  { id: "custom", label: "Кодовий тригер", iconName: "settings" },
 ];
 
 function cloneDraft(item) {
@@ -308,14 +308,14 @@ export function mountAdminAchievements(container) {
       { label: "Всього досягнень", value: String(total) },
       { label: "Готові", value: String(published) },
       { label: "Чернетки", value: String(draftsCount) },
-      { label: "Пул нагород 🌸", value: String(pool) },
+      { label: "Пул нагород", iconId: "sakura", value: String(pool) },
     ];
     kpiHost.replaceChildren(
       ...defs.map((d) =>
         h(
           "div",
           { class: "card ach-forge-kpi" },
-          h("span", { class: "ach-forge-kpi-lbl" }, d.label),
+          h("span", { class: "ach-forge-kpi-lbl" }, d.label, d.iconId ? [" ", tierIcon(d.iconId, "sm")] : null),
           h("strong", { class: "ach-forge-kpi-val num" }, d.value),
         ),
       ),
@@ -369,18 +369,18 @@ export function mountAdminAchievements(container) {
       const paramsEntries = Object.entries(draft.params || {}).filter(([, v]) => v !== "" && v !== null && v !== undefined);
       const paramsTxt = paramsEntries.length ? ` · ${paramsEntries.map(([k, v]) => `${k}=${v}`).join(", ")}` : "";
       condSummaryHost.replaceChildren(
-        h("strong", null, `📊 ${m ? m.label : draft.metricKey || "Метрика не обрана"}`),
+        h("strong", null, icon("chart", "sm"), ` ${m ? m.label : draft.metricKey || "Метрика не обрана"}`),
         h("span", { class: "num" }, `Пороги: ${targets}${paramsTxt}`),
       );
     } else if (draft.triggerMode === "manual") {
       condSummaryHost.replaceChildren(
-        h("strong", null, "🎁 Ручна видача адміністратором"),
+        h("strong", null, icon("gift", "sm"), " Ручна видача адміністратором"),
         h("span", null, "Без автоматичного лічильника — видається вручну через кнопку нижче."),
       );
     } else {
       const ch = customHandlers.find((x) => x.key === draft.metricKey);
       condSummaryHost.replaceChildren(
-        h("strong", null, `⚙️ ${ch ? ch.label : draft.metricKey || "Кодовий тригер"}`),
+        h("strong", null, icon("settings", "sm"), ` ${ch ? ch.label : draft.metricKey || "Кодовий тригер"}`),
         h("span", null, "Спеціальна перевірка в бекенді; зовнішній вигляд і нагороди редагуються тут."),
       );
     }
@@ -709,7 +709,8 @@ export function mountAdminAchievements(container) {
                   class: "btn sm accent",
                   onclick: () => openManualGrantDialog(draft),
                 },
-                "🎁 Видати учаснику…",
+                icon("gift", "sm"),
+                "Видати учаснику…",
               )
             : h("span", { class: "field-hint" }, "Збережіть досягнення, щоб видавати його учасникам."),
         ),
@@ -922,6 +923,7 @@ export function mountAdminAchievements(container) {
                         renderLivePreview();
                       },
                     },
+                    icon(tm.iconName, "sm"),
                     tm.label,
                   ),
                 ),

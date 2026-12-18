@@ -1,6 +1,6 @@
 /** Reusable Admin Cooldown Manager Card (Track Cooldowns + Anime Title Cooldowns). */
 
-import { createPosterEl, h, icon } from "../core/dom.js";
+import { createPosterEl, h, icon, tierIcon } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
 import { getAllTracksFlat, getServerNowMs, store, subscribe } from "../core/store.js";
 import { apiRequest, fetchPlaylistsApi, setActiveBroadcastPlaylistApi } from "../core/api.js";
@@ -616,16 +616,16 @@ export function createAdminCooldownsCard() {
       nightStatusBadge.textContent = "Вимкнено";
     } else if (nm.phase === "deep_night") {
       nightStatusBadge.className = "badge night-blocked-badge";
-      nightStatusBadge.textContent = `🌙 Глибока ніч (${nm.localTime}) · блок до ${nm.deepNightUntil}`;
+      nightStatusBadge.replaceChildren(icon("moon", "sm"), `Глибока ніч (${nm.localTime}) · блок до ${nm.deepNightUntil}`);
     } else if (nm.phase === "transition_start") {
       nightStatusBadge.className = "badge caution";
-      nightStatusBadge.textContent = `🌙 Сутінки (${nm.localTime}) · попередження`;
+      nightStatusBadge.replaceChildren(icon("moon", "sm"), `Сутінки (${nm.localTime}) · попередження`);
     } else if (nm.phase === "transition_end") {
       nightStatusBadge.className = "badge caution";
-      nightStatusBadge.textContent = `🌅 Світанок (${nm.localTime}) · попередження до ${nm.nightEnd}`;
+      nightStatusBadge.replaceChildren(icon("sunrise", "sm"), `Світанок (${nm.localTime}) · попередження до ${nm.nightEnd}`);
     } else {
       nightStatusBadge.className = "badge success";
-      nightStatusBadge.textContent = `☀️ Денний етер (${nm.localTime}) · ніч ${String(nm.startHour).padStart(2, "0")}:00–${String(nm.endHour).padStart(2, "0")}:00`;
+      nightStatusBadge.replaceChildren(icon("sun", "sm"), `Денний етер (${nm.localTime}) · ніч ${String(nm.startHour).padStart(2, "0")}:00–${String(nm.endHour).padStart(2, "0")}:00`);
     }
   };
 
@@ -634,10 +634,10 @@ export function createAdminCooldownsCard() {
       const st = await apiRequest("/api/admin/mood/status");
       const c = st.counts || {};
       moodPillsHost.replaceChildren(
-        h("span", { class: "badge mood-chip mood-calm" }, `🌙 Спокійні: ${c.calm || 0}`),
-        h("span", { class: "badge mood-chip mood-balanced" }, `🌸 Помірні: ${c.balanced || 0}`),
-        h("span", { class: "badge mood-chip mood-energetic" }, `⚡ Драйв: ${c.energetic || 0}`),
-        h("span", { class: "badge mood-chip mood-intense" }, `🔥 Хардкор: ${c.intense || 0}`),
+        h("span", { class: "badge mood-chip mood-calm" }, icon("moon", "sm"), `Спокійні: ${c.calm || 0}`),
+        h("span", { class: "badge mood-chip mood-balanced" }, tierIcon("sakura", "sm"), `Помірні: ${c.balanced || 0}`),
+        h("span", { class: "badge mood-chip mood-energetic" }, icon("bolt", "sm"), `Драйв: ${c.energetic || 0}`),
+        h("span", { class: "badge mood-chip mood-intense" }, icon("flame", "sm"), `Хардкор: ${c.intense || 0}`),
         h("span", { class: "badge" }, `Без аналізу: ${c.unanalyzed || 0}`),
       );
       if (st.running) {
@@ -657,7 +657,7 @@ export function createAdminCooldownsCard() {
         moodStopBtn.hidden = true;
         if (!st.ffmpegAvailable) {
           moodProgressEl.hidden = false;
-          moodProgressEl.textContent = "⚠️ ffmpeg не знайдено у PATH сервера — перезапустіть сервер або встановіть ffmpeg.";
+          moodProgressEl.textContent = "ffmpeg не знайдено у PATH сервера — перезапустіть сервер або встановіть ffmpeg.";
         } else if (st.processed > 0) {
           moodProgressEl.hidden = false;
           moodProgressEl.textContent = `Останній запуск: оброблено ${st.processed} (успішно: ${st.succeeded || 0}, помилок: ${st.failed || 0})`;
@@ -714,7 +714,7 @@ export function createAdminCooldownsCard() {
       h(
         "div",
         { class: "night-mode-admin-title" },
-        h("strong", { class: "t-body-strong" }, "🌙 Нічний етер"),
+        h("strong", { class: "t-body-strong" }, icon("moon", "sm"), " Нічний етер"),
         nightStatusBadge,
       ),
       h(

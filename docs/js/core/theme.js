@@ -33,7 +33,7 @@ const HOLIDAY_TIMER_STYLE_SET = new Set(HOLIDAY_TIMER_STYLES.map((s) => s.id));
 export const HOLIDAY_TIMER_PRESETS = Object.freeze([
   {
     id: "new_year",
-    icon: "🎆",
+    iconName: "star",
     label: "Новий рік",
     desc: "1 січня 00:00 · прогрес усього року, привітання 1–7 січня",
     kind: "annual",
@@ -47,7 +47,7 @@ export const HOLIDAY_TIMER_PRESETS = Object.freeze([
   },
   {
     id: "christmas",
-    icon: "🎄",
+    iconName: "gift",
     label: "Різдво",
     desc: "25 грудня 00:00 · святкове привітання 25–26 грудня",
     kind: "annual",
@@ -61,7 +61,7 @@ export const HOLIDAY_TIMER_PRESETS = Object.freeze([
   },
   {
     id: "st_nicholas",
-    icon: "❄️",
+    iconName: "winter",
     label: "Святого Миколая",
     desc: "6 грудня 00:00 · зимове привітання до дня Миколая",
     kind: "annual",
@@ -75,7 +75,7 @@ export const HOLIDAY_TIMER_PRESETS = Object.freeze([
   },
   {
     id: "spring_sakura",
-    icon: "🌸",
+    iconName: "sakura",
     label: "Весна і Сакура",
     desc: "1 березня 00:00 · відлік до початку весни та цвітіння сакури",
     kind: "annual",
@@ -89,7 +89,7 @@ export const HOLIDAY_TIMER_PRESETS = Object.freeze([
   },
   {
     id: "halloween",
-    icon: "🎃",
+    iconName: "flame",
     label: "Гелловін",
     desc: "31 жовтня 00:00 · тематичний осінній відлік",
     kind: "annual",
@@ -103,7 +103,7 @@ export const HOLIDAY_TIMER_PRESETS = Object.freeze([
   },
   {
     id: "custom",
-    icon: "🎯",
+    iconName: "target",
     label: "Власна подія",
     desc: "Довільна дата, час, назва цілі та текст привітання",
     kind: "custom",

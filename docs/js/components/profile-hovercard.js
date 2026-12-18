@@ -1,6 +1,6 @@
 /** Global Participant Profile Hovercard (appears on hover over user mentions / leaderboard links). */
 
-import { h } from "../core/dom.js";
+import { h, icon } from "../core/dom.js";
 import { apiRequest } from "../core/api.js";
 import { store } from "../core/store.js";
 import { navigate, parseProfileUsername, profileRoute } from "../core/router.js";
@@ -118,7 +118,7 @@ function renderCardContent(data) {
               }
             },
           },
-          social.isMutual ? "🤝 Взаємно" : social.isFollowing ? "✓ Ви підписані" : "+ Підписатися",
+          social.isMutual ? [icon("mutual", "sm"), " Взаємно"] : social.isFollowing ? [icon("check", "sm"), " Ви підписані"] : "+ Підписатися",
         )
       : null;
 
@@ -161,7 +161,7 @@ function renderCardContent(data) {
       h(
         "div",
         { class: "profile-hovercard-meta num" },
-        streak.current > 0 ? `🔥 ${streak.current} дн. · ` : "",
+        streak.current > 0 ? [icon("flame", "sm"), ` ${streak.current} дн. · `] : "",
         `${social.followersCount ?? 0} підписників · ${social.followingCount ?? 0} підписок`,
       ),
       user.bio ? h("p", { class: "profile-hovercard-bio" }, user.bio) : null,
@@ -169,7 +169,7 @@ function renderCardContent(data) {
         ? h(
             "div",
             { class: "profile-hovercard-pinned" },
-            h("span", { class: "truncate" }, `📌 ${pinned.title} — ${pinned.artistDisplay || ""}`),
+            h("span", { class: "truncate" }, icon("pin", "sm"), ` ${pinned.title} — ${pinned.artistDisplay || ""}`),
             createPreviewButton(pinned, { size: "sm" }),
           )
         : null,

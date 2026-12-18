@@ -93,6 +93,12 @@
       window.__SAKURADIO_BASE__ = base;
 
       var head = document.head;
+      var svgIcon = document.createElement("link");
+      svgIcon.rel = "icon";
+      svgIcon.type = "image/svg+xml";
+      svgIcon.href = base + "/assets/icon.svg";
+      head.appendChild(svgIcon);
+
       var ico = document.createElement("link");
       ico.rel = "icon";
       ico.href = base + "/assets/logo.ico";

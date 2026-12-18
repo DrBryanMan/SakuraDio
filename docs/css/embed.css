@@ -221,9 +221,15 @@ body {
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
 }
 
-.w-play-btn:hover {
+.w-play-btn:hover,
+.w-play-btn:focus-visible {
   filter: brightness(1.08);
   transform: scale(1.04);
+}
+.w-play-btn:focus-visible,
+.w-mute-btn:focus-visible {
+  outline: 2px solid var(--w-accent);
+  outline-offset: 2px;
 }
 
 .w-play-btn:active {
@@ -275,6 +281,10 @@ body {
   outline: none;
   cursor: pointer;
   accent-color: var(--w-accent);
+}
+.w-vol-slider:focus-visible {
+  outline: 2px solid var(--w-accent);
+  outline-offset: 3px;
 }
 
 .w-vol-slider::-webkit-slider-thumb {
@@ -1004,6 +1014,16 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .w-dot,
+  .w-eq span {
+    animation: none;
+  }
+  .w-play-btn {
+    transition: none;
+  }
 }
 
 .w-ticker .w-eq {
