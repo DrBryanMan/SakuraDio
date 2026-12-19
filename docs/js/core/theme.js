@@ -297,15 +297,31 @@ export function normalizePerfMode(mode) {
   return mode === "lite" ? "lite" : "standard";
 }
 
-export function getPerfMode() {
+/**
+ * Heuristic for weak hardware (old Pentium/Celeron, <= 2 logical cores or <= 2 GB RAM).
+ * Used only as the default when the user has never picked a performance mode.
+ */
+export function detectLowEndDevice(nav = typeof navigator !== "undefined" ? navigator : null) {
   try {
-    return normalizePerfMode(localStorage.getItem(LS_PERF_MODE));
+    if (!nav) return false;
+    const cores = Number(nav.hardwareConcurrency) || 0;
+    const mem = Number(nav.deviceMemory) || 0;
+    return (cores > 0 && cores <= 2) || (mem > 0 && mem <= 2);
   } catch {
-    return "standard";
+    return false;
   }
 }
 
-export function applyPerfMode(mode, { silent = false } = {}) {
+/** Explicit choice ("lite" | "standard") wins; with no stored choice, weak devices default to "lite". */
+export function getPerfMode() {
+  try {
+    const stored = localStorage.getItem(LS_PERF_MODE);
+    if (stored === "lite" || stored === "standard") return stored;
+  } catch {}
+  return detectLowEndDevice() ? "lite" : "standard";
+}
+
+export function applyPerfMode(mode, { silent = false, persist = true } = {}) {
   const safe = normalizePerfMode(mode);
   const prev = getPerfMode();
   if (typeof document !== "undefined" && document.documentElement) {
@@ -315,13 +331,12 @@ export function applyPerfMode(mode, { silent = false } = {}) {
       delete document.documentElement.dataset.perf;
     }
   }
-  try {
-    if (safe === "lite") {
+  if (persist) {
+    // Store "standard" explicitly too, otherwise it could not be told apart from "never chosen" (auto-detect).
+    try {
       localStorage.setItem(LS_PERF_MODE, safe);
-    } else {
-      localStorage.removeItem(LS_PERF_MODE);
-    }
-  } catch {}
+    } catch {}
+  }
   if (!silent && prev !== safe) notify("perfMode");
   return safe;
 }
@@ -658,7 +673,7 @@ export function initThemeSync() {
   applyColorScheme(getColorScheme(), { silent: true });
   applyAccentHue(getAccentHue(), { silent: true });
   applyPlayerLayout(getPlayerLayout(), { silent: true });
-  applyPerfMode(getPerfMode(), { silent: true });
+  applyPerfMode(getPerfMode(), { silent: true, persist: false });
   applyHolidayMode(getHolidayMode(), { silent: true });
   applyHolidayGarland(getHolidayGarland(), { silent: true });
   applyHolidayTimerConfig(getHolidayTimerConfig(), { silent: true });
@@ -677,7 +692,7 @@ export function initThemeSync() {
     } else if (e.key === LS_ANIME_TITLE_LANG) {
       notify("animeTitleLang");
     } else if (e.key === LS_PERF_MODE) {
-      const next = normalizePerfMode(e.newValue);
+      const next = getPerfMode();
       if (next === "lite") document.documentElement.dataset.perf = "lite";
       else delete document.documentElement.dataset.perf;
       notify("perfMode");

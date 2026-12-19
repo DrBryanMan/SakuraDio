@@ -26,6 +26,10 @@ PCM_BYTES_PER_SEC = PCM_SAMPLE_RATE * PCM_CHANNELS * PCM_BYTES_PER_SAMPLE  # 176
 PCM_CHUNK_DURATION = 0.1  # 100ms
 PCM_SILENCE_CHUNK = bytes(int(PCM_BYTES_PER_SEC * PCM_CHUNK_DURATION))
 MP3_READ_SIZE = 4096
+# Retry back-off for the PCM feeder: without it a track that cannot be resolved (yt-dlp failing) or whose
+# audio ends before RadioEngine advances makes the feeder re-run yt-dlp / respawn ffmpeg several times a second.
+FEEDER_RETRY_MIN_SEC = 0.5
+FEEDER_RETRY_MAX_SEC = 15.0
 SUBSCRIBER_QUEUE_SIZE = 64
 ICY_METAINT = 16000
 STATION_NAME = "SakuraDio - Anime Online Radio"
@@ -407,7 +411,9 @@ class LiveStreamHub:
                     return str(path), {}
 
             video_id = track.ytm_video_id or extract_video_id(track.link_youtube_music)
+            tried_ytm = False
             if video_id and track.ytm_status != "not_found":
+                tried_ytm = True
                 info = await ytm_service.extract_stream_info(video_id)
                 if info and info.get("url"):
                     return str(info["url"]), dict(info.get("headers") or {})
@@ -418,14 +424,42 @@ class LiveStreamHub:
                     {"User-Agent": "SakuraDio/2.0 (Anime Online Radio)"},
                 )
 
-            if video_id:
+            # Last resort only if YTM was skipped above; repeating a failed extraction just burns CPU.
+            if video_id and not tried_ytm:
                 info = await ytm_service.extract_stream_info(video_id)
                 if info and info.get("url"):
                     return str(info["url"]), dict(info.get("headers") or {})
         return None
 
+    @staticmethod
+    def _feeder_retry_delay(fails: int) -> float:
+        """Exponential back-off: 0.1s (normal track-end gap), then 0.5s, 1s, 2s, 4s, 8s, capped at 15s."""
+        if fails <= 0:
+            return PCM_CHUNK_DURATION
+        return min(FEEDER_RETRY_MAX_SEC, FEEDER_RETRY_MIN_SEC * (2 ** (fails - 1)))
+
+    async def _write_silence_for(self, seconds: float) -> bool:
+        """Feed real-time-paced silence for `seconds`, waking early on track change / stop.
+
+        Returns False when the encoder pipe is gone (caller should stop the feeder).
+        """
+        deadline = time.monotonic() + max(0.0, seconds)
+        while not self._stop_event.is_set() and not self._track_changed.is_set():
+            if not await self._write_pcm(PCM_SILENCE_CHUNK):
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                await asyncio.wait_for(self._track_changed.wait(), timeout=min(PCM_CHUNK_DURATION, remaining))
+            except asyncio.TimeoutError:
+                pass
+        return True
+
     async def _pcm_feeder_loop(self) -> None:
         """Continuously feed paced PCM from the active RadioEngine track (or silence) into master encoder."""
+        play_key: tuple[str, int] | None = None
+        fails = 0  # consecutive attempts for this play that produced no audio (drives back-off)
         try:
             while not self._stop_event.is_set():
                 self._track_changed.clear()
@@ -448,15 +482,14 @@ class LiveStreamHub:
 
                 track_id = str(current["id"])
                 started_at_ms = int(current.get("startedAt") or int(time.time() * 1000))
+                if play_key != (track_id, started_at_ms):
+                    play_key = (track_id, started_at_ms)
+                    fails = 0
                 resolved = await self._resolve_track_input(track_id)
                 if not resolved:
-                    ok = await self._write_pcm(PCM_SILENCE_CHUNK)
-                    if not ok:
+                    fails += 1
+                    if not await self._write_silence_for(self._feeder_retry_delay(fails)):
                         break
-                    try:
-                        await asyncio.wait_for(self._track_changed.wait(), timeout=0.5)
-                    except asyncio.TimeoutError:
-                        pass
                     continue
 
                 src_url, headers = resolved
@@ -493,6 +526,7 @@ class LiveStreamHub:
                     stderr=asyncio.subprocess.DEVNULL,
                 )
                 self._decoder_proc = decoder
+                produced_bytes = 0
                 change_task = asyncio.create_task(self._track_changed.wait())
                 try:
                     assert decoder.stdout is not None
@@ -510,6 +544,7 @@ class LiveStreamHub:
                         pcm = read_task.result()
                         if not pcm:
                             break
+                        produced_bytes += len(pcm)
                         if not await self._write_pcm(pcm):
                             return
                 finally:
@@ -520,15 +555,12 @@ class LiveStreamHub:
                     if self._decoder_proc is decoder:
                         self._decoder_proc = None
 
-                # If track ended slightly before RadioEngine advances, emit brief silence until next track
+                # Decoder ended before RadioEngine advanced (short file, duration mismatch, dropped connection).
+                # Feed silence and retry with exponential back-off; a run that produced >= 1s of audio resets it.
                 if not self._stop_event.is_set() and not self._track_changed.is_set():
-                    ok = await self._write_pcm(PCM_SILENCE_CHUNK)
-                    if not ok:
+                    fails = 0 if produced_bytes >= PCM_BYTES_PER_SEC else fails + 1
+                    if not await self._write_silence_for(self._feeder_retry_delay(fails)):
                         break
-                    try:
-                        await asyncio.wait_for(self._track_changed.wait(), timeout=PCM_CHUNK_DURATION)
-                    except asyncio.TimeoutError:
-                        pass
         except asyncio.CancelledError:
             raise
         except Exception as exc:

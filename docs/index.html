@@ -34,6 +34,12 @@
         var playerLayout = localStorage.getItem("sakuradio:player-layout");
         document.documentElement.dataset.playerLayout = playerLayout === "docked" ? "docked" : "floating";
         var perfMode = localStorage.getItem("sakuradio:perf-mode");
+        if (perfMode !== "lite" && perfMode !== "standard") {
+          // No explicit choice yet: default to Lite on weak hardware (<= 2 cores or <= 2 GB RAM)
+          var cores = Number(navigator.hardwareConcurrency) || 0;
+          var mem = Number(navigator.deviceMemory) || 0;
+          perfMode = (cores > 0 && cores <= 2) || (mem > 0 && mem <= 2) ? "lite" : "standard";
+        }
         if (perfMode === "lite") {
           document.documentElement.dataset.perf = "lite";
         }

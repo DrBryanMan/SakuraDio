@@ -2497,3 +2497,50 @@ test("notification center helpers deduplicate, cap, count unread, and resolve ki
   assert.deepEqual(deduped.map((x) => x.id), ["n2", "n1"]);
   assert.equal(countUnreadNotifications(deduped), 2);
 });
+
+test("perf mode defaults to lite on weak hardware but never overrides an explicit choice", async () => {
+  const { applyPerfMode, detectLowEndDevice, getPerfMode } = await import("../../docs/js/core/theme.js");
+
+  assert.equal(detectLowEndDevice({ hardwareConcurrency: 2 }), true);
+  assert.equal(detectLowEndDevice({ hardwareConcurrency: 1, deviceMemory: 8 }), true);
+  assert.equal(detectLowEndDevice({ hardwareConcurrency: 8, deviceMemory: 2 }), true);
+  assert.equal(detectLowEndDevice({ hardwareConcurrency: 8, deviceMemory: 8 }), false);
+  assert.equal(detectLowEndDevice({}), false);
+  assert.equal(detectLowEndDevice(null), false);
+
+  const storage = new Map();
+  const prevStorage = globalThis.localStorage;
+  const navDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const setNavigator = (value) =>
+    Object.defineProperty(globalThis, "navigator", { value, configurable: true, writable: true });
+  globalThis.localStorage = {
+    getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => storage.set(k, String(v)),
+    removeItem: (k) => storage.delete(k),
+  };
+  try {
+    // Never chosen: auto-detect
+    setNavigator({ hardwareConcurrency: 2 });
+    assert.equal(getPerfMode(), "lite");
+    setNavigator({ hardwareConcurrency: 8, deviceMemory: 8 });
+    assert.equal(getPerfMode(), "standard");
+
+    // Startup sync of an auto-detected value must not be persisted as a user choice
+    setNavigator({ hardwareConcurrency: 2 });
+    applyPerfMode(getPerfMode(), { silent: true, persist: false });
+    assert.equal(storage.has("sakuradio:perf-mode"), false);
+
+    // Explicit "standard" on a weak device sticks
+    applyPerfMode("standard");
+    assert.equal(storage.get("sakuradio:perf-mode"), "standard");
+    assert.equal(getPerfMode(), "standard");
+
+    // Explicit "lite" on a strong device sticks
+    setNavigator({ hardwareConcurrency: 16, deviceMemory: 16 });
+    applyPerfMode("lite");
+    assert.equal(getPerfMode(), "lite");
+  } finally {
+    globalThis.localStorage = prevStorage;
+    if (navDesc) Object.defineProperty(globalThis, "navigator", navDesc);
+  }
+});
