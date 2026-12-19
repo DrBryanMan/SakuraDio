@@ -5,6 +5,7 @@
     container_name: sakuradio
     restart: unless-stopped
     image: sakuradio:latest
+    cpus: 1
     environment:
       HOST: '0.0.0.0'
       PORT: '8000'
