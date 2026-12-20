@@ -59,7 +59,22 @@ const LS_HERO_MODE = "sakuradio:hero-mode";
 const LS_HERO_TV_AUDIO = "sakuradio:hero-tv-audio";
 const LS_LATEST_ANIMES_VIEW_MODE = "sakuradio:latest-animes-view-mode";
 const LS_HOME_FEATURES_MODE = "sakuradio:home-features-mode";
+const LS_DISMISS_BROKEN_NOTICE = "sakuradio:dismiss-broken-notice:v1";
 const HERO_TV_DUCK_TOKEN = "hero-tv-video";
+
+function isBrokenNoticeDismissed() {
+  try {
+    return localStorage.getItem(LS_DISMISS_BROKEN_NOTICE) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function dismissBrokenNotice() {
+  try {
+    localStorage.setItem(LS_DISMISS_BROKEN_NOTICE, "1");
+  } catch {}
+}
 
 function loadHomeFeaturesMode() {
   try {
@@ -1416,6 +1431,52 @@ export function mountRadioView(container) {
       );
     }
 
+    const brokenNotice = isBrokenNoticeDismissed()
+      ? null
+      : h(
+          "div",
+          { class: "home-broken-notice", role: "note" },
+          h("span", { class: "home-broken-notice-icon", "aria-hidden": "true" }, icon("info", "sm")),
+          h(
+            "div",
+            { class: "home-broken-notice-text" },
+            h("strong", null, "Обережно: іноді в етері трапляється музична рулетка"),
+            h(
+              "span",
+              null,
+              "Часом замість нормального OST може підтягнутися битий трек — індійські мотиви, реп чи інше сміття. Якщо зловили такий «шедевр», не терпіть мовчки: зробіть заявку на перезалив у «Запитах», і ми все полагодимо!",
+            ),
+          ),
+          h(
+            "div",
+            { class: "home-broken-notice-actions" },
+            h(
+              "button",
+              {
+                type: "button",
+                class: "btn sm accent",
+                onclick: () => navigate("/requests?preset=reupload"),
+              },
+              icon("requests", "sm"),
+              "Заявка на перезалив",
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "btn subtle sm icon-only",
+                title: "Приховати підказку",
+                "aria-label": "Приховати підказку",
+                onclick: () => {
+                  dismissBrokenNotice();
+                  renderHeader();
+                },
+              },
+              icon("x", "sm"),
+            ),
+          ),
+        );
+
     headerHost.replaceChildren(
       ...[
         h(
@@ -1430,6 +1491,7 @@ export function mountRadioView(container) {
           h("div", { class: "row-actions" }, ...headActions),
         ),
         nightBanner,
+        brokenNotice,
       ].filter(Boolean),
     );
   };
@@ -1437,7 +1499,7 @@ export function mountRadioView(container) {
   const HOME_FEATURES = [
     {
       id: "premium",
-      title: "Підписка SakuraDio Premium",
+      title: "Підписка sakuradio. Premium",
       compactTitle: "Premium & Візуалізатори",
       subtitle: "3 рівні · Сакура, Півонія, Лотос",
       compactDesc: "14 візуалізаторів, свій колір та особистий потік",
@@ -1458,7 +1520,7 @@ export function mountRadioView(container) {
       compactTitle: "Віджети для сайтів & OBS",
       subtitle: "Вбудовуваний плеєр за 1 хвилину",
       compactDesc: "8 стилів iframe-плеєра та прозорий OBS-оверлей",
-      desc: "Додай живий плеєр SakuraDio на свій аніме-сайт, форум чи стрім в OBS. 8 стилів, світла/темна тема та прозорий фон.",
+      desc: "Додай живий плеєр sakuradio. на свій аніме-сайт, форум чи стрім в OBS. 8 стилів, світла/темна тема та прозорий фон.",
       chips: ["iframe код", "OBS Browser Source", "Безкоштовно"],
       badge: "Embed",
       badgeAccent: false,
@@ -1678,7 +1740,7 @@ export function mountRadioView(container) {
         h(
           "div",
           { class: "home-section-head" },
-          h("h2", null, icon("layers"), "Можливості SakuraDio"),
+          h("h2", null, icon("layers"), "Можливості sakuradio."),
           h("div", { class: "home-feat-controls" }, expandBtn, modeSwitcher),
         ),
         gridEl,
@@ -1700,6 +1762,7 @@ export function mountRadioView(container) {
           {
             href: routeHref(profileRoute(topListener.username)),
             class: "home-leader-card",
+            dataset: { noHovercard: "true" },
             onclick: (e) => {
               e.preventDefault();
               navigate(profileRoute(topListener.username));
@@ -1749,7 +1812,7 @@ export function mountRadioView(container) {
           h("h2", null, icon("chat"), "Спільнота онлайн"),
           h(
             "span",
-            { class: "badge accent home-online-pill num", title: "Зараз на хвилі SakuraDio" },
+            { class: "badge accent home-online-pill num", title: "Зараз на хвилі sakuradio." },
             h("span", { class: "home-online-dot", "aria-hidden": "true" }),
             String(totalOnline),
           ),
@@ -2151,7 +2214,7 @@ export function mountRadioView(container) {
 
     partnerWidgetIframeEl = h("iframe", {
       src: buildPartnerWidgetEmbedUrl(),
-      title: "Приклад живого віджета плеєра SakuraDio",
+      title: "Приклад живого віджета плеєра sakuradio.",
       class: "partners-widget-iframe",
       loading: "lazy",
       allow: "autoplay",
@@ -2266,7 +2329,7 @@ export function mountRadioView(container) {
         h(
           "div",
           { class: "home-section-head" },
-          h("h2", null, icon("trophy"), "Статистика SakuraDio"),
+          h("h2", null, icon("trophy"), "Статистика sakuradio."),
         ),
         h(
           "div",

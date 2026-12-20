@@ -1,6 +1,6 @@
 {
-  "name": "SakuraDio — Аніме онлайн-радіо",
-  "short_name": "SakuraDio",
+  "name": "sakuradio. — Аніме онлайн-радіо",
+  "short_name": "sakuradio.",
   "description": "Спільне онлайн-радіо з аніме-музикою, замовленнями, плейлистами та чатом",
   "lang": "uk",
   "start_url": "./",
@@ -12,16 +12,22 @@
   "categories": ["music", "entertainment"],
   "icons": [
     {
-      "src": "./assets/logo.png",
+      "src": "./assets/icon-192-v2.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "./assets/logo.png",
+      "src": "./assets/icon-512-v2.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/icon-maskable-512-v2.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

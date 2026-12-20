@@ -20,6 +20,7 @@ from backend.config import settings
 from backend.db.models import (
     Anime,
     Artist,
+    ArtistRelease,
     ListenLog,
     PlayLog,
     ProfileWallPost,
@@ -29,10 +30,16 @@ from backend.db.models import (
     TrackArtist,
     User,
     UserFavorite,
+    UserFavoriteArtist,
     UserFollow,
     utcnow,
 )
-from backend.services.catalog import load_track_with_relations, save_uploaded_image, serialize_track
+from backend.services.catalog import (
+    load_track_with_relations,
+    save_uploaded_image,
+    serialize_artist,
+    serialize_track,
+)
 from backend.services.levels import compute_user_level_info
 from backend.services.profile_extras import (
     compute_order_streak_and_heatmap,
@@ -46,6 +53,7 @@ from backend.services.profile_extras import (
     user_blossom_rank,
     validate_bio,
     validate_cover_layout,
+    validate_cover_position,
     validate_cover_preset,
     validate_gender,
     validate_privacy,
@@ -337,7 +345,8 @@ def serialize_user_brief(
         "avatar": user.avatar,
         "cover": user.cover,
         "coverPreset": effective_cover_preset(user),
-        "coverLayout": user.cover_layout if user.cover_layout in {"classic", "tall"} else "tall",
+        "coverLayout": user.cover_layout if user.cover_layout in {"classic", "tall", "full"} else "tall",
+        "coverPosition": user.cover_position,
         "bio": user.bio,
         "gender": user.gender,
         "socialLinks": parse_social_links(user.social_links_json),
@@ -356,6 +365,8 @@ def serialize_user_brief(
         "createdAt": _dt_to_ms(user.created_at),
     }
     if include_private:
+        from backend.services.telegram import parse_user_notification_prefs, serialize_telegram_status
+
         data["login"] = user.login
         mode = user.hikka_watchlist_mode if user.hikka_watchlist_mode in VALID_HIKKA_WATCHLIST_MODES else "ask"
         data["hikkaWatchlistMode"] = mode
@@ -364,6 +375,8 @@ def serialize_user_brief(
         data["savedProfileAccentHue"] = user.profile_accent_hue
         data["savedCoverPreset"] = user.cover_preset
         data["savedPrivacy"] = parse_privacy(user.privacy_json)
+        data.update(serialize_telegram_status(user))
+        data["notificationPrefs"] = parse_user_notification_prefs(user)
     data.update(prem)
     return data
 
@@ -518,7 +531,7 @@ async def link_hikka_to_user(session: AsyncSession, user: User, hikka_profile: d
     if other is not None:
         raise HTTPException(
             status_code=409,
-            detail="Цей акаунт Hikka вже прив'язаний до іншого профілю SakuraDio",
+            detail="Цей акаунт Hikka вже прив'язаний до іншого профілю sakuradio.",
         )
     # Preserve existing local nick as custom_username so user can freely switch between Hikka & Custom
     if not user.custom_username:
@@ -568,6 +581,7 @@ async def update_user_profile(
     clear_cover: bool = False,
     cover_preset: Any = ...,
     cover_layout: str | None = None,
+    cover_position: Any = ...,
     bio: Any = ...,
     gender: Any = ...,
     social_links: Any = ...,
@@ -676,6 +690,9 @@ async def update_user_profile(
 
     if cover_layout is not None and str(cover_layout).strip():
         user.cover_layout = validate_cover_layout(cover_layout)
+
+    if cover_position is not ...:
+        user.cover_position = validate_cover_position(cover_position)
 
     # 4. Bio, gender, social links, wall toggle
     if bio is not ...:
@@ -792,6 +809,86 @@ async def remove_favorite_track(session: AsyncSession, user_id: str, track_id: s
     return False
 
 
+async def get_favorite_artist_ids(session: AsyncSession, user_id: str) -> list[str]:
+    rows = (
+        await session.execute(
+            select(UserFavoriteArtist.artist_id)
+            .join(Artist, Artist.id == UserFavoriteArtist.artist_id)
+            .where(UserFavoriteArtist.user_id == user_id)
+            .order_by(desc(UserFavoriteArtist.created_at))
+        )
+    ).scalars().all()
+    return [str(aid) for aid in rows]
+
+
+async def get_favorite_artists(session: AsyncSession, user_id: str) -> list[dict[str, Any]]:
+    favs = (
+        await session.execute(
+            select(UserFavoriteArtist)
+            .where(UserFavoriteArtist.user_id == user_id)
+            .options(selectinload(UserFavoriteArtist.artist))
+            .order_by(desc(UserFavoriteArtist.created_at))
+        )
+    ).scalars().all()
+    artist_ids = [fav.artist.id for fav in favs if fav.artist is not None]
+    if not artist_ids:
+        return []
+
+    track_count_rows = (
+        await session.execute(
+            select(TrackArtist.artist_id, func.count(Track.id))
+            .join(Track, Track.id == TrackArtist.track_id)
+            .where(TrackArtist.artist_id.in_(artist_ids), Track.is_banned.is_(False))
+            .group_by(TrackArtist.artist_id)
+        )
+    ).all()
+    tracks_by_artist = {str(aid): int(cnt or 0) for aid, cnt in track_count_rows}
+
+    release_count_rows = (
+        await session.execute(
+            select(ArtistRelease.artist_id, func.count(ArtistRelease.id))
+            .where(ArtistRelease.artist_id.in_(artist_ids))
+            .group_by(ArtistRelease.artist_id)
+        )
+    ).all()
+    releases_by_artist = {str(aid): int(cnt or 0) for aid, cnt in release_count_rows}
+
+    out: list[dict[str, Any]] = []
+    for fav in favs:
+        if fav.artist is None:
+            continue
+        ser = serialize_artist(fav.artist)
+        out.append(
+            {
+                **ser,
+                "tracksCount": tracks_by_artist.get(fav.artist.id, 0),
+                "releasesCount": releases_by_artist.get(fav.artist.id, 0),
+                "favoritedAt": _dt_to_ms(fav.created_at),
+            }
+        )
+    return out
+
+
+async def add_favorite_artist(session: AsyncSession, user_id: str, artist_id: str) -> dict[str, Any]:
+    artist = await session.get(Artist, artist_id)
+    if not artist:
+        raise HTTPException(status_code=404, detail="Виконавця не знайдено")
+    existing = await session.get(UserFavoriteArtist, {"user_id": user_id, "artist_id": artist_id})
+    if existing is None:
+        session.add(UserFavoriteArtist(user_id=user_id, artist_id=artist_id))
+        await session.flush()
+    return serialize_artist(artist)
+
+
+async def remove_favorite_artist(session: AsyncSession, user_id: str, artist_id: str) -> bool:
+    existing = await session.get(UserFavoriteArtist, {"user_id": user_id, "artist_id": artist_id})
+    if existing is not None:
+        await session.delete(existing)
+        await session.flush()
+        return True
+    return False
+
+
 async def build_user_profile_payload(
     session: AsyncSession,
     user: User,
@@ -883,30 +980,16 @@ async def build_user_profile_payload(
     unique_tracks = int(req_counts_row[3] or 0)
     unique_animes = int(req_counts_row[4] or 0)
 
-    total_listens = int(
-        (
-            await session.execute(
-                select(func.count(ListenLog.id)).where(ListenLog.user_id == user.id)
-            )
-        ).scalar_one()
-        or 0
-    )
-
-    total_listen_seconds = int(
-        round(
-            float(
-                (
-                    await session.execute(
-                        select(func.coalesce(func.sum(Track.duration), 0.0))
-                        .select_from(ListenLog)
-                        .join(Track, Track.id == ListenLog.track_id)
-                        .where(ListenLog.user_id == user.id)
-                    )
-                ).scalar_one()
-                or 0.0
-            )
+    # Keep listens for deleted tracks in the count even when duration is unavailable.
+    total_listens, listen_seconds = (
+        await session.execute(
+            select(func.count(ListenLog.id), func.sum(Track.duration))
+            .select_from(ListenLog)
+            .outerjoin(Track, Track.id == ListenLog.track_id)
+            .where(ListenLog.user_id == user.id)
         )
-    )
+    ).one()
+    total_listen_seconds = round(float(listen_seconds or 0.0))
 
     # Leaderboard rank (matching /api/users primary ordering: ordersCount DESC, listensCount DESC)
     total_users_count = int(
@@ -1124,6 +1207,10 @@ async def build_user_profile_payload(
     favorites_count = len(all_favorites)
     visible_favorites = [] if favorites_hidden else all_favorites
 
+    all_favorite_artists = await get_favorite_artists(session, user.id)
+    favorite_artists_count = len(all_favorite_artists)
+    visible_favorite_artists = [] if favorites_hidden else all_favorite_artists
+
     user_playlists = await get_user_playlists_for_profile(
         session,
         user.id,
@@ -1215,6 +1302,7 @@ async def build_user_profile_payload(
             "uniqueAnimesCount": int(unique_animes or 0),
             "uniqueArtistsCount": int(unique_artists or 0),
             "favoritesCount": favorites_count,
+            "favoriteArtistsCount": favorite_artists_count,
             "playlistsCount": len(user_playlists),
             "likedPlaylistsCount": len(liked_playlists),
             "wallItemsCount": wall_posts_cnt + wall_deds_cnt,
@@ -1237,6 +1325,7 @@ async def build_user_profile_payload(
         "topOrderedAnimes": top_ordered_animes,
         "topOrderedArtists": top_ordered_artists,
         "favorites": visible_favorites,
+        "favoriteArtists": visible_favorite_artists,
         "playlists": user_playlists,
         "likedPlaylists": liked_playlists,
         "achievements": [],
@@ -1261,13 +1350,15 @@ async def list_users_with_stats(
                 func.sum(case((RequestLog.event_type == "played", 1), else_=0)),
                 func.max(case((RequestLog.event_type.in_(QUEUE_ACTION_EVENTS), RequestLog.requested_at), else_=None)),
             )
-            .where(RequestLog.user_id.is_not(None))
             .group_by(RequestLog.user_id)
         )
     ).all()
     orders_by_user: dict[str, tuple[int, int | None]] = {}
     played_by_user: dict[str, int] = {}
+    total_orders = 0
     for uid, vote_cnt, played_cnt, last_dt in req_agg_rows:
+        # Guest orders contribute to the summary but have no leaderboard row.
+        total_orders += int(vote_cnt or 0)
         if not uid:
             continue
         uid_str = str(uid)
@@ -1291,14 +1382,6 @@ async def list_users_with_stats(
     ).all()
     favs_by_user = {str(uid): int(cnt or 0) for uid, cnt in fav_rows if uid}
 
-    total_orders = int(
-        (
-            await session.execute(
-                select(func.count(RequestLog.id)).where(RequestLog.event_type.in_(QUEUE_ACTION_EVENTS))
-            )
-        ).scalar_one()
-        or 0
-    )
     total_played_orders = int(
         (
             await session.execute(
@@ -1307,9 +1390,7 @@ async def list_users_with_stats(
         ).scalar_one()
         or 0
     )
-    total_listens = int(
-        (await session.execute(select(func.count(ListenLog.id)))).scalar_one() or 0
-    )
+    total_listens = sum(listens_by_user.values())
 
     items: list[dict[str, Any]] = []
     online_count = 0

@@ -90,6 +90,7 @@ function applySessionPayload(data) {
     betaFreeBlossom,
     user: data?.user || null,
     favoriteTrackIds: new Set(Array.isArray(data?.favoriteTrackIds) ? data.favoriteTrackIds : []),
+    favoriteArtistIds: new Set(Array.isArray(data?.favoriteArtistIds) ? data.favoriteArtistIds : []),
     myPlaylists: myPls,
     playlistTrackIds: rebuildPlaylistTrackIdsSet(myPls),
     likedPlaylistIds: new Set(Array.isArray(data?.likedPlaylistIds) ? data.likedPlaylistIds : []),
@@ -97,6 +98,16 @@ function applySessionPayload(data) {
       typeof data?.hikkaOAuthEnabled === "boolean"
         ? data.hikkaOAuthEnabled
         : store.session.hikkaOAuthEnabled,
+    telegramBotEnabled:
+      typeof data?.telegramBotEnabled === "boolean"
+        ? data.telegramBotEnabled
+        : store.session.telegramBotEnabled,
+    telegramBotUsername:
+      typeof data?.telegramBotUsername === "string"
+        ? data.telegramBotUsername
+        : data?.telegramBotUsername === null
+        ? null
+        : store.session.telegramBotUsername,
     csrfToken: data?.csrfToken || null,
     requiresUsername:
       typeof data?.requiresUsername === "boolean"
@@ -113,6 +124,7 @@ function applySessionPayload(data) {
   }
   emit("session");
   emit("favorites");
+  emit("favoriteArtists");
   emit("playlists");
   return store.session;
 }
@@ -197,6 +209,7 @@ export async function adminLogout() {
       isPremium: false,
       user: null,
       favoriteTrackIds: new Set(),
+      favoriteArtistIds: new Set(),
       myPlaylists: [],
       playlistTrackIds: new Set(),
       likedPlaylistIds: new Set(),
@@ -204,6 +217,7 @@ export async function adminLogout() {
     };
     emit("session");
     emit("favorites");
+    emit("favoriteArtists");
     emit("playlists");
   }
 }
@@ -327,6 +341,29 @@ export async function toggleFavoriteTrackApi(trackId) {
     if (already) store.session.favoriteTrackIds.add(trackId);
     else store.session.favoriteTrackIds.delete(trackId);
     emit("favorites");
+    throw err;
+  }
+}
+
+export async function toggleFavoriteArtistApi(artistId) {
+  const already = store.session.favoriteArtistIds.has(artistId);
+  if (already) store.session.favoriteArtistIds.delete(artistId);
+  else store.session.favoriteArtistIds.add(artistId);
+  emit("favoriteArtists");
+
+  try {
+    const data = await apiRequest(`/api/me/favorite-artists/${encodeURIComponent(artistId)}`, {
+      method: already ? "DELETE" : "POST",
+    });
+    if (Array.isArray(data?.favoriteArtistIds)) {
+      store.session.favoriteArtistIds = new Set(data.favoriteArtistIds);
+      emit("favoriteArtists");
+    }
+    return !already;
+  } catch (err) {
+    if (already) store.session.favoriteArtistIds.add(artistId);
+    else store.session.favoriteArtistIds.delete(artistId);
+    emit("favoriteArtists");
     throw err;
   }
 }

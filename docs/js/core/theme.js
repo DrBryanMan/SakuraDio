@@ -313,31 +313,46 @@ export function detectLowEndDevice(nav = typeof navigator !== "undefined" ? navi
 }
 
 /** Explicit choice ("lite" | "standard") wins; with no stored choice, weak devices default to "lite". */
-export function getPerfMode() {
+export function getPerfPreference() {
   try {
     const stored = localStorage.getItem(LS_PERF_MODE);
     if (stored === "lite" || stored === "standard") return stored;
   } catch {}
-  return detectLowEndDevice() ? "lite" : "standard";
+  return "auto";
+}
+
+export function getPerfMode() {
+  const pref = getPerfPreference();
+  return pref === "auto" ? (detectLowEndDevice() ? "lite" : "standard") : pref;
+}
+
+export function reduceBlur(nav = typeof navigator !== "undefined" ? navigator : null) {
+  const cores = Number(nav?.hardwareConcurrency);
+  const memory = Number(nav?.deviceMemory);
+  return (cores > 0 && cores <= 4) || (memory > 0 && memory <= 4);
 }
 
 export function applyPerfMode(mode, { silent = false, persist = true } = {}) {
-  const safe = normalizePerfMode(mode);
-  const prev = getPerfMode();
+  const prev = getPerfPreference();
+  const pref = mode === "auto" ? "auto" : normalizePerfMode(mode);
+  if (persist) {
+    try {
+      if (pref === "auto") localStorage.removeItem(LS_PERF_MODE);
+      else localStorage.setItem(LS_PERF_MODE, pref);
+    } catch {}
+  }
+  const safe = pref === "auto" ? (detectLowEndDevice() ? "lite" : "standard") : pref;
   if (typeof document !== "undefined" && document.documentElement) {
+    const data = document.documentElement.dataset;
+    if (pref === "auto" && safe !== "lite" && reduceBlur()) data.blur = "reduced";
+    else delete data.blur;
     if (safe === "lite") {
       document.documentElement.dataset.perf = "lite";
     } else {
       delete document.documentElement.dataset.perf;
     }
   }
-  if (persist) {
-    // Store "standard" explicitly too, otherwise it could not be told apart from "never chosen" (auto-detect).
-    try {
-      localStorage.setItem(LS_PERF_MODE, safe);
-    } catch {}
-  }
-  if (!silent && prev !== safe) notify("perfMode");
+  if (!silent && prev !== pref) notify("perfMode");
   return safe;
 }
 
@@ -673,7 +688,7 @@ export function initThemeSync() {
   applyColorScheme(getColorScheme(), { silent: true });
   applyAccentHue(getAccentHue(), { silent: true });
   applyPlayerLayout(getPlayerLayout(), { silent: true });
-  applyPerfMode(getPerfMode(), { silent: true, persist: false });
+  applyPerfMode(getPerfPreference(), { silent: true, persist: false });
   applyHolidayMode(getHolidayMode(), { silent: true });
   applyHolidayGarland(getHolidayGarland(), { silent: true });
   applyHolidayTimerConfig(getHolidayTimerConfig(), { silent: true });
@@ -692,9 +707,7 @@ export function initThemeSync() {
     } else if (e.key === LS_ANIME_TITLE_LANG) {
       notify("animeTitleLang");
     } else if (e.key === LS_PERF_MODE) {
-      const next = getPerfMode();
-      if (next === "lite") document.documentElement.dataset.perf = "lite";
-      else delete document.documentElement.dataset.perf;
+      applyPerfMode(getPerfPreference(), { silent: true, persist: false });
       notify("perfMode");
     } else if (e.key === LS_HOLIDAY_MODE) {
       const next = normalizeHolidayMode(e.newValue);

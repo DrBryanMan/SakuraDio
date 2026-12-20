@@ -1,4 +1,4 @@
-# SakuraDio (WinUI 3 Web Edition)
+# sakuradio. (WinUI 3 Web Edition)
 
 Спільне синхронне онлайн-радіо з аніме-музикою (опенінги, ендінги, OST) в естетиці **Windows 11 / WinUI 3 (Fluent Design)** із вибором акцентного кольору (Сакура за замовчуванням).
 

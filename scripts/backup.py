@@ -1,4 +1,4 @@
-﻿"""Періодичний бекап БД SakuraDio з відправкою в Telegram.
+﻿"""Періодичний бекап БД sakuradio. з відправкою в Telegram.
 
 Запуск:
   python scripts/backup.py          # один бекап
@@ -69,7 +69,7 @@ def send_telegram(path: Path) -> None:
             "chat_id": chat, "text": f"⚠️ Бекап {path.name} завеликий для Telegram, лишився локально."})
         return
     with open(path, "rb") as f:
-        r = httpx.post(f"{base}/sendDocument", data={"chat_id": chat, "caption": f"SakuraDio backup {path.name}"},
+        r = httpx.post(f"{base}/sendDocument", data={"chat_id": chat, "caption": f"sakuradio. backup {path.name}"},
                        files={"document": (path.name, f)}, timeout=300)
     r.raise_for_status()
     log("Відправлено в Telegram")

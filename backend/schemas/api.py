@@ -340,3 +340,9 @@ class LevelTitleItem(BaseModel):
 class LevelsConfigRequest(BaseModel):
     maxLevel: int = Field(..., ge=1, le=200)
     titles: list[LevelTitleItem] = Field(..., min_length=1, max_length=50)
+
+
+class NotificationPrefsUpdateRequest(BaseModel):
+    localEnabled: bool | None = None
+    telegramEnabled: bool | None = None
+    channels: dict[str, dict[str, bool]] | None = None

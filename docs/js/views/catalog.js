@@ -1,6 +1,6 @@
 /** Catalog view (/catalog & /artists): Anime and Artists catalogs with 2-row header, 3-zone toolbar, and 2-column track grid. */
 
-import { createPosterEl, debounce, fmtDuration, h, icon } from "../core/dom.js";
+import { createPosterEl, debounce, fmtDuration, h, icon, uiIcon } from "../core/dom.js";
 import { apiRequest, fetchCatalog } from "../core/api.js";
 import { mediaUrl } from "../core/config.js";
 import { t } from "../i18n/uk.js";
@@ -30,7 +30,7 @@ import {
   resolveSortSpec,
 } from "../core/catalog-logic.js";
 import { getAnimeTitleLang, onThemeChange } from "../core/theme.js";
-import { createFavoriteButton } from "../components/auth-dialog.js";
+import { createFavoriteArtistButton, createFavoriteButton } from "../components/auth-dialog.js";
 import { openActionSheetDialog } from "../components/dialog.js";
 import { createPlaylistAddButton, openPlaylistPickerDialog } from "../components/playlist-picker.js";
 import { createTvVideoButton, hasTrackTvVideo, openTvVideoModal } from "../components/tv-video-modal.js";
@@ -400,7 +400,7 @@ export function mountCatalogView(container) {
     const openCatalogTrackSheet = () => {
       const subtitleParts = [
         track.artistDisplay || track.artist,
-        moodMeta ? `${moodMeta.icon} ${moodMeta.shortLabel}` : null,
+        moodMeta?.shortLabel,
         fmtDuration(track.duration),
       ].filter(Boolean);
       openActionSheetDialog({
@@ -553,6 +553,7 @@ export function mountCatalogView(container) {
         h(
           "div",
           { class: "catalog-track-bottom-meta" },
+          renderTrackExternalLinks(track),
           moodMeta
             ? h(
                 "span",
@@ -560,10 +561,10 @@ export function mountCatalogView(container) {
                   class: `badge mood-chip ${moodMeta.cls}`,
                   title: `Настрій: ${moodMeta.label}${track.energy != null ? ` (енергія ${Math.round(track.energy * 100)}%)` : ""}${track.bpm ? ` · ~${Math.round(track.bpm)} BPM` : ""}`,
                 },
-                `${moodMeta.icon} ${moodMeta.shortLabel}`,
+                uiIcon(moodMeta.iconName, "sm"),
+                moodMeta.shortLabel,
               )
             : null,
-          renderTrackExternalLinks(track),
         ),
         h(
           "div",
@@ -945,7 +946,7 @@ export function mountCatalogView(container) {
                     ),
                   )
                 : null,
-              store.isAdmin
+              store.session.isAdmin
                 ? h(
                     "button",
                     {
@@ -959,7 +960,7 @@ export function mountCatalogView(container) {
                     isMetaSyncing ? "Оновлення…" : "Оновити інфу",
                   )
                 : null,
-              store.isAdmin
+              store.session.isAdmin
                 ? h(
                     "button",
                     {
@@ -973,6 +974,22 @@ export function mountCatalogView(container) {
                       },
                     },
                     icon("edit", "sm"),
+                  )
+                : null,
+              store.session.isAdmin
+                ? h(
+                    "a",
+                    {
+                      href: routeHref(`/admin?anime=${encodeURIComponent(anime.id)}`),
+                      class: "btn subtle sm",
+                      title: "Відкрити цей тайтл в адмінці",
+                      onclick: (e) => {
+                        e.preventDefault();
+                        navigate(`/admin?anime=${encodeURIComponent(anime.id)}`);
+                      },
+                    },
+                    icon("admin", "sm"),
+                    "В адмінці",
                   )
                 : null,
             )
@@ -1259,10 +1276,24 @@ export function mountCatalogView(container) {
                     ? h("span", { class: "badge num" }, `${artist.subscribers} підп.`)
                     : null,
                 ),
-                isOpen ? h("div", { class: "anime-hero-actions" }, openPageLink) : null,
+                isOpen
+                  ? h(
+                      "div",
+                      { class: "anime-hero-actions" },
+                      openPageLink,
+                      createFavoriteArtistButton(artist, { size: "sm", withLabel: true, subtle: false }),
+                    )
+                  : null,
               ),
             ),
-            !isOpen ? openPageLink : null,
+            !isOpen
+              ? h(
+                  "div",
+                  { class: "catalog-artist-quick-actions" },
+                  createFavoriteArtistButton(artist, { size: "sm" }),
+                  openPageLink,
+                )
+              : null,
             h("span", { class: "chev", "aria-hidden": "true" }, icon("chevron-down")),
           ),
           isOpen ? renderArtistBody(artist, filteredTracks, nowMs) : null,
@@ -1497,6 +1528,9 @@ export function mountCatalogView(container) {
       renderListOnly();
     }),
     subscribe("favorites", () => renderListOnly()),
+    subscribe("favoriteArtists", () => {
+      if (activeTab === "artists") renderListOnly();
+    }),
     subscribe("playlists", () => renderListOnly()),
     subscribe("session", () => renderListOnly()),
     onThemeChange((info) => {

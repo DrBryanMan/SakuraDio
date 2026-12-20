@@ -7,17 +7,69 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import delete, desc, or_, select
+from sqlalchemy import delete, desc, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from backend.db.models import ChatMessage, GuestProfile, User
+from backend.db.models import ChatMessage, ChatMessageReaction, GuestProfile, User, utcnow
 from backend.services.guests import is_anonymous_nick
 from backend.services.rewards import active_premium_tier
 
 CHAT_HISTORY_LIMIT = 80
 CHAT_MAX_TEXT_LEN = 500
 CHAT_MAX_NICK_LEN = 30
+CHAT_REACTION_EMOJIS: tuple[str, ...] = (
+    "🌸",
+    "🔥",
+    "❤️",
+    "💜",
+    "😂",
+    "😭",
+    "👍",
+    "👏",
+    "😮",
+    "🤯",
+    "😢",
+    "👀",
+    "💀",
+    "🫡",
+    "⚡",
+    "🎉",
+    "🎧",
+    "🎶",
+)
+CHAT_REACTION_EMOJI_SET = frozenset(CHAT_REACTION_EMOJIS)
+
+
+def make_reactor_key(*, user_id: str | None = None, client_id: str | None = None) -> str | None:
+    if user_id:
+        return f"u:{user_id}"
+    if client_id:
+        return f"c:{client_id}"
+    return None
+
+
+def serialize_chat_reactions(
+    reactions: list[ChatMessageReaction] | None,
+    *,
+    reactor_key: str | None = None,
+) -> list[dict[str, Any]]:
+    if not reactions:
+        return []
+    grouped: dict[str, dict[str, Any]] = {}
+    for row in sorted(reactions, key=lambda r: (r.created_at or datetime.min.replace(tzinfo=timezone.utc), r.id)):
+        em = row.emoji
+        entry = grouped.get(em)
+        if entry is None:
+            entry = {"emoji": em, "count": 0, "isMine": False, "nicks": []}
+            grouped[em] = entry
+        entry["count"] += 1
+        if reactor_key and row.reactor_key == reactor_key:
+            entry["isMine"] = True
+        nick = (row.reactor_nick or "").strip()
+        if nick and len(entry["nicks"]) < 8 and nick not in entry["nicks"]:
+            entry["nicks"].append(nick)
+    return list(grouped.values())
 
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _MULTI_NEWLINE_RE = re.compile(r"\n{3,}")
@@ -167,6 +219,11 @@ def serialize_chat_message(
         or (user_id and msg.user_id and msg.user_id == user_id)
         or (guest_id and msg.guest_id and msg.guest_id == guest_id)
     )
+    reactor_key = make_reactor_key(user_id=user_id, client_id=client_id)
+    try:
+        raw_reactions = list(msg.reactions or [])
+    except Exception:
+        raw_reactions = []
 
     return {
         "id": msg.id,
@@ -182,6 +239,9 @@ def serialize_chat_message(
         "trackId": msg.track_id,
         "order": order_meta,
         "playlist": playlist_meta,
+        "isPinned": bool(getattr(msg, "is_pinned", False)),
+        "pinnedAt": _dt_to_ms(getattr(msg, "pinned_at", None)) if getattr(msg, "pinned_at", None) else None,
+        "reactions": serialize_chat_reactions(raw_reactions, reactor_key=reactor_key),
         "createdAt": _dt_to_ms(msg.created_at),
         "isMine": is_mine,
     }
@@ -226,13 +286,106 @@ async def load_recent_chat_messages(
     clamped = max(1, min(200, int(limit)))
     stmt = (
         select(ChatMessage)
-        .options(selectinload(ChatMessage.user), selectinload(ChatMessage.guest))
+        .options(
+            selectinload(ChatMessage.user),
+            selectinload(ChatMessage.guest),
+            selectinload(ChatMessage.reactions),
+        )
         .order_by(desc(ChatMessage.created_at))
         .limit(clamped)
     )
     rows = list((await session.execute(stmt)).scalars().all())
     rows.reverse()
     return rows
+
+
+async def load_pinned_chat_message(session: AsyncSession) -> ChatMessage | None:
+    stmt = (
+        select(ChatMessage)
+        .where(ChatMessage.is_pinned.is_(True))
+        .options(
+            selectinload(ChatMessage.user),
+            selectinload(ChatMessage.guest),
+            selectinload(ChatMessage.reactions),
+        )
+        .order_by(desc(ChatMessage.pinned_at), desc(ChatMessage.created_at))
+        .limit(1)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def toggle_chat_message_reaction(
+    session: AsyncSession,
+    *,
+    message_id: str,
+    emoji: str,
+    reactor_key: str,
+    reactor_nick: str,
+    user_id: str | None = None,
+) -> list[ChatMessageReaction]:
+    existing = (
+        await session.execute(
+            select(ChatMessageReaction).where(
+                ChatMessageReaction.message_id == message_id,
+                ChatMessageReaction.emoji == emoji,
+                ChatMessageReaction.reactor_key == reactor_key,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        await session.delete(existing)
+    else:
+        session.add(
+            ChatMessageReaction(
+                message_id=message_id,
+                emoji=emoji,
+                reactor_key=reactor_key,
+                reactor_nick=(reactor_nick or "Анонім").strip()[:32] or "Анонім",
+                user_id=user_id,
+            )
+        )
+    await session.flush()
+    rows = (
+        await session.execute(
+            select(ChatMessageReaction).where(ChatMessageReaction.message_id == message_id)
+        )
+    ).scalars().all()
+    return list(rows)
+
+
+async def set_chat_message_pinned(
+    session: AsyncSession,
+    *,
+    message_id: str,
+    pinned: bool,
+) -> ChatMessage | None:
+    msg = (
+        await session.execute(
+            select(ChatMessage)
+            .where(ChatMessage.id == message_id)
+            .options(
+                selectinload(ChatMessage.user),
+                selectinload(ChatMessage.guest),
+                selectinload(ChatMessage.reactions),
+            )
+        )
+    ).scalar_one_or_none()
+    if msg is None:
+        return None
+    if pinned:
+        await session.execute(
+            update(ChatMessage)
+            .where(ChatMessage.is_pinned.is_(True), ChatMessage.id != message_id)
+            .values(is_pinned=False, pinned_at=None)
+        )
+        msg.is_pinned = True
+        msg.pinned_at = utcnow()
+        await session.flush()
+        return msg
+    msg.is_pinned = False
+    msg.pinned_at = None
+    await session.flush()
+    return None
 
 
 async def create_text_chat_message(

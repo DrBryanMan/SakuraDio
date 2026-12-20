@@ -483,3 +483,23 @@ async def test_transient_ytm_failure_never_poisons_status_and_tv_audio_stays_in_
 
     # Restore extract_stream_info cleanly
     monkeypatch.setattr(ytm, "extract_stream_info", orig_extract)
+
+
+@pytest.mark.asyncio
+async def test_state_snapshot_personalizes_live_reactions_without_name_error(test_env):
+    from backend.services.radio import LIVE_REACTION_EMOJIS
+
+    radio = test_env["radio"]
+    emoji = LIVE_REACTION_EMOJIS[0]
+    radio.current = {"id": "trk_rx_1", "title": "Reaction Song", "startedAt": 1700000000000, "duration": 180.0}
+    radio._live_track_key = "trk_rx_1:1700000000000"
+    radio._live_track_reactions = {emoji: {"u:user_a"}}
+
+    snap = await radio._build_state_snapshot()
+    owner_view = snap.for_listener(client_id="cli_a", user_id="user_a")
+    other_view = snap.for_listener(client_id="cli_b", user_id="user_b")
+
+    assert owner_view["liveReactions"]["counts"][emoji] == 1
+    assert owner_view["liveReactions"]["mine"] == [emoji]
+    assert other_view["liveReactions"]["counts"][emoji] == 1
+    assert other_view["liveReactions"]["mine"] == []

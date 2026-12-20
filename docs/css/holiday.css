@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════════════════
-   SakuraDio — Winter / Christmas / New Year Seasonal Theme (WinUI 3)
+   sakuradio. — Winter / Christmas / New Year Seasonal Theme (WinUI 3)
    All holiday styling is strictly scoped under :root[data-holiday="on"].
    Respects data-perf="lite" and prefers-reduced-motion.
    ═══════════════════════════════════════════════════════════════════════ */
@@ -36,6 +36,7 @@
 
 /* Hide all holiday-only elements cleanly when holiday mode is OFF (keep admin /settings/timer preview visible) */
 :root:not([data-holiday="on"]) .holiday-garland-bar,
+:root:not([data-holiday="on"]) .holiday-garland-restore,
 :root:not([data-holiday="on"]) .holiday-ambient-canvas,
 :root:not([data-holiday="on"]) #titlebar .holiday-timer-bar,
 :root[data-holiday-timer-enabled="off"] #titlebar .holiday-timer-bar,
@@ -84,14 +85,100 @@
   cursor: pointer;
 }
 @media (hover: hover) {
-  .holiday-garland-bar .hg-bulb:hover {
-    transform: scale(1.22) rotate(7deg);
-    filter: brightness(1.3);
+  .holiday-garland-bar .hg-bulb:not(.is-popped):not(.is-shattered):hover {
+    transform: scale(1.18) rotate(5deg);
+    filter: brightness(1.28);
   }
 }
-.holiday-garland-bar .hg-bulb.is-popped {
-  transform: scale(1.32) rotate(-9deg);
-  filter: brightness(1.45);
+.holiday-garland-bar .hg-bulb.is-popped :is(.hg-core, .hg-halo, ellipse, circle[fill="#fff"]) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: hg-bulb-pop 200ms cubic-bezier(0.2, 0.9, 0.3, 1) forwards;
+}
+.holiday-garland-bar .hg-bulb.is-shattered :is(.hg-core, .hg-halo, ellipse, circle[fill="#fff"]) {
+  opacity: 0;
+  pointer-events: none;
+  animation: none !important;
+}
+.holiday-garland-bar .hg-bulb.is-shattered .hg-core {
+  cursor: default;
+}
+.holiday-garland-bar .hg-bulb.is-regrowing :is(.hg-core, .hg-halo, ellipse, circle[fill="#fff"]) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: hg-bulb-regrow 340ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes hg-bulb-pop {
+  0% { transform: scale(1); opacity: 1; filter: brightness(1.6); }
+  45% { transform: scale(1.38); opacity: 1; filter: brightness(2.4); }
+  100% { transform: scale(0.08); opacity: 0; filter: brightness(1); }
+}
+@keyframes hg-bulb-regrow {
+  0% { transform: scale(0.2); opacity: 0; }
+  70% { transform: scale(1.12); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+.hg-burst {
+  position: fixed;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 96;
+}
+.hg-spark {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--sz, 3px);
+  height: var(--sz, 3px);
+  border-radius: 50%;
+  background: var(--hg-spark-color, var(--hg-gold));
+  box-shadow: 0 0 6px var(--hg-spark-color, var(--hg-gold));
+  transform: translate(-50%, -50%);
+  animation: hg-spark-fly 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+@keyframes hg-spark-fly {
+  0% { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+  100% { transform: translate(calc(-50% + var(--dx, 0px)), calc(-50% + var(--dy, 0px))) scale(0.15); opacity: 0; }
+}
+.holiday-garland-restore {
+  position: fixed;
+  top: calc(var(--titlebar-h) + 8px);
+  right: 14px;
+  z-index: 96;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--holiday-gold) 38%, var(--ctl-stroke));
+  background: var(--ctl);
+  color: var(--text-1);
+  font: 600 0.72rem/1 var(--font-text);
+  box-shadow: 0 4px 14px -4px rgb(0 0 0 / 0.35);
+  cursor: pointer;
+  backdrop-filter: blur(10px);
+  transition: transform 140ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+.holiday-garland-restore:hover {
+  transform: translateY(-1px);
+  border-color: var(--holiday-gold);
+}
+.holiday-garland-restore[hidden] {
+  display: none;
+}
+.hg-restore-count {
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--holiday-gold) 22%, transparent);
+  color: var(--holiday-gold);
+  font-size: 0.68rem;
+}
+@media (prefers-reduced-motion: reduce) {
+  .holiday-garland-bar .hg-bulb.is-popped :is(.hg-core, .hg-halo, ellipse, circle[fill="#fff"]),
+  .holiday-garland-bar .hg-bulb.is-regrowing :is(.hg-core, .hg-halo, ellipse, circle[fill="#fff"]) {
+    animation-duration: 90ms;
+  }
 }
 
 /* Gentle breathing lights (opacity-only on halo, halves animated SVG nodes, <= 0.35 Hz WCAG-safe) */

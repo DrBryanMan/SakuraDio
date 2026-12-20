@@ -1,11 +1,13 @@
 /** Client-side Canvas PNG Share Card (1200x630) generator for Participant Profiles. */
 
 import { h, icon } from "../core/dom.js";
-import { mediaUrl } from "../core/config.js";
+import { apiUrl, mediaUrl } from "../core/config.js";
 import { getBlossomTierMeta } from "../core/store.js";
 import {
   formatListenDuration,
   getBannerPresetById,
+  parseBannerPosition,
+  resolveBannerObjectPosition,
   resolveBannerPresetAssetUrl,
   resolveEffectiveProfileHue,
 } from "../core/profile-logic.js";
@@ -35,18 +37,34 @@ function drawRoundedRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-function drawCoverImage(ctx, img, w, h, yFocus = 0.45) {
+function resolveShareImageSrc(rawUrl, username, kind) {
+  if (!rawUrl) return "";
+  if (/^https?:\/\//i.test(rawUrl)) {
+    try {
+      if (new URL(rawUrl).origin === window.location.origin) {
+        return rawUrl;
+      }
+    } catch {}
+    if (username) {
+      return apiUrl(`/api/users/${encodeURIComponent(username)}/share-image?kind=${encodeURIComponent(kind)}`);
+    }
+    return rawUrl;
+  }
+  return mediaUrl(rawUrl);
+}
+
+function drawCoverImage(ctx, img, w, h, xFocus = 0.5, yFocus = 0.45, dx = 0, dy = 0) {
   const ir = img.width / img.height;
   const cr = w / h;
   let sx = 0, sy = 0, sw = img.width, sh = img.height;
   if (ir > cr) {
     sw = img.height * cr;
-    sx = (img.width - sw) / 2;
+    sx = (img.width - sw) * xFocus;
   } else {
     sh = img.width / cr;
     sy = (img.height - sh) * yFocus;
   }
-  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, w, h);
+  ctx.drawImage(img, sx, sy, sw, sh, dx, dy, w, h);
 }
 
 function truncateText(ctx, text, maxWidth) {
@@ -77,19 +95,27 @@ async function renderShareCardCanvas(canvas, profileData) {
   const accentCss = `hsl(${hue} 78% 66%)`;
   const accentSoft = `hsla(${hue} 78% 66% / 0.22)`;
 
-  // 1. Background (Banner art or gradient fallback)
+  // 1. Load background & avatar in parallel (external URLs go through CORS-safe backend proxy)
   let bgSrc = "";
   if (user.cover) {
-    bgSrc = mediaUrl(user.cover);
+    bgSrc = resolveShareImageSrc(user.cover, user.username, "cover");
   } else if (user.coverPreset) {
     const preset = getBannerPresetById(user.coverPreset);
     if (preset?.kind === "vector") bgSrc = getVectorBannerDataUrl(preset.id);
     else if (preset?.kind === "image") bgSrc = resolveBannerPresetAssetUrl(preset, getAppBasePath());
   }
+  const avSrc = user.avatar ? resolveShareImageSrc(user.avatar, user.username, "avatar") : "";
 
-  const bgImg = await loadImageSafe(bgSrc);
+  const [bgImg, avImg] = await Promise.all([loadImageSafe(bgSrc), loadImageSafe(avSrc)]);
   if (bgImg) {
-    drawCoverImage(ctx, bgImg, W, H, 0.42);
+    const pos = parseBannerPosition(
+      resolveBannerObjectPosition({
+        cover: user.cover,
+        coverPreset: user.coverPreset,
+        coverPosition: user.coverPosition,
+      }),
+    ) || { x: 50, y: 42 };
+    drawCoverImage(ctx, bgImg, W, H, pos.x / 100, pos.y / 100);
   } else {
     const grad = ctx.createLinearGradient(0, 0, W, H);
     grad.addColorStop(0, `hsl(${hue} 36% 16%)`);
@@ -150,9 +176,8 @@ async function renderShareCardCanvas(canvas, profileData) {
   ctx.beginPath();
   ctx.arc(avX, avY, avR, 0, Math.PI * 2);
   ctx.clip();
-  const avImg = user.avatar ? await loadImageSafe(mediaUrl(user.avatar)) : null;
   if (avImg) {
-    ctx.drawImage(avImg, avX - avR, avY - avR, avR * 2, avR * 2);
+    drawCoverImage(ctx, avImg, avR * 2, avR * 2, 0.5, avX - avR, avY - avR);
   } else {
     ctx.fillStyle = "rgba(255,255,255,0.14)";
     ctx.fillRect(avX - avR, avY - avR, avR * 2, avR * 2);

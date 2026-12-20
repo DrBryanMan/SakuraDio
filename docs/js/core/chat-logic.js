@@ -411,3 +411,36 @@ export function formatGuestCooldownRemaining(nextChangeMs, nowMs = Date.now()) {
   if (hours > 0) return `${hours} год`;
   return `${mins} хв`;
 }
+
+/** Combined SakuraDio chat reaction emoji palette (all 18 approved emojis). */
+export const CHAT_REACTION_EMOJIS = Object.freeze([
+  "🌸",
+  "🔥",
+  "❤️",
+  "💜",
+  "😂",
+  "😭",
+  "👍",
+  "👏",
+  "😮",
+  "🤯",
+  "😢",
+  "👀",
+  "💀",
+  "🫡",
+  "⚡",
+  "🎉",
+  "🎧",
+  "🎶",
+]);
+
+/** Format hover tooltip for a chat reaction pill showing who reacted. */
+export function formatReactionTooltip(reaction) {
+  if (!reaction || typeof reaction !== "object") return "";
+  const nicks = Array.isArray(reaction.nicks) ? reaction.nicks.filter(Boolean) : [];
+  const total = Number(reaction.count || nicks.length || 0);
+  if (!nicks.length) return reaction.isMine ? "Прибрати реакцію" : "Додати реакцію";
+  const extra = Math.max(0, total - nicks.length);
+  const names = extra > 0 ? `${nicks.join(", ")} та ще ${extra}` : nicks.join(", ");
+  return `${reaction.emoji} ${names}`;
+}

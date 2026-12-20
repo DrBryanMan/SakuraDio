@@ -8,6 +8,7 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import PlainTextResponse
 from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -1657,3 +1658,251 @@ async def admin_update_levels_config(body: LevelsConfigRequest) -> dict:
         "config": saved,
         "xpWeights": XP_WEIGHTS,
     }
+
+
+@router.get("/admin/logs")
+async def admin_get_logs(
+    level: str = Query(default="ALL"),
+    q: str = Query(default=""),
+    limit: int = Query(default=200, ge=1, le=1000),
+    sinceId: int = Query(default=0, ge=0),
+) -> dict:
+    from backend.config import settings
+    from backend.services.live_stream import live_stream_hub
+    from backend.services.logs import log_service
+
+    data = log_service.query(level=level, q=q, limit=limit, since_id=sinceId)
+    db_url = settings.database_url.split("://", 1)[0] if "://" in settings.database_url else "unknown"
+    data["system"] = {
+        "poolSize": radio_engine.pool_size,
+        "listenersCount": radio_engine.listeners_count,
+        "liveStreamEnabled": bool(settings.live_stream_enabled),
+        "liveStreamListeners": live_stream_hub.listeners_count,
+        "ffmpegAvailable": live_stream_hub.ffmpeg_available(),
+        "dbDialect": db_url,
+        "logLevel": settings.log_level,
+    }
+    return {"ok": True, **data}
+
+
+@router.delete("/admin/logs")
+async def admin_clear_logs() -> dict:
+    from backend.services.logs import log_service
+
+    cleared = log_service.clear()
+    return {"ok": True, "cleared": cleared}
+
+
+@router.post("/admin/logs/test-telegram")
+async def admin_test_logs_telegram() -> dict:
+    from backend.services.logs import log_service
+
+    res = await log_service.send_test_telegram()
+    if not res.get("ok"):
+        raise HTTPException(
+            status_code=502,
+            detail=res.get("error") or "Не вдалося надіслати тестове повідомлення у Telegram",
+        )
+    return {"ok": True}
+
+
+@router.get("/admin/logs/export")
+async def admin_export_logs(
+    level: str = Query(default="ALL"),
+    q: str = Query(default=""),
+) -> PlainTextResponse:
+    from backend.services.logs import log_service
+
+    body = log_service.export_text(level=level, q=q)
+    return PlainTextResponse(
+        content=body,
+        media_type="text/plain; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="sakuradio.log"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+# ── Admin YTM Match Audit (metadata + optional chromagram audio check) ───────
+
+
+@router.get("/admin/ytm-audit/status")
+async def admin_ytm_audit_status() -> dict:
+    from backend.services.ytm_audit import ytm_audit_runner
+
+    return {"ok": True, **ytm_audit_runner.get_status()}
+
+
+@router.post("/admin/ytm-audit/start")
+async def admin_ytm_audit_start(body: dict[str, Any] | None = None) -> dict:
+    from backend.db.database import async_session_factory
+    from backend.services.ytm_audit import ytm_audit_runner
+
+    payload = body or {}
+    try:
+        limit = max(0, min(int(payload.get("limit") or 0), 2000))
+    except (TypeError, ValueError):
+        limit = 0
+    anime = str(payload.get("anime") or "").strip()[:120]
+    audio = bool(payload.get("audio", False))
+    try:
+        audio_threshold = max(0.2, min(0.95, float(payload.get("audioThreshold") or 0.58)))
+    except (TypeError, ValueError):
+        audio_threshold = 0.58
+    suggest = bool(payload.get("suggest", True))
+    force = bool(payload.get("force", False))
+
+    try:
+        res = await ytm_audit_runner.start(
+            async_session_factory,
+            limit=limit,
+            anime=anime,
+            audio=audio,
+            audio_threshold=audio_threshold,
+            suggest=suggest,
+            force=force,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"ok": True, **res}
+
+
+@router.post("/admin/ytm-audit/stop")
+async def admin_ytm_audit_stop() -> dict:
+    from backend.services.ytm_audit import ytm_audit_runner
+
+    return {"ok": True, "stopRequested": ytm_audit_runner.request_stop()}
+
+
+@router.post("/admin/ytm-audit/apply")
+async def admin_ytm_audit_apply(
+    body: dict[str, Any],
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    from backend.services.ytm_audit import ytm_audit_runner, ytm_verified_store
+
+    track_id = str(body.get("trackId") or "").strip()
+    video_id = extract_video_id(str(body.get("videoId") or ""))
+    if not track_id or not video_id:
+        raise HTTPException(status_code=400, detail="Потрібні коректні trackId та videoId")
+
+    track = await session.get(Track, track_id)
+    if not track:
+        raise HTTPException(status_code=404, detail="Трек не знайдено")
+
+    if track.ytm_video_id:
+        ytm_service.invalidate_stream(track.ytm_video_id)
+    ytm_service.invalidate_stream(video_id)
+    track.ytm_video_id = video_id
+    track.link_youtube_music = ytm_watch_url(video_id)
+    track.ytm_status = "resolved"
+    await session.commit()
+    removed = ytm_audit_runner.remove_item(track_id) or {}
+    ytm_verified_store.mark_verified(
+        track_id,
+        video_id,
+        source="replaced",
+        meta_score=removed.get("suggestedScore"),
+        audio_score=removed.get("suggestedAudioScore"),
+        audio_checked=removed.get("suggestedAudioScore") is not None,
+    )
+    await radio_engine.on_catalog_changed(f"ytm audit replaced {track_id}")
+    return {"ok": True, "trackId": track_id, "videoId": video_id}
+
+
+@router.post("/admin/ytm-audit/apply-all")
+async def admin_ytm_audit_apply_all(
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    from backend.services.ytm_audit import ytm_audit_runner, ytm_verified_store
+
+    candidates = ytm_audit_runner.get_items_with_suggestions()
+    applied = 0
+    for item in candidates:
+        tid = str(item.get("trackId") or "").strip()
+        vid = extract_video_id(str(item.get("suggestedVideoId") or ""))
+        if not tid or not vid:
+            continue
+        track = await session.get(Track, tid)
+        if track is None:
+            continue
+        if track.ytm_video_id:
+            ytm_service.invalidate_stream(track.ytm_video_id)
+        ytm_service.invalidate_stream(vid)
+        track.ytm_video_id = vid
+        track.link_youtube_music = ytm_watch_url(vid)
+        track.ytm_status = "resolved"
+        ytm_audit_runner.remove_item(tid)
+        ytm_verified_store.mark_verified(
+            tid,
+            vid,
+            source="replaced",
+            meta_score=item.get("suggestedScore"),
+            audio_score=item.get("suggestedAudioScore"),
+            audio_checked=item.get("suggestedAudioScore") is not None,
+            save=False,
+        )
+        applied += 1
+
+    if applied:
+        ytm_verified_store.flush()
+        await session.commit()
+        await radio_engine.on_catalog_changed(f"ytm audit apply-all ({applied} tracks)")
+    return {"ok": True, "applied": applied}
+
+
+@router.post("/admin/ytm-audit/mark-not-found")
+async def admin_ytm_audit_mark_not_found(
+    body: dict[str, Any],
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    from backend.services.ytm_audit import ytm_audit_runner, ytm_verified_store
+
+    track_id = str(body.get("trackId") or "").strip()
+    if not track_id:
+        raise HTTPException(status_code=400, detail="Потрібен trackId")
+
+    track = await session.get(Track, track_id)
+    if not track:
+        raise HTTPException(status_code=404, detail="Трек не знайдено")
+
+    if track.ytm_video_id:
+        ytm_service.invalidate_stream(track.ytm_video_id)
+    track.ytm_video_id = None
+    track.link_youtube_music = None
+    track.ytm_status = "not_found"
+    await session.commit()
+    ytm_audit_runner.remove_item(track_id)
+    ytm_verified_store.unmark(track_id)
+    await radio_engine.on_catalog_changed(f"ytm audit marked not_found {track_id}")
+    return {"ok": True, "trackId": track_id}
+
+
+@router.post("/admin/ytm-audit/dismiss")
+async def admin_ytm_audit_dismiss(
+    body: dict[str, Any],
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    from backend.services.ytm_audit import ytm_audit_runner, ytm_verified_store
+
+    track_id = str(body.get("trackId") or "").strip()
+    source = str(body.get("source") or "dismissed").strip()
+    if source not in {"dismissed", "manual"}:
+        source = "dismissed"
+    removed = ytm_audit_runner.remove_item(track_id)
+    # Persist current binding so repeated audits skip this admin-approved track until its videoId changes
+    if track_id:
+        track = await session.get(Track, track_id)
+        vid = (track.ytm_video_id if track else None) or (removed.get("currentVideoId") if removed else None)
+        if vid:
+            ytm_verified_store.mark_verified(track_id, vid, source=source)
+    return {"ok": True, "removed": removed is not None}
+
+
+@router.delete("/admin/ytm-audit/verified")
+async def admin_ytm_audit_clear_verified() -> dict:
+    from backend.services.ytm_audit import ytm_verified_store
+
+    cleared = ytm_verified_store.clear()
+    return {"ok": True, "cleared": cleared}

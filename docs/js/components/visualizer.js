@@ -1,10 +1,11 @@
 /**
- * Real Web Audio FFT & Time-Domain Visualizer mounted in SakuraDio's persistent player bar.
+ * Real Web Audio FFT & Time-Domain Visualizer mounted in sakuradio.'s persistent player bar.
  * Supports all 6 placements (center, backdrop, bottom-edge, progress-edge, cover-halo, crown)
  * and 8 styles via the shared Canvas 2D engine, gated to Premium & Admin users (default center+bars for others).
  */
 
 import { getAudioGraph } from "../core/audio.js";
+import { sampleDraw } from "../core/diagnostics.js";
 import { getAccentHue, getEffectiveScheme, onThemeChange } from "../core/theme.js";
 import { getPremiumTierRank, store, subscribe } from "../core/store.js";
 import {
@@ -194,6 +195,7 @@ export function mountPlayerVisualizer({ barEl, surfaceEl, centerSlot, bgSlot, cr
     const target = getActiveTarget();
     if (!target.ctx || target.w <= 0 || target.h <= 0) return;
     const playing = isLiveAudioPlaying();
+    const start = performance.now();
     drawVisualizerFrame(target.ctx, target.w, target.h, target.dpr, {
       placement: config.placement,
       style: config.style,
@@ -209,6 +211,7 @@ export function mountPlayerVisualizer({ barEl, surfaceEl, centerSlot, bgSlot, cr
       canvas: target.canvas,
     });
     syncCoverPulse(playing);
+    sampleDraw("Візуалізатор", start);
   };
 
   const stopLoop = () => {

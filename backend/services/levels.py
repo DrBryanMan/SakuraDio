@@ -243,4 +243,5 @@ async def compute_user_level_info(
     total_xp = sum(breakdown.values())
     info = compute_level_from_xp(total_xp, config=config)
     info["breakdown"] = breakdown
+    info["weights"] = dict(XP_WEIGHTS)
     return info

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import event
 
-from backend.db.models import Anime, RequestLog
+from backend.db.models import Anime, ListenLog, PlayLog, RequestLog, User
 from backend.services.catalog import upsert_anime_track
 
 
@@ -18,6 +21,171 @@ class FakeWS:
 
     async def close(self) -> None:
         pass
+
+
+@pytest.mark.asyncio
+async def test_slow_socket_does_not_hold_up_other_recipients(test_env, monkeypatch):
+    radio = test_env["radio"]
+    monkeypatch.setattr("backend.services.radio.WS_SEND_TIMEOUT", 0.2)
+    delivered = asyncio.Event()
+
+    class Slow(FakeWS):
+        async def send_json(self, payload):
+            await asyncio.Event().wait()
+
+    class Fast(FakeWS):
+        async def send_json(self, payload):
+            delivered.set()
+            await super().send_json(payload)
+
+    slow, fast = Slow(), Fast()
+    radio._clients.update({slow: {"clientId": "a"}, fast: {"clientId": "b"}})
+    task = asyncio.create_task(radio.broadcast_event("first"))
+    await asyncio.wait_for(delivered.wait(), 1)
+    assert slow in radio._clients
+    await asyncio.wait_for(task, 1)
+    assert slow not in radio._clients
+    await radio.broadcast_event("second")
+    assert [item["message"] for item in fast.sent] == ["first", "second"]
+    await radio.unregister_ws(slow)
+    assert fast.sent[-1]["type"] == "room_users"
+    assert fast.sent[-1]["listenersCount"] == 1
+
+
+@pytest.mark.asyncio
+async def test_broadcast_and_direct_replies_share_socket_lock(test_env):
+    radio = test_env["radio"]
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class Ordered(FakeWS):
+        async def send_json(self, payload):
+            if payload["type"] == "event":
+                entered.set()
+                await release.wait()
+            await super().send_json(payload)
+
+    ws = Ordered()
+    radio._clients[ws] = {"clientId": "one", "clientIp": "127.0.0.1"}
+    first = asyncio.create_task(radio.broadcast_event("a"))
+    await asyncio.wait_for(entered.wait(), 1)
+    second = asyncio.create_task(radio.handle_ws_message(ws, {"type": "ping"}))
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(first, second)
+    assert [m["type"] for m in ws.sent] == ["event", "pong"]
+
+
+@pytest.mark.asyncio
+async def test_stats_cache_commit_and_rollback(test_env):
+    from backend.services.stats import get_full_stats
+
+    sf = test_env["session_factory"]
+    async with sf() as session:
+        initial = await get_full_stats(session)
+    async with sf() as session:
+        assert await get_full_stats(session) is initial
+    async with sf() as session:
+        session.add(RequestLog(track_title="Song", anime_title="Show", artist_display="Band", nick="Guest"))
+        await session.flush()
+        assert (await get_full_stats(session))["totalOrders"] == 1
+        await session.rollback()
+    async with sf() as session:
+        assert (await get_full_stats(session))["totalOrders"] == 0
+        session.add(RequestLog(track_title="Song", anime_title="Show", artist_display="Band", nick="Guest"))
+        await session.commit()
+    async with sf() as session:
+        assert (await get_full_stats(session))["totalOrders"] == 1
+
+
+@pytest.mark.asyncio
+async def test_broadcast_reads_state_once_and_keeps_votes_personal(test_env):
+    sf = test_env["session_factory"]
+    radio = test_env["radio"]
+    async with sf() as session:
+        anime = Anime(title="Broadcast")
+        user = User(username="Listener", username_normalized="listener")
+        session.add_all([anime, user])
+        await session.flush()
+        track, _ = await upsert_anime_track(session, anime_id=anime.id, title="Song", primary_artist="Band")
+        await session.commit()
+
+    await radio.request_track(client_id="guest-client", client_ip="10.1.1.1", track_id=track.id, nick="Guest")
+    await radio.request_track(client_id="user-client", client_ip="10.1.1.2", track_id=track.id,
+                              nick=user.username, user_id=user.id)
+    sockets = [FakeWS() for _ in range(10)]
+    radio._clients[sockets[0]] = {"clientId": "guest-client"}
+    engine = sf.kw["bind"].sync_engine
+    statements = []
+
+    def count_sql(conn, cursor, statement, *args):
+        statements.append(statement)
+
+    await radio.build_state_payload()  # compare broadcasts with the same warm cache
+    event.listen(engine, "before_cursor_execute", count_sql)
+    try:
+        await radio.broadcast_state()
+        single = len(statements)
+        statements.clear()
+        for i, ws in enumerate(sockets[1:], 1):
+            radio._clients[ws] = {"clientId": f"device-{i}", "userId": user.id if i == 1 else None}
+        await radio.broadcast_state()
+        assert len(statements) == single > 0
+        expected = [{"Guest"}, {"Listener"}] + [set() for _ in sockets[2:]]
+        for i, ws in enumerate(sockets):
+            votes = ws.sent[-1]["queue"][0]["votes"]
+            assert {v["nick"] for v in votes if v["isMine"]} == expected[i]
+            assert all(set(v) == {"nick", "username", "isMine", "weight", "isBlossom"} for v in votes)
+    finally:
+        event.remove(engine, "before_cursor_execute", count_sql)
+        radio._clients.clear()
+
+
+@pytest.mark.asyncio
+async def test_leaderboard_guest_orders_and_listens_after_track_deletion(test_env):
+    radio = test_env["radio"]
+    client = test_env["client"]
+    async with test_env["session_factory"]() as session:
+        user = User(username="Listener", username_normalized="listener")
+        song = dict(track_title="Removed", artist_display="Band", anime_title="Show")
+        play = PlayLog(**song, requested_by="Guest")
+        session.add_all([user, play, RequestLog(**song, nick="Guest", event_type="order")])
+        await session.flush()
+        session.add(ListenLog(play_log_id=play.id, user_id=user.id, track_id=None))
+        await session.commit()
+    radio._clients[FakeWS()] = {"userId": user.id, "listening": True}
+    radio._clients[FakeWS()] = {"userId": user.id, "listening": False}
+    lb = (await client.get("/api/users")).json()
+    assert lb["summary"]["totalOrders"] == lb["summary"]["totalListens"] == 1
+    assert lb["items"][0]["ordersCount"] == 0
+    assert lb["items"][0]["presence"] == "listening"
+    profile = (await client.get("/api/users/Listener")).json()
+    assert profile["stats"]["listensCount"] == 1
+    assert profile["stats"]["totalListenSeconds"] == 0
+    stats = (await client.get("/api/stats")).json()
+    assert stats["totalPlayedOrders"] == stats["totalListens"] == 1
+    assert stats["tracks"] == []
+    assert stats["animes"][0]["requesters"][0]["nick"] == "Guest"
+
+
+@pytest.mark.asyncio
+async def test_stats_merge_requesters_across_batches(test_env):
+    async with test_env["session_factory"]() as session:
+        anime = Anime(title="Series")
+        session.add(anime)
+        await session.flush()
+        track, _ = await upsert_anime_track(session, anime_id=anime.id, title="Song", primary_artist="Band")
+        await session.execute(
+            RequestLog.__table__.insert(),
+            [dict(track_id=track.id, anime_id=anime.id, track_title="Song", artist_display="Band",
+                  anime_title="Series", nick="Guest", event_type="vote") for _ in range(600)],
+        )
+        await session.commit()
+    stats = (await test_env["client"].get("/api/stats")).json()
+    assert stats["totalOrders"] == 600
+    for group in ("tracks", "animes"):
+        assert stats[group][0]["totalRequests"] == 600
+        assert stats[group][0]["requesters"][0]["count"] == 600
 
 
 @pytest.mark.asyncio

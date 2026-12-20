@@ -7,6 +7,7 @@ import { formatGuestCooldownRemaining } from "../core/chat-logic.js";
 import { getDisplayNick, getServerNowMs, store } from "../core/store.js";
 import { getTrackAvailability } from "../core/catalog-logic.js";
 import { wsRequestTrack } from "../core/ws.js";
+import { resolveBlossomVote } from "../core/vote-preference.js";
 import { showToast } from "./toast.js";
 import { openFluentDialog } from "./dialog.js";
 import { openAuthDialog } from "./auth-dialog.js";
@@ -45,8 +46,9 @@ export async function chooseQueueVote(track, { support = false } = {}) {
     const nick = getDisplayNick().trim() || t.common.anonymous;
     const balance = Number(store.session.user?.blossomBalance || 0);
     const send = (blossom) => wsRequestTrack({ trackId: track.id, nick, blossom });
-    if (!store.session.user || balance < 1) {
-      send(false);
+    const automaticVote = resolveBlossomVote(store.session.user);
+    if (automaticVote !== null) {
+      send(automaticVote);
       orderDialogBusy = false;
       return;
     }
@@ -168,6 +170,7 @@ export async function openOrderDialog(track) {
     });
     const blossomInput = h("input", {
       type: "checkbox",
+      checked: resolveBlossomVote(signedInUser) === true,
       disabled: !signedInUser || Number(signedInUser?.blossomBalance || 0) < 1,
     });
     const blossomField = signedInUser

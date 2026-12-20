@@ -381,7 +381,7 @@ export async function openPiPPlayer() {
 
   pipWin = win;
   const doc = win.document;
-  doc.title = "SakuraDio — Міні-плеєр";
+  doc.title = "sakuradio. — Міні-плеєр";
 
   const styleEl = doc.createElement("style");
   const applyStyle = () => {
@@ -436,7 +436,7 @@ export async function openPiPPlayer() {
   const returnBtn = doc.createElement("button");
   returnBtn.type = "button";
   returnBtn.className = "pip-top-btn";
-  returnBtn.title = "Повернутися у вкладку SakuraDio";
+  returnBtn.title = "Повернутися у вкладку sakuradio.";
   const returnIcon = doc.createElement("span");
   setSvgIcon(returnIcon, "open", 12);
   returnBtn.append(doc.createTextNode("У вкладку"), returnIcon);
@@ -589,7 +589,7 @@ export async function openPiPPlayer() {
     titleEl.textContent = cur?.title || (isPersonal ? "Особистий потік порожній" : "Етер на паузі");
     subEl.textContent = cur
       ? [cur.artistDisplay, cur.animeTitle].filter(Boolean).join(" · ")
-      : "SakuraDio";
+      : "sakuradio.";
 
     const nextPoster = cur?.animePoster ? mediaUrl(cur.animePoster) : "";
     if (nextPoster !== lastPosterSrc) {

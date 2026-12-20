@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from collections import defaultdict
+from functools import wraps
+from weakref import WeakKeyDictionary
 from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import delete, desc, func, select
+from sqlalchemy import delete, desc, event, func, select
+from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,7 +20,39 @@ from backend.db.models import Anime, ListenLog, PlayLog, RequestLog, User, utcno
 
 MAX_RECENT_REQUESTS = 10
 MAX_RECENT_PLAYS = 12
+STATS_BATCH_SIZE = 512
 QUEUE_ACTION_EVENTS = ("order", "vote")
+
+# Two public aggregates per database. Never cache results from a caller's transaction.
+_stats_cache = WeakKeyDictionary()
+_stats_locks = WeakKeyDictionary()
+STATS_TTL_SECONDS = 5.0
+
+
+@event.listens_for(Session, "after_commit")
+def _invalidate_stats(session):
+    if not session.in_nested_transaction() and session.bind is not None:
+        _stats_cache.pop(session.bind.engine, None)
+
+
+def _cached_stats(load):
+    @wraps(load)
+    async def read(session: AsyncSession):
+        if session.in_transaction():
+            return await load(session)
+        engine = session.get_bind().engine
+        locks = _stats_locks.setdefault(engine, {})
+        async with locks.setdefault(load, asyncio.Lock()):
+            # A commit drops the entire dictionary. An older in-flight reader
+            # can only publish to its detached dictionary after invalidation.
+            cache = _stats_cache.setdefault(engine, {})
+            entry = cache.get(load)
+            if entry and time.monotonic() < entry[0]:
+                return entry[1]
+            data = await load(session)
+            cache[load] = (time.monotonic() + STATS_TTL_SECONDS, data)
+            return data
+    return read
 
 
 def _dt_to_ms(dt: datetime | None) -> int:
@@ -225,6 +262,7 @@ async def backfill_legacy_order_events(session: AsyncSession) -> int:
     return updated
 
 
+@_cached_stats
 async def get_state_stats_summary(session: AsyncSession) -> dict[str, Any]:
     """Build lightweight stats block included in WebSocket `state` messages."""
     recent_req_rows = (
@@ -356,151 +394,124 @@ async def get_state_stats_summary(session: AsyncSession) -> dict[str, Any]:
     }
 
 
+@_cached_stats
 async def get_full_stats(session: AsyncSession) -> dict[str, Any]:
     """Return full aggregated non-random statistics for /api/stats (tracks, animes, top requesters)."""
     summary = await get_state_stats_summary(session)
 
-    vote_rows = (
-        await session.execute(
-            select(RequestLog)
-            .where(RequestLog.event_type.in_(QUEUE_ACTION_EVENTS))
-            .order_by(desc(RequestLog.requested_at))
-        )
-    ).scalars().all()
-
     # Non-random play counts per track & anime
-    played_track_rows = (
-        await session.execute(
-            select(PlayLog.track_id, func.count(PlayLog.id))
-            .where(PlayLog.requested_by.is_not(None), PlayLog.track_id.is_not(None))
-            .group_by(PlayLog.track_id)
-        )
-    ).all()
-    track_play_counts = {str(tid): int(cnt) for tid, cnt in played_track_rows if tid}
+    track_play_counts = summary["trackPlayCounts"]
 
     played_anime_rows = (
         await session.execute(
             select(PlayLog.anime_id, func.count(PlayLog.id))
-            .where(PlayLog.requested_by.is_not(None), PlayLog.anime_id.is_not(None))
+            .where(PlayLog.requested_by.is_not(None))
             .group_by(PlayLog.anime_id)
         )
     ).all()
     anime_play_counts = {str(aid): int(cnt) for aid, cnt in played_anime_rows if aid}
 
-    total_played_orders = int(
-        (
-            await session.execute(
-                select(func.count(PlayLog.id)).where(PlayLog.requested_by.is_not(None))
-            )
-        ).scalar_one()
-        or 0
-    )
+    # Include the NULL group (deleted tracks or releases with no anime) in totals.
+    total_played_orders = sum(cnt for _, cnt in played_anime_rows)
 
     # Non-random listening counts per track and total
     listen_track_rows = (
         await session.execute(
             select(ListenLog.track_id, func.count(ListenLog.id))
-            .where(ListenLog.track_id.is_not(None))
             .group_by(ListenLog.track_id)
         )
     ).all()
     track_listen_counts = {str(tid): int(cnt) for tid, cnt in listen_track_rows if tid}
 
-    total_listens = int(
-        (await session.execute(select(func.count(ListenLog.id)))).scalar_one() or 0
-    )
-
-    user_ids = {str(row.user_id) for row in vote_rows if row.user_id}
-    users_by_id: dict[str, User] = {}
-    if user_ids:
-        u_rows = (await session.execute(select(User).where(User.id.in_(user_ids)))).scalars().all()
-        users_by_id = {u.id: u for u in u_rows}
-
-    anime_ids = {str(row.anime_id) for row in vote_rows if row.anime_id}
-    posters_by_anime: dict[str, str | None] = {}
-    if anime_ids:
-        a_rows = (await session.execute(select(Anime).where(Anime.id.in_(anime_ids)))).scalars().all()
-        posters_by_anime = {a.id: a.poster for a in a_rows}
+    total_listens = sum(cnt for _, cnt in listen_track_rows)
 
     track_agg: dict[str, dict[str, Any]] = {}
     anime_agg: dict[str, dict[str, Any]] = {}
     track_req_map: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
     anime_req_map: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
 
-    for row in vote_rows:
-        ts_ms = _dt_to_ms(row.requested_at)
-        linked_user = users_by_id.get(str(row.user_id)) if row.user_id else None
-        if linked_user is not None:
-            req_key = f"u:{linked_user.id}"
-            nick_val = linked_user.username
-            username_val: str | None = linked_user.username
-            avatar_val: str | None = linked_user.avatar
-        else:
-            raw_nick = (row.nick or "Анонім").strip() or "Анонім"
-            req_key = f"g:{raw_nick.lower()}"
-            nick_val = raw_nick
-            username_val = None
-            avatar_val = None
+    # Read history in batches without retaining every ORM object or building large IN lists.
+    vote_rows = await session.stream(
+        select(
+            RequestLog.requested_at, RequestLog.track_id, RequestLog.track_title,
+            RequestLog.artist_display, RequestLog.anime_id, RequestLog.anime_title, RequestLog.nick,
+            User.id.label("user_id"), User.username, User.avatar, Anime.poster,
+        )
+        .select_from(RequestLog)
+        .outerjoin(User, User.id == RequestLog.user_id)
+        .outerjoin(Anime, Anime.id == RequestLog.anime_id)
+        .where(RequestLog.event_type.in_(QUEUE_ACTION_EVENTS))
+        .order_by(desc(RequestLog.requested_at))
+        .execution_options(yield_per=STATS_BATCH_SIZE)
+    )
+    total_orders = 0
+    # Newest first: the first occurrence supplies the latest metadata and timestamp.
+    async for batch in vote_rows.partitions(STATS_BATCH_SIZE):
+        for (
+            requested_at, tid, title, artist, anime_id, anime_title, nick,
+            user_id, username_val, avatar_val, anime_poster,
+        ) in batch:
+            total_orders += 1
+            ts_ms = _dt_to_ms(requested_at)
+            if user_id:
+                req_key = f"u:{user_id}"
+                nick_val = username_val
+            else:
+                raw_nick = (nick or "Анонім").strip() or "Анонім"
+                req_key = f"g:{raw_nick.lower()}"
+                nick_val = raw_nick
 
-        aid_str = str(row.anime_id) if row.anime_id else None
-        anime_poster = posters_by_anime.get(aid_str) if aid_str else None
+            if tid:
+                if tid not in track_agg:
+                    track_agg[tid] = {
+                        "trackId": tid,
+                        "title": title,
+                        "artist": artist,
+                        "animeId": anime_id,
+                        "animeTitle": anime_title,
+                        "animePoster": anime_poster,
+                        "totalRequests": 0,
+                        "totalPlays": track_play_counts.get(tid, 0),
+                        "totalListens": track_listen_counts.get(tid, 0),
+                        "lastRequestedAt": ts_ms,
+                    }
+                track_agg[tid]["totalRequests"] += 1
 
-        if row.track_id:
-            tid = str(row.track_id)
-            if tid not in track_agg:
-                track_agg[tid] = {
-                    "trackId": tid,
-                    "title": row.track_title,
-                    "artist": row.artist_display,
-                    "animeId": row.anime_id,
-                    "animeTitle": row.anime_title,
+                req_entry = track_req_map[tid].get(req_key)
+                if req_entry is None:
+                    req_entry = {
+                        "nick": nick_val,
+                        "username": username_val,
+                        "avatar": avatar_val,
+                        "count": 0,
+                        "lastRequestedAt": ts_ms,
+                    }
+                    track_req_map[tid][req_key] = req_entry
+                req_entry["count"] += 1
+
+            anime_key = anime_id or anime_title or "unknown"
+            if anime_key not in anime_agg:
+                anime_agg[anime_key] = {
+                    "animeId": anime_id,
+                    "animeTitle": anime_title,
                     "animePoster": anime_poster,
                     "totalRequests": 0,
-                    "totalPlays": track_play_counts.get(tid, 0),
-                    "totalListens": track_listen_counts.get(tid, 0),
+                    "totalPlays": anime_play_counts.get(anime_id, 0),
                     "lastRequestedAt": ts_ms,
                 }
-            track_agg[tid]["totalRequests"] += 1
-            track_agg[tid]["lastRequestedAt"] = max(track_agg[tid]["lastRequestedAt"], ts_ms)
+            anime_agg[anime_key]["totalRequests"] += 1
 
-            req_entry = track_req_map[tid].get(req_key)
-            if req_entry is None:
-                req_entry = {
+            a_req = anime_req_map[anime_key].get(req_key)
+            if a_req is None:
+                a_req = {
                     "nick": nick_val,
                     "username": username_val,
                     "avatar": avatar_val,
                     "count": 0,
                     "lastRequestedAt": ts_ms,
                 }
-                track_req_map[tid][req_key] = req_entry
-            req_entry["count"] += 1
-            req_entry["lastRequestedAt"] = max(req_entry["lastRequestedAt"], ts_ms)
-
-        anime_key = str(row.anime_id or row.anime_title or "unknown")
-        if anime_key not in anime_agg:
-            anime_agg[anime_key] = {
-                "animeId": row.anime_id,
-                "animeTitle": row.anime_title,
-                "animePoster": anime_poster,
-                "totalRequests": 0,
-                "totalPlays": anime_play_counts.get(aid_str, 0) if aid_str else 0,
-                "lastRequestedAt": ts_ms,
-            }
-        anime_agg[anime_key]["totalRequests"] += 1
-        anime_agg[anime_key]["lastRequestedAt"] = max(anime_agg[anime_key]["lastRequestedAt"], ts_ms)
-
-        a_req = anime_req_map[anime_key].get(req_key)
-        if a_req is None:
-            a_req = {
-                "nick": nick_val,
-                "username": username_val,
-                "avatar": avatar_val,
-                "count": 0,
-                "lastRequestedAt": ts_ms,
-            }
-            anime_req_map[anime_key][req_key] = a_req
-        a_req["count"] += 1
-        a_req["lastRequestedAt"] = max(a_req["lastRequestedAt"], ts_ms)
+                anime_req_map[anime_key][req_key] = a_req
+            a_req["count"] += 1
 
     def _sort_requesters(req_dict: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         return sorted(
@@ -520,7 +531,7 @@ async def get_full_stats(session: AsyncSession) -> dict[str, Any]:
 
     return {
         **summary,
-        "totalOrders": len(vote_rows),
+        "totalOrders": total_orders,
         "totalPlayedOrders": total_played_orders,
         "totalListens": total_listens,
         "tracks": tracks_out,

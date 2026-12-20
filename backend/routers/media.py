@@ -224,22 +224,33 @@ async def stream_track_audio(
     _ensure_track_media_accessible(track, request)
     assert track is not None
 
+    local_path: Path | None = None
+    local_mime = ""
     if track.audio_file_id and track.audio_file:
-        path = audio_file_disk_path(track.audio_file)
-        if path.exists():
-            return _stream_local_audio(request, path, track.audio_file.mime)
+        cand = audio_file_disk_path(track.audio_file)
+        if cand.exists():
+            local_path = cand
+            local_mime = track.audio_file.mime
 
     video_id = track.ytm_video_id or extract_video_id(track.link_youtube_music)
-    if video_id and track.ytm_status != "not_found":
+    ytm_status = track.ytm_status
+    tv_audio = track.tv_audio
+    # Release DB connection back to pool BEFORE yt-dlp extraction or streaming begins.
+    await session.close()
+
+    if local_path is not None:
+        return _stream_local_audio(request, local_path, local_mime)
+
+    if video_id and ytm_status != "not_found":
         try:
             return await _proxy_ytm_stream(request, video_id, kind="audio")
         except HTTPException:
-            if track.tv_audio:
-                return await _proxy_amq_media(request, track.tv_audio, kind="audio")
+            if tv_audio:
+                return await _proxy_amq_media(request, tv_audio, kind="audio")
             raise
 
-    if track.tv_audio:
-        return await _proxy_amq_media(request, track.tv_audio, kind="audio")
+    if tv_audio:
+        return await _proxy_amq_media(request, tv_audio, kind="audio")
 
     if video_id:
         return await _proxy_ytm_stream(request, video_id, kind="audio")
@@ -263,25 +274,38 @@ async def stream_track_preview(
     _ensure_track_media_accessible(track, request)
     assert track is not None
 
-    if track.tv_audio:
-        try:
-            return await _proxy_amq_media(request, track.tv_audio, kind="audio")
-        except HTTPException:
-            pass
-
+    tv_audio = track.tv_audio
+    local_path: Path | None = None
+    local_mime = ""
     if track.audio_file_id and track.audio_file:
-        path = audio_file_disk_path(track.audio_file)
-        if path.exists():
-            return _stream_local_audio(request, path, track.audio_file.mime)
+        cand = audio_file_disk_path(track.audio_file)
+        if cand.exists():
+            local_path = cand
+            local_mime = track.audio_file.mime
 
     artist_names = [
         lnk.artist.name
         for lnk in sorted(track.artist_links or [], key=lambda x: x.position)
         if lnk.artist is not None
     ]
+    resolved_track_id = track.id
+    resolved_title = track.title
+    video_id = track.ytm_video_id or extract_video_id(track.link_youtube_music)
+    # Release DB connection immediately before external HTTP / yt-dlp / streaming I/O.
+    await session.close()
+
+    if tv_audio:
+        try:
+            return await _proxy_amq_media(request, tv_audio, kind="audio")
+        except HTTPException:
+            pass
+
+    if local_path is not None:
+        return _stream_local_audio(request, local_path, local_mime)
+
     ext_preview = await resolve_external_preview_url(
-        track.id,
-        title=track.title,
+        resolved_track_id,
+        title=resolved_title,
         artist_display=", ".join(artist_names),
     )
     if ext_preview and is_allowed_preview_url(ext_preview.get("url")):
@@ -294,7 +318,6 @@ async def stream_track_preview(
         except HTTPException:
             pass
 
-    video_id = track.ytm_video_id or extract_video_id(track.link_youtube_music)
     if video_id:
         return await _proxy_ytm_stream(request, video_id, kind="audio")
 
@@ -313,6 +336,7 @@ async def stream_track_video(
     assert track is not None
 
     video_id = track.ytm_clip_video_id or track.ytm_video_id or extract_video_id(track.link_youtube_music)
+    await session.close()
     if not video_id:
         raise HTTPException(status_code=404, detail="Для цього треку немає доступного відеопотоку")
 
@@ -330,10 +354,7 @@ async def _proxy_amq_media(request: Request, filename: str, *, kind: str = "vide
     if range_header:
         req_headers["Range"] = range_header
 
-    client = httpx.AsyncClient(
-        timeout=httpx.Timeout(connect=10.0, read=30.0, write=30.0, pool=10.0),
-        follow_redirects=True,
-    )
+    client = _get_shared_media_client()
 
     upstream_resp: httpx.Response | None = None
     last_status: int | None = None
@@ -353,7 +374,6 @@ async def _proxy_amq_media(request: Request, filename: str, *, kind: str = "vide
             continue
 
     if upstream_resp is None:
-        await client.aclose()
         detail = f"Не вдалося завантажити медіафайл ({last_status or 'CDN недоступний'})"
         raise HTTPException(status_code=502, detail=detail)
 
@@ -381,7 +401,6 @@ async def _proxy_amq_media(request: Request, filename: str, *, kind: str = "vide
             return
         finally:
             await upstream_resp.aclose()
-            await client.aclose()
 
     return StreamingResponse(
         _body_gen(),
@@ -403,22 +422,17 @@ async def _proxy_external_preview(request: Request, url: str, *, default_ct: str
     if range_header := request.headers.get("range"):
         req_headers["Range"] = range_header
 
-    client = httpx.AsyncClient(
-        timeout=httpx.Timeout(connect=8.0, read=20.0, write=20.0, pool=8.0),
-        follow_redirects=True,
-    )
+    client = _get_shared_media_client()
     try:
         req = client.build_request("GET", url, headers=req_headers)
         upstream_resp = await client.send(req, stream=True)
         if upstream_resp.status_code >= 400:
             code = upstream_resp.status_code
             await upstream_resp.aclose()
-            await client.aclose()
             raise HTTPException(status_code=502, detail=f"Помилка прев'ю ({code})")
     except HTTPException:
         raise
     except Exception as exc:
-        await client.aclose()
         logger.warning("External preview proxy error for %s: %s", url, exc)
         raise HTTPException(status_code=502, detail="Помилка завантаження прев'ю") from exc
 
@@ -440,7 +454,6 @@ async def _proxy_external_preview(request: Request, url: str, *, default_ct: str
             return
         finally:
             await upstream_resp.aclose()
-            await client.aclose()
 
     return StreamingResponse(
         _body_gen(),
@@ -467,6 +480,7 @@ async def stream_track_tv_video(
         chosen = track.tv_video_mq or track.tv_video_hq
     else:
         chosen = track.tv_video_hq or track.tv_video_mq
+    await session.close()
 
     if not chosen:
         raise HTTPException(status_code=404, detail="Для цього треку немає TV-size відео")
@@ -488,7 +502,9 @@ async def stream_audio_file(
         if payload is None:
             raise HTTPException(status_code=403, detail="Доступ лише для адміністратора")
     path = audio_file_disk_path(af)
-    return _stream_local_audio(request, path, af.mime)
+    mime = af.mime
+    await session.close()
+    return _stream_local_audio(request, path, mime)
 
 
 @router.get("/audio/ytm/preview/{video_id}")

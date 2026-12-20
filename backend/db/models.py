@@ -1,4 +1,4 @@
-"""SQLAlchemy 2.0 ORM models for SakuraDio."""
+"""SQLAlchemy 2.0 ORM models for sakuradio."""
 
 from __future__ import annotations
 
@@ -424,7 +424,8 @@ class User(Base):
     gender: Mapped[str | None] = mapped_column(String(16), nullable=True)  # male | female | None
     social_links_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     cover_preset: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    cover_layout: Mapped[str] = mapped_column(String(16), nullable=False, default="tall")  # classic | tall
+    cover_layout: Mapped[str] = mapped_column(String(16), nullable=False, default="tall")  # classic | tall | full
+    cover_position: Mapped[str | None] = mapped_column(String(16), nullable=True)  # e.g. "50% 26%"
     pinned_track_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("tracks.id", ondelete="SET NULL"), index=True, nullable=True
     )
@@ -438,6 +439,12 @@ class User(Base):
     hikka_token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     hikka_token_scopes: Mapped[str | None] = mapped_column(String(255), nullable=True)
     hikka_watchlist_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="ask")  # always | ask | never
+    telegram_chat_id: Mapped[str | None] = mapped_column(String(32), unique=True, index=True, nullable=True)
+    telegram_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    telegram_linked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    telegram_link_token: Mapped[str | None] = mapped_column(String(64), unique=True, index=True, nullable=True)
+    telegram_link_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    notification_prefs_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
@@ -446,6 +453,9 @@ class User(Base):
 
     favorites: Mapped[list[UserFavorite]] = relationship(
         "UserFavorite", back_populates="user", cascade="all, delete-orphan", passive_deletes=True
+    )
+    favorite_artists: Mapped[list[UserFavoriteArtist]] = relationship(
+        "UserFavoriteArtist", back_populates="user", cascade="all, delete-orphan", passive_deletes=True
     )
     playlists: Mapped[list[Playlist]] = relationship(
         "Playlist", back_populates="owner", cascade="all, delete-orphan", passive_deletes=True
@@ -537,6 +547,21 @@ class UserFavorite(Base):
     track: Mapped[Track] = relationship("Track")
 
 
+class UserFavoriteArtist(Base):
+    __tablename__ = "user_favorite_artists"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    artist_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("artists.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    user: Mapped[User] = relationship("User", back_populates="favorite_artists")
+    artist: Mapped[Artist] = relationship("Artist")
+
+
 class IgnoredAnime(Base):
     __tablename__ = "ignored_animes"
 
@@ -596,6 +621,8 @@ class ChatMessage(Base):
         String(36), ForeignKey("tracks.id", ondelete="SET NULL"), index=True, nullable=True
     )
     meta_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    pinned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, index=True, nullable=False
     )
@@ -603,6 +630,33 @@ class ChatMessage(Base):
     user: Mapped[User | None] = relationship("User")
     guest: Mapped[GuestProfile | None] = relationship("GuestProfile")
     track: Mapped[Track | None] = relationship("Track")
+    reactions: Mapped[list[ChatMessageReaction]] = relationship(
+        "ChatMessageReaction",
+        back_populates="message",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class ChatMessageReaction(Base):
+    __tablename__ = "chat_message_reactions"
+    __table_args__ = (
+        UniqueConstraint("message_id", "emoji", "reactor_key", name="uq_chat_msg_reaction"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    message_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("chat_messages.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    emoji: Mapped[str] = mapped_column(String(16), nullable=False)
+    reactor_key: Mapped[str] = mapped_column(String(72), nullable=False, index=True)
+    reactor_nick: Mapped[str] = mapped_column(String(32), nullable=False, default="Анонім")
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    message: Mapped[ChatMessage] = relationship("ChatMessage", back_populates="reactions")
 
 
 class Playlist(Base):

@@ -109,7 +109,7 @@ CUSTOM_HANDLERS: list[dict[str, str]] = [
     {"key": "five_ed_in_row", "label": "5 ендингів підряд без жодного OP"},
     {"key": "first_after_random", "label": "Перше замовлення після random (порожня черга)"},
     {"key": "op_ed_ost_same_day", "label": "OP, ED та OST за один день"},
-    {"key": "first_ever_track_order", "label": "Першим замовити трек у SakuraDio"},
+    {"key": "first_ever_track_order", "label": "Першим замовити трек у sakuradio."},
     {"key": "sole_night_listener", "label": "Єдиний слухач в етері після 03:00"},
     {"key": "five_favs_same_anime", "label": "5+ треків з одного аніме в «Обраному»"},
 ]

@@ -7,16 +7,25 @@ import { apiRequest } from "../core/api.js";
 import {
   applyMentionReplacement,
   canGroupChatMessages,
+  CHAT_REACTION_EMOJIS,
   diffChatMessageIds,
   filterRoomUsersForMention,
   findMentionContext,
+  formatReactionTooltip,
   isMessageMentioningUser,
   resolveOrderMessageLiveState,
   shouldShowEmptyMentionState,
   splitTextWithMentions,
 } from "../core/chat-logic.js";
 import { emit, getBlossomTierMeta, getDisplayNick, markChatActive, store, subscribe } from "../core/store.js";
-import { wsDeleteChatMessage, wsRequestTrack, wsSendChatMessage, wsUnvote } from "../core/ws.js";
+import {
+  wsDeleteChatMessage,
+  wsPinChatMessage,
+  wsRequestTrack,
+  wsSendChatMessage,
+  wsToggleChatReaction,
+  wsUnvote,
+} from "../core/ws.js";
 import { navigate, playlistRoute, profileRoute, routeHref } from "../core/router.js";
 import { formatTotalDuration } from "../core/playlist-logic.js";
 import { openAuthDialog } from "./auth-dialog.js";
@@ -105,6 +114,8 @@ export function mountChatWidget(
   let renderedIds = [];
   const renderedEls = new Map(); // msgId -> HTMLElement
   const orderCards = new Map(); // msgId -> { msg, footerEl }
+  const reactionHosts = new Map(); // msgId -> HTMLElement
+  let activeReactPickerMsgId = null;
   let unmounted = false;
 
   // Bootstrap chat history via HTTP if WS hasn't delivered it yet
@@ -113,10 +124,12 @@ export function mountChatWidget(
       .then((data) => {
         if (!store.chat.loaded && data) {
           store.chat.messages = Array.isArray(data.messages) ? data.messages : [];
+          store.chat.pinnedMessage = data.pinnedMessage || null;
           if (Array.isArray(data.roomUsers)) store.chat.roomUsers = data.roomUsers;
           store.chat.anonymousCount = Number(data.anonymousCount || 0);
           store.chat.loaded = true;
           emit("chat");
+          emit("chatPin");
           emit("roomUsers");
         }
       })
@@ -175,7 +188,151 @@ export function mountChatWidget(
     t.chat.newMessages,
   );
 
+  // Single floating emoji reaction picker popover (mounted inside nearest <dialog> if modal so top-layer never covers it)
+  const reactionPickerEl = h("div", {
+    class: "chat-react-popover",
+    role: "menu",
+    "aria-label": "Обрати реакцію",
+    hidden: true,
+  });
+  const pickerMountHost = container.closest?.("dialog") || document.body;
+  pickerMountHost.appendChild(reactionPickerEl);
+
+  const closeReactionPicker = () => {
+    activeReactPickerMsgId = null;
+    reactionPickerEl.hidden = true;
+  };
+
+  const openReactionPicker = (msgId, anchorBtn) => {
+    if (activeReactPickerMsgId === msgId && !reactionPickerEl.hidden) {
+      closeReactionPicker();
+      return;
+    }
+    activeReactPickerMsgId = msgId;
+    reactionPickerEl.replaceChildren(
+      ...CHAT_REACTION_EMOJIS.map((em) =>
+        h(
+          "button",
+          {
+            type: "button",
+            class: "chat-react-pick-btn",
+            title: `Реакція ${em}`,
+            onclick: (e) => {
+              e.stopPropagation();
+              closeReactionPicker();
+              wsToggleChatReaction(msgId, em);
+            },
+          },
+          em,
+        ),
+      ),
+    );
+    reactionPickerEl.hidden = false;
+    const rect = anchorBtn.getBoundingClientRect();
+    const popW = reactionPickerEl.offsetWidth || 228;
+    const popH = reactionPickerEl.offsetHeight || 112;
+    const left = Math.max(8, Math.min(window.innerWidth - popW - 8, rect.right - popW));
+    const top = rect.top - popH - 8 > 8 ? rect.top - popH - 8 : Math.min(window.innerHeight - popH - 8, rect.bottom + 8);
+    reactionPickerEl.style.left = `${Math.round(left)}px`;
+    reactionPickerEl.style.top = `${Math.round(top)}px`;
+  };
+
+  const onGlobalPointerDown = (e) => {
+    if (reactionPickerEl.hidden) return;
+    const target = e.target;
+    if (!(target instanceof Element)) return;
+    if (reactionPickerEl.contains(target) || target.closest(".chat-react-trigger")) return;
+    closeReactionPicker();
+  };
+  const onGlobalKeyDown = (e) => {
+    if (e.key === "Escape" && !reactionPickerEl.hidden) {
+      closeReactionPicker();
+    }
+  };
+  document.addEventListener("pointerdown", onGlobalPointerDown);
+  window.addEventListener("keydown", onGlobalKeyDown);
+
+  const renderReactionsRowContent = (msgId, reactions, hostEl) => {
+    const list = Array.isArray(reactions) ? reactions : [];
+    if (!list.length) {
+      hostEl.hidden = true;
+      hostEl.replaceChildren();
+      return;
+    }
+    hostEl.hidden = false;
+    hostEl.replaceChildren(
+      ...list.map((r) =>
+        h(
+          "button",
+          {
+            type: "button",
+            class: `chat-react-pill${r.isMine ? " is-mine" : ""}`,
+            title: formatReactionTooltip(r),
+            onclick: () => wsToggleChatReaction(msgId, r.emoji),
+          },
+          h("span", { class: "chat-react-em" }, r.emoji),
+          h("span", { class: "chat-react-cnt num" }, String(r.count || 0)),
+        ),
+      ),
+    );
+  };
+
+  const pinnedBarEl = h("div", { class: "chat-pinned-bar", hidden: true });
+  const renderPinnedBar = () => {
+    const pinned = store.chat.pinnedMessage;
+    if (!pinned) {
+      pinnedBarEl.hidden = true;
+      pinnedBarEl.replaceChildren();
+      return;
+    }
+    const previewText =
+      pinned.kind === "order" && pinned.order
+        ? `🎵 ${pinned.order.title}${pinned.order.artistDisplay ? ` — ${pinned.order.artistDisplay}` : ""}`
+        : pinned.kind === "playlist" && pinned.playlist
+        ? `📀 Плейлист: ${pinned.playlist.title}`
+        : pinned.text || "";
+
+    pinnedBarEl.hidden = false;
+    pinnedBarEl.replaceChildren(
+      h("span", { class: "chat-pinned-accent", "aria-hidden": "true" }),
+      h(
+        "button",
+        {
+          type: "button",
+          class: "chat-pinned-main",
+          title: "Перейти до закріпленого повідомлення",
+          onclick: () => {
+            const targetEl = renderedEls.get(pinned.id);
+            if (targetEl) {
+              targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+              targetEl.classList.remove("is-pin-flash");
+              void targetEl.offsetWidth;
+              targetEl.classList.add("is-pin-flash");
+              setTimeout(() => targetEl.classList.remove("is-pin-flash"), 950);
+            }
+          },
+        },
+        h("span", { class: "chat-pinned-label" }, icon("pin", "sm"), `Закріплено · ${pinned.nick}`),
+        h("span", { class: "chat-pinned-text truncate" }, previewText),
+      ),
+      store.session.isAdmin
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: "btn subtle icon-only sm chat-pinned-unpin",
+              title: "Відкріпити повідомлення",
+              "aria-label": "Відкріпити повідомлення",
+              onclick: () => wsPinChatMessage(pinned.id, false),
+            },
+            icon("x", "sm"),
+          )
+        : null,
+    );
+  };
+
   feedEl.addEventListener("scroll", () => {
+    if (!reactionPickerEl.hidden) closeReactionPicker();
     const gap = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight;
     isNearBottom = gap < 72;
     if (isNearBottom) {
@@ -482,6 +639,40 @@ export function mountChatWidget(
   };
 
   const renderMessageRow = (msg) => {
+    const reactBtn = h(
+      "button",
+      {
+        type: "button",
+        class: "btn subtle icon-only sm chat-msg-action chat-react-trigger",
+        title: "Додати реакцію",
+        "aria-label": "Додати реакцію",
+        onclick: (e) => {
+          e.stopPropagation();
+          openReactionPicker(msg.id, reactBtn);
+        },
+      },
+      icon("emojiAdd", "sm"),
+    );
+
+    const isPinnedMsg = Boolean(msg.isPinned || store.chat.pinnedMessage?.id === msg.id);
+    const pinBtn = store.session.isAdmin
+      ? h(
+          "button",
+          {
+            type: "button",
+            class: `btn subtle icon-only sm chat-msg-action${isPinnedMsg ? " is-pinned" : ""}`,
+            title: isPinnedMsg ? "Відкріпити повідомлення" : "Закріпити повідомлення",
+            "aria-label": isPinnedMsg ? "Відкріпити повідомлення" : "Закріпити повідомлення",
+            onclick: () => wsPinChatMessage(msg.id, !isPinnedMsg),
+          },
+          icon("pin", "sm"),
+        )
+      : null;
+
+    const reactionsRowEl = h("div", { class: "chat-reactions-row", hidden: true });
+    renderReactionsRowContent(msg.id, msg.reactions, reactionsRowEl);
+    reactionHosts.set(msg.id, reactionsRowEl);
+
     const canDelete = Boolean(store.session.isAdmin || msg.isMine);
     const deleteBtn = canDelete
       ? h(
@@ -539,7 +730,7 @@ export function mountChatWidget(
             renderAuthorName(msg.nick, msg.username),
             h("span", { class: "chat-order-verb" }, ` ${t.chat.orderBanner}`),
           ),
-          h("div", { class: "chat-msg-actions" }, replyMentionBtn, deleteBtn),
+          h("div", { class: "chat-msg-actions" }, reactBtn, replyMentionBtn, pinBtn, deleteBtn),
         ),
         h(
           "div",
@@ -568,6 +759,7 @@ export function mountChatWidget(
           ),
         ),
         footerEl,
+        reactionsRowEl,
         h("span", { class: "chat-msg-time num" }, formatClock(msg.createdAt)),
       );
     }
@@ -594,7 +786,7 @@ export function mountChatWidget(
             renderAuthorName(msg.nick, msg.username),
             h("span", { class: "chat-order-verb" }, ` ${t.chat.playlistBanner}`),
           ),
-          h("div", { class: "chat-msg-actions" }, replyMentionBtn, deleteBtn),
+          h("div", { class: "chat-msg-actions" }, reactBtn, replyMentionBtn, pinBtn, deleteBtn),
         ),
         h(
           "div",
@@ -624,7 +816,7 @@ export function mountChatWidget(
               "small",
               { class: "truncate" },
               `${pl.tracksCount || 0} трек. · ${formatTotalDuration(pl.totalDuration)}`,
-              pl.ownerUsername ? ` · @${pl.ownerUsername}` : pl.isOfficial ? " · SakuraDio" : "",
+              pl.ownerUsername ? ` · @${pl.ownerUsername}` : pl.isOfficial ? " · sakuradio." : "",
             ),
             pl.comment ? h("div", { class: "queue-note chat-order-note" }, pl.comment) : null,
           ),
@@ -639,6 +831,7 @@ export function mountChatWidget(
             "Відкрити плейлист",
           ),
         ),
+        reactionsRowEl,
         h("span", { class: "chat-msg-time num" }, formatClock(msg.createdAt)),
       );
     }
@@ -692,10 +885,12 @@ export function mountChatWidget(
               const tm = getBlossomTierMeta(msg.premiumTier);
               return tm ? tierBadge(tm, { compact: true, className: "chat-role-badge" }) : null;
             })(),
-            msg.role === "admin" ? h("span", { class: "badge accent chat-role-badge" }, "Адмін") : null),
-          h("div", { class: "chat-msg-actions" }, replyMentionBtn, deleteBtn),
+            msg.role === "admin" ? h("span", { class: "badge accent chat-role-badge" }, "Адмін") : null,
+            isPinnedMsg ? h("span", { class: "badge chat-role-badge chat-pinned-badge", title: "Закріплене повідомлення" }, icon("pin", "sm")) : null),
+          h("div", { class: "chat-msg-actions" }, reactBtn, replyMentionBtn, pinBtn, deleteBtn),
         ),
         h("p", { class: "chat-msg-text" }, ...textNodes),
+        reactionsRowEl,
       ),
       h("span", { class: "chat-msg-time num" }, formatClock(msg.createdAt)),
     );
@@ -1047,11 +1242,13 @@ export function mountChatWidget(
   const wrapper = h(
     "div",
     { class: `chat-widget is-${mode}` },
+    pinnedBarEl,
     h("div", { class: "chat-feed-wrap" }, feedEl, jumpBottomBtn),
     composerEl,
   );
 
   container.replaceChildren(wrapper);
+  renderPinnedBar();
   renderGuestBar();
   renderMessages();
   autoResizeInput();
@@ -1064,11 +1261,18 @@ export function mountChatWidget(
       }
       renderMessages(payload && payload.id ? payload : null);
     }),
+    subscribe("chatReactions", (payload) => {
+      if (!payload?.id) return;
+      const host = reactionHosts.get(payload.id);
+      if (host) renderReactionsRowContent(payload.id, payload.reactions, host);
+    }),
+    subscribe("chatPin", renderPinnedBar),
     subscribe("radio", refreshOrderCardsLive),
     subscribe("roomUsers", () => {
       if (isMentionOpen()) renderMentionPopover();
     }),
     subscribe("session", () => {
+      renderPinnedBar();
       renderGuestBar();
       renderedIds = [];
       renderMessages();
@@ -1079,9 +1283,14 @@ export function mountChatWidget(
   return {
     unmount() {
       unmounted = true;
+      closeReactionPicker();
+      reactionPickerEl.remove();
+      document.removeEventListener("pointerdown", onGlobalPointerDown);
+      window.removeEventListener("keydown", onGlobalKeyDown);
       unsubs.forEach((fn) => fn());
       renderedEls.clear();
       orderCards.clear();
+      reactionHosts.clear();
       markChatActive(false);
     },
     insertMention,

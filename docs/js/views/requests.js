@@ -1146,6 +1146,19 @@ export function mountRequestsView(container) {
 
   renderModeTabs();
   renderAnimePreview();
+
+  const presetParam = new URLSearchParams(window.location.search).get("preset");
+  if (presetParam === "reupload") {
+    activeMode = "songs";
+    songsGrid.hidden = false;
+    animesGrid.hidden = true;
+    renderModeTabs();
+    if (!noteInput.value.trim()) {
+      noteInput.value = "Перезалив битого треку: ";
+    }
+    queueMicrotask(() => titleInput.focus());
+  }
+
   const unsubSession = subscribe("session", () => {
     renderTabsAndList();
     renderAnimeTabsAndList();

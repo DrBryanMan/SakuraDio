@@ -64,7 +64,12 @@ let activeCleanup = null;
 let retryTimer = null;
 let retryCount = 0;
 let progressInterval = null;
+let beforePersonalAutoAdvance = null;
 const duckTokens = new Map();
+
+export function setBeforePersonalAutoAdvance(fn) {
+  beforePersonalAutoAdvance = typeof fn === "function" ? fn : null;
+}
 
 function getEffectiveDuckMultiplier() {
   if (duckTokens.size === 0) return 1;
@@ -1242,6 +1247,9 @@ export function initAudioPlayer() {
     });
     deck.el.addEventListener("ended", () => {
       if (!isPersonalStreamActive() || deck !== activeDeck) return;
+      if (typeof beforePersonalAutoAdvance === "function" && beforePersonalAutoAdvance()) {
+        return;
+      }
       personalNext({ manual: false });
     });
   }

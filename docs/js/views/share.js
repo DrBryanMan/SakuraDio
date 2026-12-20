@@ -255,7 +255,7 @@ const PLAYER_GUIDES = [
     name: "RadioDroid",
     tag: "Android",
     renderSteps: () => [
-      "Меню → Додати нову станцію → вкажи назву SakuraDio та URL потоку ",
+      "Меню → Додати нову станцію → вкажи назву sakuradio. та URL потоку ",
       h("code", { class: "share-code-inline" }, "/stream.mp3"),
       ".",
     ],
@@ -409,7 +409,7 @@ export function mountShareView(container) {
       src: embedUrl,
       width: String(preset.width),
       height: String(preset.height),
-      title: `Прев'ю віджета SakuraDio (${preset.title})`,
+      title: `Прев'ю віджета sakuradio. (${preset.title})`,
       allow: "autoplay",
       class: "share-preview-iframe",
       style: {
@@ -423,7 +423,7 @@ export function mountShareView(container) {
     const page = h(
       "div",
       { class: "share-view" },
-      // Standard SakuraDio page header
+      // Standard sakuradio. page header
       h(
         "header",
         { class: "page-head" },
@@ -434,7 +434,7 @@ export function mountShareView(container) {
           h(
             "p",
             null,
-            "Вбудуй живий плеєр SakuraDio на свій сайт чи в OBS, або підключи радіопотік у VLC, AIMP, foobar2000 та інші програвачі.",
+            "Вбудуй живий плеєр sakuradio. на свій сайт чи в OBS, або підключи радіопотік у VLC, AIMP, foobar2000 та інші програвачі.",
           ),
         ),
       ),

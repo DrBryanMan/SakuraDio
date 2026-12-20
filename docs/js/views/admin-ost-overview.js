@@ -198,6 +198,181 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
   const busyKeys = new Set();
   const busyThemeKeys = new Set();
 
+  // ── Live terminal progress console for single / batch / franchise imports ──
+  const termState = {
+    visible: false,
+    running: false,
+    stopRequested: false,
+    total: 0,
+    done: 0,
+    okCount: 0,
+    errCount: 0,
+    tracksAdded: 0,
+    lines: [], // capped at 400 entries
+  };
+  const termLinesHost = h("div", { class: "ost-term-body", role: "log", "aria-live": "polite" });
+  const termStatusEl = h("span", { class: "ost-term-status" }, "Готово");
+  const termProgressFill = h("div", { class: "ost-term-bar-fill" });
+  const termStopBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn danger sm",
+      hidden: true,
+      onclick: () => {
+        if (!termState.running) return;
+        termState.stopRequested = true;
+        termStopBtn.disabled = true;
+        termLog("Зупинка після завершення поточного тайтлу…", "warn");
+      },
+    },
+    "Зупинити",
+  );
+  const termCopyBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn subtle sm",
+      title: "Скопіювати лог термінала",
+      onclick: async () => {
+        const text = termState.lines.map((ln) => `[${ln.ts}] ${ln.text}`).join("\n");
+        try {
+          await navigator.clipboard.writeText(text);
+          showToast("Лог імпорту скопійовано", "ok");
+        } catch {
+          showToast("Не вдалося скопіювати лог", "err");
+        }
+      },
+    },
+    "Копіювати",
+  );
+  const termClearBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn subtle sm",
+      title: "Очистити термінал",
+      onclick: () => {
+        termState.lines = [];
+        termLinesHost.replaceChildren();
+        termSyncHeader();
+      },
+    },
+    "Очистити",
+  );
+  const termHideBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn subtle sm",
+      title: "Сховати вікно термінала",
+      onclick: () => {
+        termState.visible = false;
+        terminalEl.hidden = true;
+      },
+    },
+    "Сховати",
+  );
+  const termDotEl = h("span", { class: "ost-term-dot" });
+  const terminalEl = h(
+    "section",
+    { class: "ost-terminal", hidden: true },
+    h(
+      "div",
+      { class: "ost-term-head" },
+      h(
+        "div",
+        { class: "ost-term-title-group" },
+        termDotEl,
+        h("strong", null, "Термінал імпорту"),
+        termStatusEl,
+      ),
+      h("div", { class: "row-actions" }, termStopBtn, termCopyBtn, termClearBtn, termHideBtn),
+    ),
+    h("div", { class: "ost-term-bar" }, termProgressFill),
+    termLinesHost,
+  );
+
+  function termNowStr() {
+    try {
+      return new Date().toLocaleTimeString("uk-UA", { hour12: false });
+    } catch {
+      return "";
+    }
+  }
+
+  function termSyncHeader() {
+    terminalEl.hidden = !termState.visible;
+    termDotEl.className = `ost-term-dot${termState.running ? " is-running" : termState.errCount > 0 ? " is-err" : " is-ok"}`;
+    termStopBtn.hidden = !termState.running;
+    if (!termState.running) termStopBtn.disabled = false;
+    const pct = termState.total > 0 ? Math.round((termState.done / termState.total) * 100) : 0;
+    termProgressFill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+    if (termState.running) {
+      termStatusEl.textContent = `${termState.done}/${termState.total} (${pct}%) · +${termState.tracksAdded} треків${termState.errCount ? ` · помилок: ${termState.errCount}` : ""}`;
+    } else if (termState.total > 0) {
+      termStatusEl.textContent = `Завершено: ${termState.okCount}/${termState.total} тайтлів · +${termState.tracksAdded} треків${termState.errCount ? ` · помилок: ${termState.errCount}` : ""}`;
+    } else {
+      termStatusEl.textContent = "Готово";
+    }
+  }
+
+  function termLog(text, kind = "info") {
+    const ts = termNowStr();
+    const entry = { ts, text: String(text || ""), kind };
+    termState.lines.push(entry);
+    if (termState.lines.length > 400) {
+      termState.lines.shift();
+      if (termLinesHost.firstChild) termLinesHost.firstChild.remove();
+    }
+    const row = h(
+      "div",
+      { class: `ost-term-line is-${kind}` },
+      h("span", { class: "ost-term-ts" }, ts),
+      h("span", { class: "ost-term-txt" }, entry.text),
+    );
+    termLinesHost.appendChild(row);
+    termLinesHost.scrollTop = termLinesHost.scrollHeight;
+  }
+
+  function termBegin(total, label) {
+    termState.visible = true;
+    termState.running = true;
+    termState.stopRequested = false;
+    termState.total = Math.max(0, Number(total) || 0);
+    termState.done = 0;
+    termState.okCount = 0;
+    termState.errCount = 0;
+    termState.tracksAdded = 0;
+    if (termState.lines.length > 0) {
+      termLog("────────────────────────────────────────", "dim");
+    }
+    termLog(label, "head");
+    termSyncHeader();
+  }
+
+  function termLogImportedEntry(imp) {
+    const added = Number(imp?.tracksAdded || 0);
+    const updated = Number(imp?.tracksUpdated || 0);
+    const skipped = Number(imp?.tracksSkippedIgnored || 0);
+    const parts = [];
+    parts.push(imp?.animeCreated ? "створено тайтл" : "оновлено тайтл");
+    parts.push(`треків +${added}`);
+    if (updated) parts.push(`оновлено: ${updated}`);
+    if (skipped) parts.push(`пропущено ігнор.: ${skipped}`);
+    termLog(`  ✓ ${parts.join(" · ")}`, "ok");
+    const titles = Array.isArray(imp?.addedTrackTitles) ? imp.addedTrackTitles : [];
+    for (const trLabel of titles) {
+      termLog(`    + ${trLabel}`, "track");
+    }
+  }
+
+  function termFinish(extraMsg = null) {
+    termState.running = false;
+    if (extraMsg) termLog(extraMsg, termState.errCount > 0 ? "warn" : "head");
+    termSyncHeader();
+  }
+
   // Persistent DOM nodes inside host so search input keeps focus seamlessly
   const statusTabsEl = h("div", { class: "segmented ost-status-tabs", role: "tablist", "aria-label": "Фільтр статусу тайтлів" });
   const searchInput = h("input", {
@@ -393,20 +568,36 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
     if (busyKeys.has(key)) return;
     busyKeys.add(key);
     renderContent();
+    const label = item.displayTitle || item.title;
+    const standalone = !termState.running;
+    if (standalone) {
+      termBegin(1, `$ імпорт: «${label}»${item.malId ? ` (MAL #${item.malId})` : ""}`);
+    }
     try {
       const res = await apiRequest("/api/admin/animethemes/import-batch", {
         method: "POST",
         body: { entries: [buildImportEntry(item)], enrichHikka: !item.titleUa || !item.titleJa },
       });
       const imp = res.imported?.[0];
+      const errItem = res.errors?.[0];
+      if (!imp && errItem) {
+        throw new Error(errItem.error || "Помилка додавання аніме");
+      }
       const addedTracks = imp?.tracksAdded || 0;
       const skippedIgnored = imp?.tracksSkippedIgnored || 0;
       const wasIgnored = item.status === "ignored";
       const trackBits = [];
       if (addedTracks) trackBits.push(`+${addedTracks} OST`);
       if (skippedIgnored) trackBits.push(`пропущено ігнорованих: ${skippedIgnored}`);
+      if (standalone) {
+        termState.done = 1;
+        termState.okCount = 1;
+        termState.tracksAdded = addedTracks;
+        termLogImportedEntry(imp);
+        termFinish("Готово.");
+      }
       showToast(
-        `Додано «${item.displayTitle || item.title}»${trackBits.length ? ` (${trackBits.join(", ")})` : ""}`,
+        `Додано «${label}»${trackBits.length ? ` (${trackBits.join(", ")})` : ""}`,
         "ok",
       );
       selectedKeys.delete(key);
@@ -430,6 +621,12 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
       renderStatusTabs();
       renderContent();
     } catch (err) {
+      if (standalone) {
+        termState.done = 1;
+        termState.errCount = 1;
+        termLog(`  ✕ Помилка: ${err.message || "Помилка додавання аніме"}`, "err");
+        termFinish("Завершено з помилкою.");
+      }
       showToast(err.message || "Помилка додавання аніме", "err");
     } finally {
       busyKeys.delete(key);
@@ -787,53 +984,70 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
       if (keys.some((k) => fBusy.has(k))) return;
       keys.forEach((k) => fBusy.add(k));
       renderDialog();
+      termBegin(targets.length, `$ імпорт франшизи: ${targets.length} частин(и)`);
+      let deltaAdded = 0;
+      let deltaIgnored = 0;
+      let totalTracks = 0;
+      let totalSkippedIgnored = 0;
+      const succeededItems = [];
+      const errorsList = [];
       try {
-        const res = await apiRequest("/api/admin/animethemes/import-batch", {
-          method: "POST",
-          body: {
-            entries: targets.map(buildImportEntry),
-            enrichHikka: targets.some((it) => !it.titleUa || !it.titleJa || !it.hikkaSlug),
-          },
-        });
-        const importedList = Array.isArray(res?.imported) ? res.imported : [];
-        const errorsList = Array.isArray(res?.errors) ? res.errors : [];
-        const byMal = new Map(
-          importedList.filter((x) => x?.malId != null).map((x) => [Number(x.malId), x]),
-        );
-        const byTitle = new Map(
-          importedList
-            .filter((x) => x?.title)
-            .map((x) => [String(x.title).trim().toLowerCase(), x]),
-        );
-        let deltaAdded = 0;
-        let deltaIgnored = 0;
-        let totalTracks = 0;
-        let totalSkippedIgnored = 0;
-        const succeededItems = [];
+        for (let i = 0; i < targets.length; i += 1) {
+          if (termState.stopRequested) {
+            termLog("Імпорт франшизи зупинено користувачем.", "warn");
+            break;
+          }
+          const it = targets[i];
+          const itKey = getOverviewItemKey(it);
+          const label = it.displayTitle || it.title;
+          termLog(`[${i + 1}/${targets.length}] ${label}${it.malId ? ` (MAL #${it.malId})` : ""}…`, "info");
+          try {
+            const res = await apiRequest("/api/admin/animethemes/import-batch", {
+              method: "POST",
+              body: {
+                entries: [buildImportEntry(it)],
+                enrichHikka: !it.titleUa || !it.titleJa || !it.hikkaSlug,
+              },
+            });
+            const imp = res?.imported?.[0];
+            const errItem = res?.errors?.[0];
+            if (!imp && errItem) {
+              throw new Error(errItem.error || "Помилка додавання");
+            }
+            if (!imp) {
+              termState.errCount += 1;
+              errorsList.push({ title: label, error: "Порожня відповідь сервера" });
+              termLog("  ✕ Помилка: порожня відповідь сервера", "err");
+              continue;
+            }
+            const wasIgnored = it.status === "ignored";
+            const addedTracks = Number(imp.tracksAdded || 0);
+            totalTracks += addedTracks;
+            totalSkippedIgnored += Number(imp.tracksSkippedIgnored || 0);
+            if (imp.animeCreated) deltaAdded += 1;
+            if (wasIgnored) deltaIgnored -= 1;
 
-        targets.forEach((it) => {
-          const imp =
-            (it.malId != null ? byMal.get(Number(it.malId)) : null) ||
-            byTitle.get(String(it.displayTitle || "").trim().toLowerCase()) ||
-            byTitle.get(String(it.title || "").trim().toLowerCase()) ||
-            (targets.length === 1 && importedList.length === 1 ? importedList[0] : null);
-          if (!imp) return;
-
-          const wasIgnored = it.status === "ignored";
-          const addedTracks = Number(imp.tracksAdded || 0);
-          totalTracks += addedTracks;
-          totalSkippedIgnored += Number(imp.tracksSkippedIgnored || 0);
-          if (imp.animeCreated) deltaAdded += 1;
-          if (wasIgnored) deltaIgnored -= 1;
-
-          it.status = "added";
-          it.existingAnimeId = imp.animeId || it.existingAnimeId || null;
-          it.existingTracksCount = (it.existingTracksCount || 0) + addedTracks;
-          it.ignoredId = null;
-          it.reason = null;
-          fSelected.delete(getOverviewItemKey(it));
-          succeededItems.push(it);
-        });
+            it.status = "added";
+            it.existingAnimeId = imp.animeId || it.existingAnimeId || null;
+            it.existingTracksCount = (it.existingTracksCount || 0) + addedTracks;
+            it.ignoredId = null;
+            it.reason = null;
+            fSelected.delete(itKey);
+            succeededItems.push(it);
+            termState.okCount += 1;
+            termState.tracksAdded += addedTracks;
+            termLogImportedEntry(imp);
+          } catch (err) {
+            termState.errCount += 1;
+            errorsList.push({ title: label, error: err.message || "Помилка" });
+            termLog(`  ✕ Помилка: ${err.message || "Не вдалося додати"}`, "err");
+          } finally {
+            termState.done += 1;
+            fBusy.delete(itKey);
+            termSyncHeader();
+            if (!closed) renderDialog();
+          }
+        }
 
         const skipSuffix = totalSkippedIgnored ? `, пропущено ігнорованих: ${totalSkippedIgnored}` : "";
         if (succeededItems.length === 1 && !errorsList.length) {
@@ -863,7 +1077,10 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
           });
           await fetchCatalog();
         }
+        termFinish(`Готово: ${succeededItems.length}/${targets.length} частин · треків +${totalTracks}${skipSuffix}.`);
       } catch (err) {
+        termLog(`✕ Критична помилка: ${err.message || "Невідома помилка"}`, "err");
+        termFinish("Завершено з помилкою.");
         showToast(err.message || "Помилка додавання частин франшизи", "err");
       } finally {
         keys.forEach((k) => fBusy.delete(k));
@@ -1500,32 +1717,80 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
     const targets = state.items.filter(
       (it) => it.status === "not_added" && selectedKeys.has(getOverviewItemKey(it)),
     );
-    if (!targets.length) return;
+    if (!targets.length || termState.running) return;
     const keys = targets.map(getOverviewItemKey);
     keys.forEach((k) => busyKeys.add(k));
+    termBegin(targets.length, `$ масовий імпорт: ${targets.length} тайтлів`);
     renderContent();
+
+    let importedCount = 0;
+    let tracksAdded = 0;
+    let tracksSkipped = 0;
+    let stopped = false;
     try {
-      const res = await apiRequest("/api/admin/animethemes/import-batch", {
-        method: "POST",
-        body: {
-          entries: targets.map(buildImportEntry),
-          enrichHikka: targets.some((it) => !it.titleUa || !it.titleJa || !it.hikkaSlug),
-        },
-      });
-      const importedCount = res.imported?.length || 0;
-      const tracksAdded = (res.imported || []).reduce((s, x) => s + (x.tracksAdded || 0), 0);
-      const tracksSkipped = (res.imported || []).reduce((s, x) => s + (x.tracksSkippedIgnored || 0), 0);
+      for (let i = 0; i < targets.length; i += 1) {
+        if (termState.stopRequested) {
+          stopped = true;
+          termLog(`Зупинено користувачем на ${i}/${targets.length}.`, "warn");
+          break;
+        }
+        const it = targets[i];
+        const key = getOverviewItemKey(it);
+        const label = it.displayTitle || it.title;
+        termLog(`[${i + 1}/${targets.length}] ${label}${it.malId ? ` (MAL #${it.malId})` : ""}…`, "info");
+        try {
+          const res = await apiRequest("/api/admin/animethemes/import-batch", {
+            method: "POST",
+            body: {
+              entries: [buildImportEntry(it)],
+              enrichHikka: !it.titleUa || !it.titleJa || !it.hikkaSlug,
+            },
+          });
+          const imp = res?.imported?.[0];
+          const errItem = res?.errors?.[0];
+          if (!imp && errItem) {
+            throw new Error(errItem.error || "Помилка додавання");
+          }
+          if (!imp) {
+            termState.errCount += 1;
+            termLog("  ✕ Помилка: порожня відповідь сервера", "err");
+          } else {
+            const added = Number(imp.tracksAdded || 0);
+            const skipped = Number(imp.tracksSkippedIgnored || 0);
+            importedCount += 1;
+            tracksAdded += added;
+            tracksSkipped += skipped;
+            termState.okCount += 1;
+            termState.tracksAdded += added;
+            selectedKeys.delete(key);
+            termLogImportedEntry(imp);
+          }
+        } catch (err) {
+          termState.errCount += 1;
+          termLog(`  ✕ Помилка: ${err.message || "Помилка додавання"}`, "err");
+        } finally {
+          termState.done += 1;
+          busyKeys.delete(key);
+          termSyncHeader();
+          renderContent();
+        }
+      }
+
+      const skipNote = tracksSkipped ? ` (пропущено ігнорованих: ${tracksSkipped})` : "";
+      const stopNote = stopped ? " [зупинено]" : "";
+      termFinish(`Готово${stopNote}: ${importedCount}/${targets.length} тайтлів · треків +${tracksAdded}${skipNote}${termState.errCount ? ` · помилок: ${termState.errCount}` : ""}.`);
       showToast(
-        `Імпортовано тайтлів: ${importedCount}, треків: +${tracksAdded}${
-          tracksSkipped ? ` (пропущено ігнорованих: ${tracksSkipped})` : ""
-        }`,
-        "ok",
+        `Імпортовано тайтлів: ${importedCount}, треків: +${tracksAdded}${skipNote}${stopNote}`,
+        termState.errCount ? "info" : "ok",
         4500,
       );
-      selectedKeys.clear();
-      await fetchCatalog();
-      await loadPage(state.page);
+      if (importedCount > 0) {
+        await fetchCatalog();
+        await loadPage(state.page);
+      }
     } catch (err) {
+      termLog(`✕ Критична помилка: ${err.message || "Помилка масового імпорту"}`, "err");
+      termFinish("Завершено з помилкою.");
       showToast(err.message || "Помилка масового імпорту", "err");
     } finally {
       keys.forEach((k) => busyKeys.delete(k));
@@ -2064,7 +2329,8 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
       bulkBarEl,
     );
 
-    hostEl.replaceChildren(toolbarCard, listHostEl, paginationEl);
+    hostEl.replaceChildren(toolbarCard, terminalEl, listHostEl, paginationEl);
+    termSyncHeader();
     syncFilterControls();
     renderStatusTabs();
     renderContent();

@@ -44,6 +44,8 @@ import {
 import { createOstOverviewController } from "./admin-ost-overview.js";
 import { mountAdminRewards } from "./admin-rewards.js";
 import { mountAdminAchievements } from "./admin-achievements.js";
+import { createAdminLogsController } from "./admin-logs.js";
+import { createAdminYtmAuditController } from "./admin-ytm-audit.js";
 
 export function mountAdminView(container) {
   let activeTab = "animes"; // animes | overview | artists | unbound | rewards
@@ -68,6 +70,37 @@ export function mountAdminView(container) {
   const expandedAdminAnimes = new Set();
   const expandedAdminArtists = new Set();
   let animeSearchQuery = "";
+  let pendingFocusAnimeId = (new URLSearchParams(window.location.search).get("anime") || "").trim();
+  let scrollFocusAnimeId = "";
+
+  const flushScrollFocusAnime = () => {
+    if (!scrollFocusAnimeId) return;
+    const idToScroll = scrollFocusAnimeId;
+    scrollFocusAnimeId = "";
+    queueMicrotask(() => {
+      const targetEl = [...container.querySelectorAll("[data-admin-anime-id]")].find(
+        (el) => el.dataset.adminAnimeId === idToScroll,
+      );
+      targetEl?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  };
+
+  const tryFocusPendingAnime = () => {
+    if (!pendingFocusAnimeId) return false;
+    const target = (store.catalog.animes || []).find((a) => a.id === pendingFocusAnimeId);
+    if (!target) return false;
+    activeTab = "animes";
+    animeSearchQuery = target.title || target.titleUa || "";
+    animePage = 1;
+    expandedAdminAnimes.add(target.id);
+    scrollFocusAnimeId = target.id;
+    pendingFocusAnimeId = "";
+    const inputEl = container.querySelector("#admin-animes-search");
+    if (inputEl && inputEl.value !== animeSearchQuery) {
+      inputEl.value = animeSearchQuery;
+    }
+    return true;
+  };
   const initAdminAnimeSort = resolveSortSpec(store.adminAnimeSort, store.adminAnimeSortDir, ADMIN_ANIME_SORT_OPTIONS);
   let animeSort = initAdminAnimeSort.field;
   let animeSortDir = initAdminAnimeSort.dir;
@@ -1469,7 +1502,10 @@ export function mountAdminView(container) {
 
           return h(
             "article",
-            { class: `card expander admin-anime-card${isOpen ? " is-open" : ""}` },
+            {
+              class: `card expander admin-anime-card${isOpen ? " is-open" : ""}`,
+              dataset: { adminAnimeId: anime.id },
+            },
             h(
               "div",
               { class: "admin-anime-top" },
@@ -2774,11 +2810,29 @@ export function mountAdminView(container) {
   };
 
   let cooldownTabCtrl = null;
+  let logsTabCtrl = null;
+  let ytmAuditTabCtrl = null;
+  let serverErrorCount = 0;
+  let ytmAuditSuspiciousCount = 0;
   const countActiveCooldowns = () => {
     const nowMs = getServerNowMs();
     const trCount = Object.values(store.radio.cooldowns || {}).filter((exp) => Number(exp) > nowMs).length;
     const anCount = Object.values(store.radio.animeCooldowns || {}).filter((exp) => Number(exp) > nowMs).length;
     return trCount + anCount;
+  };
+
+  const refreshLogErrorBadge = async () => {
+    try {
+      const data = await apiRequest("/api/admin/logs?limit=1");
+      const counts = data?.stats?.counts || {};
+      const next = (counts.ERROR || 0) + (counts.CRITICAL || 0);
+      if (next !== serverErrorCount) {
+        serverErrorCount = next;
+        renderTabsHeader();
+      }
+    } catch {
+      // Ignore badge poll failures silently
+    }
   };
 
   const renderTabsHeader = () => {
@@ -2793,6 +2847,8 @@ export function mountAdminView(container) {
       { id: "artists", label: t.admin.tabArtists, count: (store.catalog.artists || []).length },
       { id: "unbound", label: t.admin.tabUnbound, count: (unboundData.files || []).length },
       { id: "cooldowns", label: "Кулдауни / Ніч", count: cdCount > 0 ? cdCount : null },
+      { id: "ytm-audit", label: "Аудит YTM", count: ytmAuditSuspiciousCount > 0 ? ytmAuditSuspiciousCount : null },
+      { id: "logs", label: "Логи", count: serverErrorCount > 0 ? serverErrorCount : null },
     ];
     tabsWrap.replaceChildren(
       ...defs.map((d) =>
@@ -2821,6 +2877,14 @@ export function mountAdminView(container) {
     if (activeTab !== "cooldowns" && cooldownTabCtrl) {
       cooldownTabCtrl.destroy();
       cooldownTabCtrl = null;
+    }
+    if (activeTab !== "logs" && logsTabCtrl) {
+      logsTabCtrl.destroy();
+      logsTabCtrl = null;
+    }
+    if (activeTab !== "ytm-audit" && ytmAuditTabCtrl) {
+      ytmAuditTabCtrl.destroy();
+      ytmAuditTabCtrl = null;
     }
     if (activeTab === "overview") {
       if (tabContent.dataset.activeView !== "overview") {
@@ -2857,6 +2921,40 @@ export function mountAdminView(container) {
       }
       return;
     }
+    if (activeTab === "ytm-audit") {
+      if (tabContent.dataset.activeView !== "ytm-audit") {
+        tabContent.dataset.activeView = "ytm-audit";
+        ytmAuditTabCtrl = createAdminYtmAuditController({
+          onSuspiciousCountChanged: (n) => {
+            if (n !== ytmAuditSuspiciousCount) {
+              ytmAuditSuspiciousCount = n;
+              renderTabsHeader();
+            }
+          },
+        });
+        tabContent.replaceChildren(ytmAuditTabCtrl.el);
+      } else {
+        ytmAuditTabCtrl?.refresh();
+      }
+      return;
+    }
+    if (activeTab === "logs") {
+      if (tabContent.dataset.activeView !== "logs") {
+        tabContent.dataset.activeView = "logs";
+        logsTabCtrl = createAdminLogsController({
+          onErrorCountChanged: (n) => {
+            if (n !== serverErrorCount) {
+              serverErrorCount = n;
+              renderTabsHeader();
+            }
+          },
+        });
+        tabContent.replaceChildren(logsTabCtrl.el);
+      } else {
+        logsTabCtrl?.refresh();
+      }
+      return;
+    }
     tabContent.dataset.activeView = activeTab;
     if (activeTab === "animes") renderAnimesTab();
     else if (activeTab === "artists") renderArtistsTab();
@@ -2879,7 +2977,13 @@ export function mountAdminView(container) {
   );
 
   const unsubCatalog = subscribe("catalog", () => {
-    if (activeTab === "overview" || activeTab === "cooldowns") {
+    if (tryFocusPendingAnime()) {
+      renderTabsHeader();
+      renderActiveTab();
+      flushScrollFocusAnime();
+      return;
+    }
+    if (activeTab === "overview" || activeTab === "cooldowns" || activeTab === "logs" || activeTab === "ytm-audit") {
       renderTabsHeader();
       return;
     }
@@ -2918,8 +3022,11 @@ export function mountAdminView(container) {
       });
     }
   }, 1000);
+  tryFocusPendingAnime();
   loadUnbound();
+  refreshLogErrorBadge();
   renderActiveTab();
+  flushScrollFocusAnime();
 
   return () => {
     clearInterval(cdTimer);
@@ -2929,6 +3036,14 @@ export function mountAdminView(container) {
     if (cooldownTabCtrl) {
       cooldownTabCtrl.destroy();
       cooldownTabCtrl = null;
+    }
+    if (logsTabCtrl) {
+      logsTabCtrl.destroy();
+      logsTabCtrl = null;
+    }
+    if (ytmAuditTabCtrl) {
+      ytmAuditTabCtrl.destroy();
+      ytmAuditTabCtrl = null;
     }
     unsubCatalog();
     unsubRadio();

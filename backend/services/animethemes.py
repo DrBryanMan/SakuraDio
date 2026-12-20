@@ -129,7 +129,7 @@ def _parse_theme(theme: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def parse_animethemes_anime(anime: dict[str, Any]) -> dict[str, Any]:
-    """Convert raw AnimeThemes anime object into normalized SakuraDio structure."""
+    """Convert raw AnimeThemes anime object into normalized sakuradio. structure."""
     themes: list[dict[str, Any]] = []
     seen_keys: set[tuple[str, str]] = set()
     for raw_theme in anime.get("animethemes") or []:

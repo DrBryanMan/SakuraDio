@@ -9,9 +9,12 @@ import logging
 import math
 import random
 import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from weakref import WeakKeyDictionary
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import WebSocket
@@ -37,16 +40,22 @@ from backend.services.audio_meta import normalize_playable_duration
 from backend.services.catalog import audio_file_disk_path, load_track_with_relations, serialize_track
 from backend.services.chat import (
     CHAT_HISTORY_LIMIT,
+    CHAT_REACTION_EMOJI_SET,
     create_order_chat_message,
     create_playlist_chat_message,
     create_text_chat_message,
     delete_chat_message_by_id,
     delete_finished_order_chat_messages,
     extract_room_mentions,
+    load_pinned_chat_message,
     load_recent_chat_messages,
     load_registered_mention_users,
+    make_reactor_key,
     sanitize_chat_text,
     serialize_chat_message,
+    serialize_chat_reactions,
+    set_chat_message_pinned,
+    toggle_chat_message_reaction,
 )
 from backend.services.guests import (
     GuestNickError,
@@ -69,7 +78,12 @@ from backend.services.stats import (
 )
 from backend.services.ytm import YTMService, YTMTransientError, ytm_service
 
+LIVE_REACTION_EMOJIS: tuple[str, ...] = ("🔥", "🌸", "😭", "⚡", "💜", "🎶")
+LIVE_REACTION_EMOJI_SET = frozenset(LIVE_REACTION_EMOJIS)
+LIVE_REACTION_MIN_INTERVAL_SEC = 0.65
+
 logger = logging.getLogger(__name__)
+WS_SEND_TIMEOUT = 2.0
 
 MAX_ACTIVE_VOTES_PER_IP = 4  # Allows friends on same Wi-Fi/NAT while blocking tab-spam
 
@@ -211,6 +225,45 @@ def select_random_track_id(
     return chooser.choice(pool_ids)
 
 
+@dataclass
+class _StateSnapshot:
+    """One broadcast only. Keep private vote ownership out of the wire payload."""
+
+    payload: dict[str, Any]
+    by_client: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
+    by_user: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
+    reactions_by_emoji: dict[str, frozenset[str]] = field(default_factory=dict)
+
+    def for_listener(self, client_id: str | None, user_id: str | None) -> dict[str, Any]:
+        positions = set(self.by_client.get(client_id, ())) if client_id else set()
+        if user_id:
+            positions.update(self.by_user.get(user_id, ()))
+        mine_reactions: list[str] = []
+        if self.reactions_by_emoji:
+            r_key = make_reactor_key(user_id=user_id, client_id=client_id)
+            if r_key:
+                for em in LIVE_REACTION_EMOJIS:
+                    voters = self.reactions_by_emoji.get(em)
+                    if voters and r_key in voters:
+                        mine_reactions.append(em)
+        if not positions and not mine_reactions:
+            return self.payload
+        out = self.payload
+        if positions:
+            queue = self.payload["queue"].copy()
+            for row, index in positions:
+                votes = queue[row]["votes"].copy()
+                votes[index] = {**votes[index], "isMine": True}
+                queue[row] = {**queue[row], "votes": votes}
+            out = {**out, "queue": queue}
+        if mine_reactions:
+            out = {
+                **out,
+                "liveReactions": {**out["liveReactions"], "mine": mine_reactions},
+            }
+        return out
+
+
 class RadioEngine:
     """Single source of truth for broadcast playback, queue, cooldowns, and WS clients."""
 
@@ -276,6 +329,7 @@ class RadioEngine:
         self._started = False
         self.broadcast_paused: bool = False
         self._clients: dict[WebSocket, dict[str, Any]] = {}
+        self._evicted_users = WeakKeyDictionary()
         self._pool_size: int = 0
         self._state_listeners: list[Any] = []
         self._extra_listeners_counter: Any = None
@@ -324,6 +378,18 @@ class RadioEngine:
                 if meta.get("listening"):
                     return "listening"
         return "online" if is_online else "offline"
+
+    def user_presence_snapshot(self) -> dict[str, str]:
+        """Index connected users once for bulk lookups across multiple devices."""
+        result = {}
+        for meta in self._clients.values():
+            uid = meta.get("userId")
+            if uid:
+                if meta.get("listening"):
+                    result[uid] = "listening"
+                else:
+                    result.setdefault(uid, "online")
+        return result
 
     @property
     def pool_size(self) -> int:
@@ -1484,6 +1550,9 @@ class RadioEngine:
             await self.broadcast_state()
         for uid, notif_payload in locals().get("pending_notifs", []):
             await self.send_to_user(uid, {"type": "notification", "notification": notif_payload})
+            from backend.services.telegram import enqueue_telegram_notification
+
+            enqueue_telegram_notification(uid, notif_payload)
 
     async def on_catalog_changed(self, reason: str = "") -> None:
         """Rebuild pool after catalog mutations, clean invalid queue entries, recover from silence."""
@@ -1943,6 +2012,9 @@ class RadioEngine:
         if locals().get("dedication_notif"):
             d_uid, d_payload = dedication_notif
             await self.send_to_user(d_uid, {"type": "notification", "notification": d_payload})
+            from backend.services.telegram import enqueue_telegram_notification
+
+            enqueue_telegram_notification(d_uid, d_payload)
         return {"ok": True, "message": event_text}
 
     async def unvote(self, *, client_id: str, user_id: str | None = None) -> dict[str, Any]:
@@ -2056,6 +2128,10 @@ class RadioEngine:
         user_id: str | None = None,
     ) -> dict[str, Any]:
         """Build complete state message personalized ONLY by isMine (never exposes other clientIds/IPs)."""
+        snapshot = await self._build_state_snapshot()
+        return snapshot.for_listener(client_id, user_id)
+
+    async def _build_state_snapshot(self) -> _StateSnapshot:
         now_ms = int(time.time() * 1000)
         current_out = None
         if self.current is not None:
@@ -2064,13 +2140,19 @@ class RadioEngine:
             current_out["elapsed"] = round(elapsed, 2)
 
         async with self._session_factory() as session:
-            queue_items = await self._load_sorted_queue(session)
             stats_summary = await get_state_stats_summary(session)
+            queue_items = await self._load_sorted_queue(session)
 
+        snapshot = _StateSnapshot(payload={})
         queue_out = []
-        for item in queue_items:
+        for row, item in enumerate(queue_items):
             ser = serialize_track(item.track)
             ordered_votes = sorted(item.votes, key=lambda v: v.voted_at)
+            for index, vote in enumerate(ordered_votes):
+                if vote.client_id:
+                    snapshot.by_client.setdefault(vote.client_id, []).append((row, index))
+                if vote.user_id:
+                    snapshot.by_user.setdefault(vote.user_id, []).append((row, index))
             first_vote = ordered_votes[0] if ordered_votes else None
             first_user = first_vote.user if first_vote else None
             queue_out.append(
@@ -2083,10 +2165,7 @@ class RadioEngine:
                         {
                             "nick": v.user.username if v.user else v.nick,
                             "username": v.user.username if v.user else None,
-                            "isMine": bool(
-                                (client_id and v.client_id == client_id)
-                                or (user_id and v.user_id == user_id)
-                            ),
+                            "isMine": False,
                             "weight": int(v.weight or 1),
                             "isBlossom": bool(v.is_blossom),
                         }
@@ -2113,7 +2192,7 @@ class RadioEngine:
                 upcoming_out = self._build_upcoming_preview(queue_out[0], from_queue=True)
             elif self._upcoming_preview and self._upcoming_preview.get("id") != current_out.get("id"):
                 upcoming_out = self._upcoming_preview
-        return {
+        snapshot.payload = {
             "type": "state",
             "serverTime": now_ms,
             "broadcastPaused": self.broadcast_paused,
@@ -2133,7 +2212,14 @@ class RadioEngine:
             "listenersCount": self.listeners_count,
             "activePlaylist": self._active_playlist_info,
             "nightMode": self.get_night_mode_state(),
+            "liveReactions": self.build_live_reactions_payload(),
         }
+        raw_reactions: dict[str, set[str]] = getattr(self, "_live_track_reactions", {})
+        if raw_reactions:
+            snapshot.reactions_by_emoji = {
+                em: frozenset(voters) for em, voters in raw_reactions.items() if voters
+            }
+        return snapshot
 
     @staticmethod
     def _guest_public_key(client_id: str) -> str:
@@ -2240,6 +2326,7 @@ class RadioEngine:
             if not user_id and not resolved_guest_id and client_id:
                 resolved_guest_id = await get_guest_id_for_client(session, client_id)
             rows = await load_recent_chat_messages(session, limit=limit)
+            pinned_row = await load_pinned_chat_message(session)
         room = self.build_room_users_payload(
             client_id=client_id,
             user_id=user_id,
@@ -2256,6 +2343,16 @@ class RadioEngine:
                 )
                 for row in rows
             ],
+            "pinnedMessage": (
+                serialize_chat_message(
+                    pinned_row,
+                    client_id=client_id,
+                    user_id=user_id,
+                    guest_id=resolved_guest_id,
+                )
+                if pinned_row is not None
+                else None
+            ),
             "roomUsers": room["users"],
             "anonymousCount": room["anonymousCount"],
             "listenersCount": room["listenersCount"],
@@ -2363,6 +2460,9 @@ class RadioEngine:
         await self.broadcast_chat_message(msg)
         for m_uid, m_payload in locals().get("mention_notifs", []):
             await self.send_to_user(m_uid, {"type": "notification", "notification": m_payload})
+            from backend.services.telegram import enqueue_telegram_notification
+
+            enqueue_telegram_notification(m_uid, m_payload)
         return {
             "ok": True,
             "message": serialize_chat_message(
@@ -2472,11 +2572,82 @@ class RadioEngine:
             )
             if not is_admin and not is_author:
                 raise RadioError("Немає прав на видалення цього повідомлення")
+            was_pinned = bool(msg.is_pinned)
             await delete_chat_message_by_id(session, clean_id)
             await session.commit()
 
         await self.broadcast_chat_delete(clean_id)
+        if was_pinned:
+            await self.broadcast_chat_pinned(None)
         return True
+
+    async def react_chat_message(
+        self,
+        *,
+        message_id: str,
+        emoji: str,
+        client_id: str,
+        user_id: str | None = None,
+        nick: str | None = None,
+    ) -> dict[str, Any]:
+        clean_id = str(message_id or "").strip()
+        clean_emoji = str(emoji or "").strip()
+        if not clean_id:
+            raise RadioError("Не вказано повідомлення")
+        if clean_emoji not in CHAT_REACTION_EMOJI_SET:
+            raise RadioError("Непідтримувана реакція")
+        r_key = make_reactor_key(user_id=user_id, client_id=client_id)
+        if not r_key:
+            raise RadioError("Не вдалося визначити учасника")
+
+        async with self._session_factory() as session:
+            msg = await session.get(ChatMessage, clean_id)
+            if msg is None:
+                raise RadioError("Повідомлення не знайдено")
+            display_nick = (nick or "Анонім").strip()[:30] or "Анонім"
+            if user_id:
+                u = await session.get(User, user_id)
+                if u is not None:
+                    display_nick = u.username
+            reactions = await toggle_chat_message_reaction(
+                session,
+                message_id=clean_id,
+                emoji=clean_emoji,
+                reactor_key=r_key,
+                reactor_nick=display_nick,
+                user_id=user_id,
+            )
+            await session.commit()
+
+        await self.broadcast_chat_reactions(clean_id, reactions)
+        return {
+            "ok": True,
+            "id": clean_id,
+            "reactions": serialize_chat_reactions(reactions, reactor_key=r_key),
+        }
+
+    async def pin_chat_message(
+        self,
+        *,
+        message_id: str,
+        pinned: bool,
+        is_admin: bool = False,
+    ) -> dict[str, Any]:
+        if not is_admin:
+            raise RadioError("Закріплювати повідомлення можуть лише адміністратори")
+        clean_id = str(message_id or "").strip()
+        if not clean_id:
+            raise RadioError("Не вказано повідомлення")
+        async with self._session_factory() as session:
+            msg = await session.get(ChatMessage, clean_id)
+            if msg is None:
+                raise RadioError("Повідомлення не знайдено")
+            pinned_msg = await set_chat_message_pinned(session, message_id=clean_id, pinned=bool(pinned))
+            await session.commit()
+
+        serialized = serialize_chat_message(pinned_msg) if pinned_msg is not None else None
+        await self.broadcast_chat_pinned(serialized)
+        return {"ok": True, "pinnedMessage": serialized}
 
     async def refresh_user_room_profile(
         self,
@@ -2505,6 +2676,49 @@ class RadioEngine:
         if changed:
             await self.broadcast_room_users()
 
+    async def _send_ws(self, ws: WebSocket, payload: dict[str, Any]) -> bool:
+        meta = self._clients.get(ws)
+        if meta is None:
+            return False
+        lock = meta.get("_send_lock")
+        if lock is None:
+            lock = meta["_send_lock"] = asyncio.Lock()
+        async with lock:
+            if self._clients.get(ws) is not meta:
+                return False
+            try:
+                await asyncio.wait_for(ws.send_json(payload), timeout=WS_SEND_TIMEOUT)
+                return True
+            except Exception:
+                if self._clients.pop(ws, None) is meta:
+                    # Preserve presence cleanup for the endpoint's finally block.
+                    self._evicted_users[ws] = meta.get("userId")
+                try:
+                    await asyncio.wait_for(ws.close(), timeout=0.25)
+                except Exception:
+                    pass
+                return False
+
+    async def _fanout(
+        self,
+        make_payload: Callable[[dict[str, Any]], dict[str, Any]],
+        *,
+        user_id: str | None = None,
+    ) -> int:
+        """Deliver concurrently across sockets and in order on each socket."""
+        async def deliver(ws, meta):
+            try:
+                payload = make_payload(meta)
+            except Exception:
+                logger.exception("Failed to prepare WebSocket message")
+                return False
+            return await self._send_ws(ws, payload)
+
+        return sum(await asyncio.gather(*(
+            deliver(ws, meta) for ws, meta in list(self._clients.items())
+            if user_id is None or str(meta.get("userId") or "") == user_id
+        )))
+
     async def broadcast_room_users(self) -> None:
         if not self._clients:
             return
@@ -2513,74 +2727,42 @@ class RadioEngine:
         base_users = base["users"]
         anon_count = base["anonymousCount"]
         listeners = base["listenersCount"]
-        dead: list[WebSocket] = []
-        for ws, meta in list(self._clients.items()):
-            try:
-                uid = meta.get("userId")
-                gid = meta.get("guestId")
-                self_key = f"u:{uid}" if uid else self._guest_public_key(str(gid or meta.get("clientId") or ""))
-                personalized_users = [
-                    {**u, "isSelf": u["key"] == self_key}
-                    for u in base_users
-                ]
-                await ws.send_json(
-                    {
-                        "type": "room_users",
-                        "users": personalized_users,
-                        "anonymousCount": anon_count,
-                        "listenersCount": listeners,
-                    }
-                )
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self._clients.pop(ws, None)
+
+        def personalize(meta):
+            uid = meta.get("userId")
+            gid = meta.get("guestId")
+            self_key = f"u:{uid}" if uid else self._guest_public_key(str(gid or meta.get("clientId") or ""))
+            return {
+                "type": "room_users",
+                "users": [{**u, "isSelf": u["key"] == self_key} for u in base_users],
+                "anonymousCount": anon_count,
+                "listenersCount": listeners,
+            }
+
+        await self._fanout(personalize)
 
     async def send_to_user(self, user_id: str, payload: dict[str, Any]) -> int:
         """Send a JSON event to all active WebSocket connections belonging to user_id."""
         if not self._clients or not user_id:
             return 0
         target_uid = str(user_id)
-        sent = 0
-        dead: list[WebSocket] = []
-        for ws, meta in list(self._clients.items()):
-            if str(meta.get("userId") or "") != target_uid:
-                continue
-            try:
-                await ws.send_json(payload)
-                sent += 1
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self._clients.pop(ws, None)
-        return sent
+        return await self._fanout(lambda _: payload, user_id=target_uid)
 
     async def broadcast_chat_message(self, msg: ChatMessage) -> None:
         if not self._clients:
             return
         # Serialize JSON payload ONCE, then personalize only isMine per recipient
         base_msg = serialize_chat_message(msg)
-        dead: list[WebSocket] = []
-        for ws, meta in list(self._clients.items()):
-            try:
-                cid = meta.get("clientId")
-                uid = meta.get("userId")
-                gid = meta.get("guestId")
-                is_mine = bool(
-                    (cid and msg.client_id and msg.client_id == cid)
-                    or (uid and msg.user_id and msg.user_id == uid)
-                    or (gid and msg.guest_id and msg.guest_id == gid)
-                )
-                await ws.send_json(
-                    {
-                        "type": "chat_message",
-                        "message": {**base_msg, "isMine": is_mine},
-                    }
-                )
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self._clients.pop(ws, None)
+
+        def personalize(meta):
+            mine = any(key and key == owner for key, owner in (
+                (meta.get("clientId"), msg.client_id),
+                (meta.get("userId"), msg.user_id),
+                (meta.get("guestId"), msg.guest_id),
+            ))
+            return {"type": "chat_message", "message": {**base_msg, "isMine": mine}}
+
+        await self._fanout(personalize)
 
     async def broadcast_chat_nick_update(
         self,
@@ -2591,7 +2773,6 @@ class RadioEngine:
     ) -> None:
         if not self._clients or not message_ids:
             return
-        dead: list[WebSocket] = []
         payload: dict[str, Any] = {
             "type": "chat_nick_update",
             "messageIds": list(message_ids),
@@ -2599,26 +2780,129 @@ class RadioEngine:
         }
         if avatar_hue is not None:
             payload["avatarHue"] = int(avatar_hue) % 360
-        for ws in list(self._clients.keys()):
-            try:
-                await ws.send_json(payload)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self._clients.pop(ws, None)
+        await self._fanout(lambda _: payload)
 
     async def broadcast_chat_delete(self, message_id: str) -> None:
         if not self._clients:
             return
-        dead: list[WebSocket] = []
         payload = {"type": "chat_delete", "id": message_id}
-        for ws in list(self._clients.keys()):
-            try:
-                await ws.send_json(payload)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self._clients.pop(ws, None)
+        await self._fanout(lambda _: payload)
+
+    async def broadcast_chat_reactions(self, message_id: str, reactions: list[Any]) -> None:
+        if not self._clients:
+            return
+        await self._fanout(
+            lambda meta: {
+                "type": "chat_reactions",
+                "id": message_id,
+                "reactions": serialize_chat_reactions(
+                    reactions,
+                    reactor_key=make_reactor_key(
+                        user_id=meta.get("userId"),
+                        client_id=meta.get("clientId"),
+                    ),
+                ),
+            }
+        )
+
+    def _sync_live_reactions_track(self) -> str:
+        cur = self.current
+        key = f"{cur.get('id') or ''}:{cur.get('startedAt') or ''}" if cur else ""
+        if getattr(self, "_live_track_key", None) != key:
+            self._live_track_key = key
+            self._live_track_reactions: dict[str, set[str]] = {}
+        return key
+
+    def build_live_reactions_payload(self, *, reactor_key: str | None = None) -> dict[str, Any]:
+        self._sync_live_reactions_track()
+        cur = self.current
+        track_id = str(cur.get("id") or "") if cur else ""
+        store_map: dict[str, set[str]] = getattr(self, "_live_track_reactions", {})
+        counts: dict[str, int] = {}
+        mine: list[str] = []
+        for em in LIVE_REACTION_EMOJIS:
+            voters = store_map.get(em)
+            if voters:
+                counts[em] = len(voters)
+                if reactor_key and reactor_key in voters:
+                    mine.append(em)
+        return {"trackId": track_id, "counts": counts, "mine": mine}
+
+    async def broadcast_live_reaction(
+        self,
+        *,
+        client_id: str,
+        emoji: str,
+        user_id: str | None = None,
+        nick: str | None = None,
+    ) -> dict[str, Any] | None:
+        clean_emoji = str(emoji or "").strip()
+        if clean_emoji not in LIVE_REACTION_EMOJI_SET:
+            raise RadioError("Непідтримувана жива реакція")
+        if not self.current:
+            return None
+        r_key = make_reactor_key(user_id=user_id, client_id=client_id)
+        if not r_key:
+            return None
+
+        self._sync_live_reactions_track()
+        now = time.monotonic()
+        if not hasattr(self, "_live_reaction_last_ts"):
+            self._live_reaction_last_ts: dict[str, float] = {}
+        last_ts = self._live_reaction_last_ts.get(r_key, 0.0)
+        if now - last_ts < 0.35:
+            return None
+        self._live_reaction_last_ts[r_key] = now
+        if len(self._live_reaction_last_ts) > 2000:
+            cutoff = now - 30.0
+            self._live_reaction_last_ts = {
+                k: v for k, v in self._live_reaction_last_ts.items() if v >= cutoff
+            }
+
+        voters = self._live_track_reactions.setdefault(clean_emoji, set())
+        if r_key in voters:
+            voters.remove(r_key)
+            added = False
+            if not voters:
+                self._live_track_reactions.pop(clean_emoji, None)
+        else:
+            voters.add(r_key)
+            added = True
+
+        track_id = str(self.current.get("id") or "")
+        clean_nick = (nick or "").strip()[:30] or None
+        if self._clients:
+            await self._fanout(
+                lambda meta: {
+                    "type": "live_reaction",
+                    "emoji": clean_emoji,
+                    "added": added,
+                    "trackId": track_id,
+                    "nick": clean_nick,
+                    "isMine": make_reactor_key(
+                        user_id=meta.get("userId"),
+                        client_id=meta.get("clientId"),
+                    )
+                    == r_key,
+                    "liveReactions": self.build_live_reactions_payload(
+                        reactor_key=make_reactor_key(
+                            user_id=meta.get("userId"),
+                            client_id=meta.get("clientId"),
+                        )
+                    ),
+                }
+            )
+        return {
+            "added": added,
+            "emoji": clean_emoji,
+            "liveReactions": self.build_live_reactions_payload(reactor_key=r_key),
+        }
+
+    async def broadcast_chat_pinned(self, message_payload: dict[str, Any] | None) -> None:
+        if not self._clients:
+            return
+        payload = {"type": "chat_pinned", "message": message_payload}
+        await self._fanout(lambda _: payload)
 
     async def register_ws(
         self,
@@ -2693,14 +2977,16 @@ class RadioEngine:
         }
         if guest_brief is not None:
             hello_payload["guest"] = guest_brief
-        await ws.send_json(hello_payload)
+        if not await self._send_ws(ws, hello_payload):
+            return
         try:
             history_payload = await self.get_chat_history_payload(
                 client_id=client_id,
                 user_id=user_id,
                 guest_id=guest_id,
             )
-            await ws.send_json(history_payload)
+            if not await self._send_ws(ws, history_payload):
+                return
         except Exception as exc:
             logger.debug("Failed to send chat_history on connect: %s", exc)
         await self.broadcast_state()
@@ -2716,9 +3002,9 @@ class RadioEngine:
 
     async def unregister_ws(self, ws: WebSocket) -> None:
         meta = self._clients.pop(ws, None)
-        if meta is None:
+        if meta is None and ws not in self._evicted_users:
             return
-        uid = meta.get("userId")
+        uid = meta.get("userId") if meta is not None else self._evicted_users.pop(ws)
         if uid and self.get_user_presence(uid) == "offline":
             try:
                 async with self._session_factory() as session:
@@ -2743,14 +3029,7 @@ class RadioEngine:
             "presence": presence,
             "lastSeenAt": int(time.time() * 1000),
         }
-        dead: list[WebSocket] = []
-        for ws in list(self._clients.keys()):
-            try:
-                await ws.send_json(payload)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self._clients.pop(ws, None)
+        await self._fanout(lambda _: payload)
 
     async def build_now_playing_payload(self, queue_limit: int = 5) -> dict[str, Any]:
         """Lightweight public now-playing snapshot for /api/now-playing and embed widgets."""
@@ -2808,31 +3087,18 @@ class RadioEngine:
         self._notify_state_listeners()
         if not self._clients:
             return
-        dead: list[WebSocket] = []
-        for ws, meta in list(self._clients.items()):
-            try:
-                payload = await self.build_state_payload(
-                    client_id=meta["clientId"],
-                    user_id=meta.get("userId"),
-                )
-                await ws.send_json(payload)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self._clients.pop(ws, None)
+        try:
+            snapshot = await self._build_state_snapshot()
+        except Exception:
+            logger.exception("Failed to prepare radio state for broadcast")
+            return
+        await self._fanout(lambda meta: snapshot.for_listener(meta["clientId"], meta.get("userId")))
 
     async def broadcast_event(self, message: str) -> None:
         if not self._clients:
             return
-        dead: list[WebSocket] = []
         payload = {"type": "event", "message": message}
-        for ws in list(self._clients.keys()):
-            try:
-                await ws.send_json(payload)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self._clients.pop(ws, None)
+        await self._fanout(lambda _: payload)
 
     async def handle_ws_message(self, ws: WebSocket, raw: dict[str, Any]) -> None:
         meta = self._clients.get(ws)
@@ -2846,7 +3112,7 @@ class RadioEngine:
         if not rate_limiter.check(f"ws:cid:{client_id}", 15, 10.0) or not rate_limiter.check(
             f"ws:ip:{client_ip}", 40, 10.0
         ):
-            await ws.send_json({"type": "error", "message": "Занадто багато дій. Зачекайте кілька секунд."})
+            await self._send_ws(ws, {"type": "error", "message": "Занадто багато дій. Зачекайте кілька секунд."})
             return
 
         msg_type = str(raw.get("type") or "").strip()
@@ -2866,11 +3132,11 @@ class RadioEngine:
                     blossom=bool(raw.get("blossom")),
                 )
                 if user_id:
-                    await ws.send_json({"type": "rewards_changed"})
+                    await self._send_ws(ws, {"type": "rewards_changed"})
             elif msg_type == "unvote":
                 await self.unvote(client_id=client_id, user_id=user_id)
                 if user_id:
-                    await ws.send_json({"type": "rewards_changed"})
+                    await self._send_ws(ws, {"type": "rewards_changed"})
             elif msg_type == "presence":
                 new_listening = bool(raw.get("listening"))
                 if meta.get("listening") != new_listening:
@@ -2923,15 +3189,36 @@ class RadioEngine:
                     guest_id=meta.get("guestId"),
                     is_admin=bool(meta.get("isAdmin")),
                 )
+            elif msg_type == "chat_react":
+                await self.react_chat_message(
+                    message_id=str(raw.get("id") or ""),
+                    emoji=str(raw.get("emoji") or ""),
+                    client_id=client_id,
+                    user_id=user_id,
+                    nick=str(meta.get("nick") or ""),
+                )
+            elif msg_type == "chat_pin":
+                await self.pin_chat_message(
+                    message_id=str(raw.get("id") or ""),
+                    pinned=bool(raw.get("pinned", True)),
+                    is_admin=bool(meta.get("isAdmin")),
+                )
+            elif msg_type == "live_reaction":
+                await self.broadcast_live_reaction(
+                    client_id=client_id,
+                    user_id=user_id,
+                    emoji=str(raw.get("emoji") or ""),
+                    nick=str(meta.get("nick") or ""),
+                )
             elif msg_type == "ping":
-                await ws.send_json({"type": "pong", "serverTime": int(time.time() * 1000)})
+                await self._send_ws(ws, {"type": "pong", "serverTime": int(time.time() * 1000)})
             else:
-                await ws.send_json({"type": "error", "message": "Невідома команда"})
+                await self._send_ws(ws, {"type": "error", "message": "Невідома команда"})
         except RadioError as err:
-            await ws.send_json({"type": "error", "message": err.message})
+            await self._send_ws(ws, {"type": "error", "message": err.message})
         except Exception as exc:
             logger.exception("Unhandled WS message error: %s", exc)
-            await ws.send_json({"type": "error", "message": "Внутрішня помилка сервера"})
+            await self._send_ws(ws, {"type": "error", "message": "Внутрішня помилка сервера"})
 
 
 radio_engine = RadioEngine()

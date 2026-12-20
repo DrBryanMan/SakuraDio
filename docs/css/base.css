@@ -65,7 +65,20 @@ a:hover { text-decoration: underline; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* Mid-range devices keep translucent surfaces with smaller blur radii. */
+:root[data-blur="reduced"] :is(.fp-surface, .fp-queue-sheet, .mobile-more-sheet, .settings-anchor-nav) {
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+@media (width < 760px) {
+  :root[data-blur="reduced"] .nav {
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
   }
 }
 

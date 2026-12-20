@@ -1,5 +1,5 @@
 /**
- * Shared Audio Visualizer Engine & Configuration for SakuraDio WinUI.
+ * Shared Audio Visualizer Engine & Configuration for sakuradio. WinUI.
  * Powers both the live persistent player bar (real Web Audio AnalyserNode FFT/TimeDomain)
  * and the Premium Visualizer Studio (/settings/visualizer).
  */
@@ -223,7 +223,7 @@ export const VISUALIZER_CURATED_PRESETS = Object.freeze([
   {
     id: "curated-sakura-bg",
     title: "Політ пелюсток сакури",
-    subtitle: "Фірмовий стиль SakuraDio — пелюстки пливуть на фоні й розлітаються в такт басу",
+    subtitle: "Фірмовий стиль sakuradio. — пелюстки пливуть на фоні й розлітаються в такт басу",
     placement: "backdrop",
     style: "sakura",
     tag: "Фірмовий",

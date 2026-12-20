@@ -23,7 +23,7 @@ let activeUsername = "";
 
 function extractUsernameFromTarget(el) {
   if (!(el instanceof Element)) return null;
-  if (el.closest(".profile-hovercard") || el.closest(".profile-hero")) return null;
+  if (el.closest(".profile-hovercard") || el.closest(".profile-hero") || el.closest("[data-no-hovercard]")) return null;
   const trigger = el.closest("a[href*='/u/'], [data-hover-username]");
   if (!trigger) return null;
   const explicit = trigger.getAttribute("data-hover-username");
@@ -122,7 +122,11 @@ function renderCardContent(data) {
         )
       : null;
 
-  const art = createBannerArtEl({ cover: user.cover, coverPreset: user.coverPreset });
+  const art = createBannerArtEl({
+    cover: user.cover,
+    coverPreset: user.coverPreset,
+    coverPosition: user.coverPosition,
+  });
 
   const inner = h(
     "div",

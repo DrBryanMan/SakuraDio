@@ -17,7 +17,7 @@ import { createSortControl } from "../components/sort-control.js";
 import { renderStatsStrip } from "../components/stats-strip.js";
 import { quickOrderTrack } from "../components/order-dialog.js";
 import { createPreviewButton } from "../core/preview.js";
-import { createFavoriteButton } from "../components/auth-dialog.js";
+import { createFavoriteArtistButton, createFavoriteButton } from "../components/auth-dialog.js";
 import {
   availabilityReason,
   renderAnimeLink,
@@ -73,6 +73,16 @@ export function mountArtistView(container, artistKey) {
   let listHost = null;
   let metaEl = null;
   let topHost = null;
+  let favArtistSlot = null;
+
+  const syncFavArtistButton = () => {
+    if (!favArtistSlot) return;
+    const artist = findArtist();
+    if (!artist) return;
+    favArtistSlot.replaceChildren(
+      createFavoriteArtistButton(artist, { size: "sm", withLabel: true, subtle: false }),
+    );
+  };
 
   const findArtist = () => {
     const artists = store.catalog.artists || [];
@@ -114,7 +124,7 @@ export function mountArtistView(container, artistKey) {
       h(
         "div",
         { class: "card-head" },
-        h("h2", null, icon("trophy"), "Топ треків на SakuraDio"),
+        h("h2", null, icon("trophy"), "Топ треків на sakuradio."),
         h("span", { class: "badge num" }, `Усього голосів: ${stats.totalVotes}`),
       ),
       h(
@@ -395,6 +405,7 @@ export function mountArtistView(container, artistKey) {
     listHost = null;
     metaEl = null;
     topHost = null;
+    favArtistSlot = null;
 
     if (!store.catalog.loaded) {
       container.replaceChildren(
@@ -598,7 +609,12 @@ export function mountArtistView(container, artistKey) {
           h(
             "div",
             { class: "row-actions artist-hero-actions" },
-            store.isAdmin
+            (favArtistSlot = h(
+              "span",
+              { class: "artist-fav-slot" },
+              createFavoriteArtistButton(artist, { size: "sm", withLabel: true, subtle: false }),
+            )),
+            store.session.isAdmin
               ? h(
                   "button",
                   {
@@ -612,7 +628,7 @@ export function mountArtistView(container, artistKey) {
                   syncingMeta ? "Оновлення…" : "Оновити інфу",
                 )
               : null,
-            store.isAdmin
+            store.session.isAdmin
               ? h(
                   "button",
                   {
@@ -732,6 +748,7 @@ export function mountArtistView(container, artistKey) {
     subscribe("catalog", render),
     subscribe("radio", renderListOnly),
     subscribe("favorites", renderListOnly),
+    subscribe("favoriteArtists", syncFavArtistButton),
     subscribe("playlists", renderListOnly),
     subscribe("session", render),
   ];

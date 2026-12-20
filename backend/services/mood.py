@@ -456,7 +456,8 @@ class MoodBatchRunner:
             return {"started": False, "alreadyRunning": False, **self._state}
 
         async def _worker() -> None:
-            sem = asyncio.Semaphore(2)
+            # Keep manual batch mood analysis single-threaded to avoid spiking CPU on low-core servers.
+            sem = asyncio.Semaphore(1)
 
             async def _process_one(tid: str) -> None:
                 if self._stop_requested:

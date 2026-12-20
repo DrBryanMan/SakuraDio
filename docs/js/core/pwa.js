@@ -88,13 +88,13 @@ function syncMediaSessionMetadata() {
   try {
     posterUrl = new URL(rawPosterUrl, window.location.href).href;
   } catch {}
-  const title = cur?.title || "SakuraDio";
+  const title = cur?.title || "sakuradio.";
   const artist = cur?.artistDisplay || (isPersonal ? "Особистий потік" : "Аніме онлайн-радіо");
   const album = cur?.animeTitle
-    ? `${cur.animeTitle} · SakuraDio`
+    ? `${cur.animeTitle} · sakuradio.`
     : isPersonal
-    ? "SakuraDio · Особистий потік"
-    : "SakuraDio · Прямий етер";
+    ? "sakuradio. · Особистий потік"
+    : "sakuradio. · Прямий етер";
 
   const sig = `${title}|${artist}|${album}|${posterUrl}`;
   if (sig !== lastMediaMetaSig && typeof MediaMetadata !== "undefined") {

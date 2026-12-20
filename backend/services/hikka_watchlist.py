@@ -1,4 +1,4 @@
-"""Hikka user watchlist synchronization service for SakuraDio Favorites."""
+"""Hikka user watchlist synchronization service for sakuradio. Favorites."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ ALLOWED_MUTATION_STATUSES = {"planned", "watching"}
 
 
 def evaluate_watchlist_decision(mode: str, watch_status: str | None) -> str:
-    """Decide how SakuraDio should react after favoriting a track given user mode and Hikka status.
+    """Decide how sakuradio. should react after favoriting a track given user mode and Hikka status.
 
     Returns one of:
       - 'skip': Do not prompt or modify Hikka (never mode, already completed/watching/planned, or always + paused/dropped)
@@ -299,7 +299,7 @@ async def apply_hikka_watchlist_status(
     target_status: str,
     watchlist_mode: str | None = None,
 ) -> dict[str, Any]:
-    """Add or resume an anime in the user's Hikka watchlist, optionally updating their SakuraDio prompt mode."""
+    """Add or resume an anime in the user's Hikka watchlist, optionally updating their sakuradio. prompt mode."""
     cleaned_slug = (slug or "").strip()
     if not cleaned_slug:
         raise HTTPException(status_code=400, detail="Не вказано Hikka slug аніме")

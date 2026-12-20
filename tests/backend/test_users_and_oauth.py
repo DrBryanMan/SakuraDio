@@ -408,13 +408,14 @@ async def test_profile_v2_customization_blossom_gating_follows_wall_history_and_
         )
         assert r_banner_denied.status_code == 403
 
-        # 2. Free user CAN set bio, gender, socialLinks, coverLayout, pinnedTrackId
+        # 2. Free user CAN set bio, gender, socialLinks, coverLayout, coverPosition, pinnedTrackId
         r_basic = await c1.put(
             "/api/me/profile",
             json={
                 "bio": "Люблю аніме-ендинги 🌸",
                 "gender": "male",
                 "coverLayout": "classic",
+                "coverPosition": "35% 18%",
                 "socialLinks": {"telegram": "@sakurafan", "discord": "sakura.dio", "anilist": "sakurafan"},
                 "pinnedTrackId": tr1.id,
             },
@@ -425,8 +426,24 @@ async def test_profile_v2_customization_blossom_gating_follows_wall_history_and_
         assert u1_data["bio"] == "Люблю аніме-ендинги 🌸"
         assert u1_data["gender"] == "male"
         assert u1_data["coverLayout"] == "classic"
+        assert u1_data["coverPosition"] == "35% 18%"
         assert u1_data["socialLinks"]["telegram"] == "@sakurafan"
         assert u1_data["pinnedTrackId"] == tr1.id
+
+        # Invalid coverPosition is rejected; empty string resets to auto (None)
+        r_pos_bad = await c1.put(
+            "/api/me/profile",
+            json={"coverPosition": "150% 20%"},
+            headers={"X-CSRF-Token": csrf1},
+        )
+        assert r_pos_bad.status_code == 400
+        r_pos_reset = await c1.put(
+            "/api/me/profile",
+            json={"coverPosition": ""},
+            headers={"X-CSRF-Token": csrf1},
+        )
+        assert r_pos_reset.status_code == 200
+        assert r_pos_reset.json()["user"]["coverPosition"] is None
 
         # 3. Top-3 Showcase requires anime to have a liked track
         r_show_fail = await c1.put(
@@ -481,11 +498,12 @@ async def test_profile_v2_customization_blossom_gating_follows_wall_history_and_
 
         r_lotus_ok = await c1.put(
             "/api/me/profile",
-            json={"coverPreset": "araki-frieren", "coverLayout": "tall"},
+            json={"coverPreset": "araki-frieren", "coverLayout": "full"},
             headers={"X-CSRF-Token": csrf1},
         )
         assert r_lotus_ok.status_code == 200
         assert r_lotus_ok.json()["user"]["coverPreset"] == "araki-frieren"
+        assert r_lotus_ok.json()["user"]["coverLayout"] == "full"
 
         # 5. Follows & Mutuals + /api/users myFollowingIds
         assert (await c1.post("/api/users/SakuraFan/follow", headers={"X-CSRF-Token": csrf1})).status_code == 400

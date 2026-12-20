@@ -97,6 +97,8 @@ async def test_env(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(settings, "admin_password", "secret123")
     monkeypatch.setattr(settings, "admin_username", "")
     monkeypatch.setattr(settings, "admin_token", "tok_test_admin")
+    monkeypatch.setattr(settings, "log_file_enabled", False)
+    monkeypatch.setattr(settings, "error_telegram_enabled", False)
     settings.ensure_dirs()
 
     eng = create_engine_for_url(db_url)

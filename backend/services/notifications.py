@@ -88,7 +88,7 @@ async def create_notification(
 
 
 async def push_notification_live(user_id: str | None, payload: dict[str, Any] | None) -> None:
-    """Push a notification dict over WebSocket to all active sessions of user_id."""
+    """Push a notification dict over WebSocket and enqueue Telegram delivery if linked."""
     if not user_id or not payload:
         return
     try:
@@ -100,6 +100,12 @@ async def push_notification_live(user_id: str | None, payload: dict[str, Any] | 
         )
     except Exception as exc:
         logger.debug("Live notification push failed for %s: %s", user_id, exc)
+    try:
+        from backend.services.telegram import enqueue_telegram_notification
+
+        enqueue_telegram_notification(str(user_id), payload)
+    except Exception as exc:
+        logger.debug("Telegram notification enqueue failed for %s: %s", user_id, exc)
 
 
 async def count_unread_notifications(session: AsyncSession, user_id: str) -> int:

@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════════════════
-   SakuraDio — Lightweight Embeddable Widgets (compact, card, full, badge)
+   sakuradio. — Lightweight Embeddable Widgets (compact, card, full, badge)
    WinUI 3 / Fluent Glass aesthetic with customizable --hue, theme & transparency.
    ═══════════════════════════════════════════════════════════════════════ */
 
@@ -274,26 +274,73 @@ body {
 .w-vol-slider {
   -webkit-appearance: none;
   appearance: none;
-  width: 64px;
-  height: 4px;
-  border-radius: 999px;
-  background: var(--w-track-bg);
+  width: 68px;
+  height: 16px;
+  margin: 0;
+  background: transparent;
   outline: none;
   cursor: pointer;
-  accent-color: var(--w-accent);
+  --vol-pct: 75%;
+  --w-thumb-bg: #262226;
+}
+.embed-body[data-theme="light"] .w-vol-slider {
+  --w-thumb-bg: #ffffff;
 }
 .w-vol-slider:focus-visible {
   outline: 2px solid var(--w-accent);
-  outline-offset: 3px;
+  outline-offset: 2px;
+  border-radius: 999px;
 }
-
+.w-vol-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--w-accent) var(--vol-pct),
+    var(--w-track-bg) var(--vol-pct)
+  );
+}
+.w-vol-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--w-track-bg);
+}
+.w-vol-slider::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--w-accent);
+}
 .w-vol-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
-  width: 11px;
-  height: 11px;
+  appearance: none;
+  margin-top: -5px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
-  background: var(--w-accent);
-  border: 0;
+  background: radial-gradient(circle, var(--w-accent) 0 3.6px, var(--w-thumb-bg) 4.1px);
+  border: 1px solid var(--w-border);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  transition: transform 0.12s ease;
+}
+.w-vol-slider:hover::-webkit-slider-thumb {
+  background: radial-gradient(circle, var(--w-accent) 0 4.6px, var(--w-thumb-bg) 5.1px);
+}
+.w-vol-slider:active::-webkit-slider-thumb {
+  background: radial-gradient(circle, var(--w-accent) 0 3px, var(--w-thumb-bg) 3.5px);
+}
+.w-vol-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--w-accent) 0 3.6px, var(--w-thumb-bg) 4.1px);
+  border: 1px solid var(--w-border);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+}
+.w-vol-slider:hover::-moz-range-thumb {
+  background: radial-gradient(circle, var(--w-accent) 0 4.6px, var(--w-thumb-bg) 5.1px);
+}
+.w-vol-slider:active::-moz-range-thumb {
+  background: radial-gradient(circle, var(--w-accent) 0 3px, var(--w-thumb-bg) 3.5px);
 }
 
 /* ── Progress bar ── */

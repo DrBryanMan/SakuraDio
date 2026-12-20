@@ -7,6 +7,7 @@
  */
 
 import { createPosterEl, fmtRelativeTime, h, icon, tierIcon } from "../core/dom.js";
+import { noteAction } from "../core/diagnostics.js";
 import { mediaUrl } from "../core/config.js";
 import { getBlossomTierMeta, getServerNowMs, store, subscribe } from "../core/store.js";
 import { apiRequest, logoutAccount } from "../core/api.js";
@@ -37,6 +38,7 @@ import {
   routeHref,
 } from "../core/router.js";
 import {
+  createFavoriteArtistButton,
   createFavoriteButton,
   openAuthDialog,
   startHikkaOAuthRedirect,
@@ -61,7 +63,9 @@ import {
 import {
   createBannerArtEl,
   createProfileAvatarEl,
+  openBannerLightbox,
 } from "../components/profile-banners.js";
+import { openFluentDialog } from "../components/dialog.js";
 import { openFollowsDialog } from "../components/profile-dialogs.js";
 import { openShareCardDialog } from "../components/profile-share-card.js";
 import { invalidateHovercardCache } from "../components/profile-hovercard.js";
@@ -102,9 +106,82 @@ function renderSocialBtnGlyph(id) {
   return icon("link", "sm");
 }
 
-function renderLevelCard(levelInfo, { onDark = false } = {}) {
+const DEFAULT_XP_WEIGHTS = Object.freeze({
+  order: 15,
+  vote: 5,
+  played: 10,
+  listen: 3,
+  proposalApproved: 40,
+  playlistLikeReceived: 10,
+});
+
+function openXpInfoDialog(levelInfo, username = "") {
+  const lvl = levelInfo || {};
+  const weights = { ...DEFAULT_XP_WEIGHTS, ...(lvl.weights || {}) };
+  const breakdown = lvl.breakdown || {};
+  const rows = [
+    { label: "Замовлення треку в чергу", weight: weights.order, earned: Number(breakdown.orders || 0), ic: "queueAdd" },
+    { label: "Голос підтримки за трек", weight: weights.vote, earned: Number(breakdown.votes || 0), ic: "plus" },
+    { label: "Замовлення прозвучало в етері", weight: weights.played, earned: Number(breakdown.played || 0), ic: "radio" },
+    { label: "Прослуханий трек (плеєр увімкнено)", weight: weights.listen, earned: Number(breakdown.listens || 0), ic: "headphones" },
+    { label: "Схвалена заявка на пісню або аніме", weight: weights.proposalApproved, earned: Number(breakdown.proposals || 0), ic: "check" },
+    { label: "Лайк іншого слухача на твій плейлист", weight: weights.playlistLikeReceived, earned: Number(breakdown.playlistLikes || 0), ic: "heartFilled" },
+  ];
+  const curLevel = Number(lvl.level || 1);
+  const nextStepXp = 100 + Math.max(0, curLevel - 1) * 60;
+
+  let dlg;
+  dlg = openFluentDialog({
+    title: "Як нараховується досвід (XP)",
+    subtitle: username
+      ? `Рівень ${curLevel} · ${lvl.title || "Новачок етеру"} · Усього ${lvl.xp || 0} XP (${username})`
+      : "Кожна корисна дія на радіо автоматично додає досвід і піднімає рівень.",
+    body: [
+      h(
+        "div",
+        { class: "xp-info-list" },
+        ...rows.map((row) =>
+          h(
+            "div",
+            { class: "xp-info-row" },
+            h("span", { class: "xp-info-icon", "aria-hidden": "true" }, icon(row.ic, "sm")),
+            h("span", { class: "xp-info-label" }, row.label),
+            h("span", { class: "badge accent num xp-info-weight" }, `+${row.weight} XP`),
+            h("span", { class: "xp-info-earned num", title: "Набрано в цій категорії" }, `${row.earned} XP`),
+          ),
+        ),
+      ),
+      h(
+        "p",
+        { class: "xp-info-formula muted" },
+        lvl.isMaxLevel
+          ? `Досягнуто максимального рівня (${lvl.maxLevel || curLevel}).`
+          : `Для переходу з рівня ${curLevel} на ${curLevel + 1} потрібно ${nextStepXp} XP (формула: 100 + (рівень − 1) × 60 XP).`,
+      ),
+    ],
+    footer: [
+      h("button", { type: "button", class: "btn accent", onclick: () => dlg.close() }, "Зрозуміло"),
+    ],
+  });
+}
+
+function renderLevelCard(levelInfo, { onDark = false, username = "" } = {}) {
   const lvl = levelInfo || { level: 1, title: "Новачок етеру", xp: 0, currentLevelXp: 0, nextLevelXp: 100, remainingXp: 100, progressPct: 0, isMaxLevel: false };
   const pct = Math.max(0, Math.min(100, Number(lvl.progressPct || 0)));
+  const infoBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "profile-level-info-btn",
+      title: "За що нараховується досвід (XP)?",
+      "aria-label": "За що нараховується досвід (XP)?",
+      onclick: (e) => {
+        e.stopPropagation();
+        openXpInfoDialog(lvl, username);
+      },
+    },
+    icon("info", "sm"),
+  );
   return h(
     "div",
     { class: `profile-level-card${onDark ? " is-on-dark" : ""}` },
@@ -117,7 +194,12 @@ function renderLevelCard(levelInfo, { onDark = false } = {}) {
         h("span", { class: "profile-level-pill num" }, `LVL ${lvl.level || 1}`),
         h("strong", { class: "truncate" }, lvl.title || "Новачок етеру"),
       ),
-      h("span", { class: "profile-level-pct num" }, lvl.isMaxLevel ? "MAX" : `${pct}%`),
+      h(
+        "div",
+        { class: "profile-level-top-right" },
+        h("span", { class: "profile-level-pct num" }, lvl.isMaxLevel ? "MAX" : `${pct}%`),
+        infoBtn,
+      ),
     ),
     h(
       "div",
@@ -139,6 +221,8 @@ export function mountProfileView(container, routeUsername = null) {
   let topStatsTab = "tracks"; // tracks | animes | artists
   let recentActivityTab = "orders"; // orders | votes
   let playlistsSubTab = "created"; // created | liked
+  let favoritesSubTab = "tracks"; // tracks | artists
+  let favArtistFilter = "";
   let favFilter = "";
   let favType = "ALL";
   let favMood = "ALL"; // ALL | calm | balanced | energetic | intense
@@ -157,7 +241,8 @@ export function mountProfileView(container, routeUsername = null) {
   let wallItems = [];
   let wallCounts = { all: 0, post: 0, dedication: 0 };
   let wallHasMore = false;
-  let wallLoadedForUser = null;
+  let wallError = "";
+  let wallRequest = null;
   let wallLoading = false;
   let wallPosting = false;
 
@@ -167,8 +252,28 @@ export function mountProfileView(container, routeUsername = null) {
   let disposed = false;
 
   const resolveUsername = () => routeUsername || store.session.user?.username || null;
+  let profileRequest = null;
+  let refreshPending = false;
+  let refreshTimer = null;
+  const scheduleRefresh = () => {
+    if (disposed || refreshTimer !== null) return;
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null;
+      fetchProfile({ silent: true });
+    }, 250);
+  };
 
   const fetchProfile = async ({ silent = false } = {}) => {
+    if (disposed) return;
+    if (silent && profileRequest) {
+      refreshPending = true;
+      return;
+    }
+    clearTimeout(refreshTimer);
+    refreshTimer = null;
+    refreshPending = false;
+    profileRequest?.abort();
+    profileRequest = null;
     const uname = resolveUsername();
     if (!uname) {
       loading = false;
@@ -181,19 +286,27 @@ export function mountProfileView(container, routeUsername = null) {
       loadError = "";
       render();
     }
+    const request = profileRequest = new AbortController();
     try {
-      const data = await apiRequest(`/api/users/${encodeURIComponent(uname)}`);
-      if (disposed) return;
+      const data = await apiRequest(`/api/users/${encodeURIComponent(uname)}`, { signal: request.signal });
+      if (disposed || request.signal.aborted) return;
+      if (profileData?.user?.id !== data?.user?.id && activeTab === "wall") {
+        wallRequest?.abort();
+        wallItems = [];
+        activeTab = "overview";
+      }
       profileData = data;
       loadError = "";
     } catch (err) {
-      if (disposed) return;
+      if (disposed || request.signal.aborted || (silent && profileData)) return;
       loadError = err.message || "Не вдалося завантажити профіль";
       profileData = null;
     } finally {
-      if (!disposed) {
+      if (!disposed && profileRequest === request) {
+        profileRequest = null;
         loading = false;
         render();
+        if (refreshPending) scheduleRefresh();
       }
     }
   };
@@ -201,15 +314,18 @@ export function mountProfileView(container, routeUsername = null) {
   const fetchWall = async ({ append = false } = {}) => {
     const uname = profileData?.user?.username;
     if (!uname) return;
+    wallRequest?.abort();
+    const request = wallRequest = new AbortController();
+    wallError = "";
     wallLoading = true;
     render();
     try {
       const offset = append ? wallItems.length : 0;
       const res = await apiRequest(
         `/api/users/${encodeURIComponent(uname)}/wall?kind=${encodeURIComponent(wallFilter)}&offset=${offset}&limit=20`,
+        { signal: request.signal },
       );
-      if (disposed) return;
-      wallLoadedForUser = uname;
+      if (disposed || request.signal.aborted) return;
       wallCounts = res.counts || wallCounts;
       wallHasMore = Boolean(res.hasMore);
       wallItems = append ? [...wallItems, ...(res.items || [])] : [...(res.items || [])];
@@ -217,9 +333,12 @@ export function mountProfileView(container, routeUsername = null) {
         profileData.stats.wallItemsCount = wallCounts.all ?? wallItems.length;
       }
     } catch (err) {
-      if (!disposed) showToast(err.message || "Не вдалося завантажити стіну", "err");
+      if (disposed || request.signal.aborted) return;
+      wallError = err.message || "Не вдалося завантажити стіну";
+      if (wallItems.length) showToast(wallError, "err");
     } finally {
-      if (!disposed) {
+      if (!disposed && wallRequest === request) {
+        wallRequest = null;
         wallLoading = false;
         render();
       }
@@ -803,6 +922,7 @@ export function mountProfileView(container, routeUsername = null) {
   };
 
   const renderFavoritesListOnly = () => {
+    noteAction("Оновлення обраного");
     if (!favListHost || !profileData) return;
     const allFavs = profileData.favorites || [];
     const isOwn = Boolean(store.session.user && profileData?.user?.id === store.session.user.id);
@@ -811,7 +931,7 @@ export function mountProfileView(container, routeUsername = null) {
       type: favType,
       mood: favMood,
       onlyShared: !isOwn && favSharedOnly,
-      myFavoriteIds: store.favoriteTrackIds,
+      myFavoriteIds: store.session.favoriteTrackIds,
     });
 
     const groups = groupAndSortFavorites(filtered, favSort);
@@ -889,10 +1009,177 @@ export function mountProfileView(container, routeUsername = null) {
     }
 
     const allFavs = profileData.favorites || [];
+    const allFavArtists = profileData.favoriteArtists || [];
     const isOwnProfile = Boolean(store.session.user && profileData?.user?.id === store.session.user.id);
+
+    const favSubTabs = [
+      { id: "tracks", label: "Треки", count: allFavs.length },
+      { id: "artists", label: "Виконавці", count: allFavArtists.length },
+    ];
+    const renderFavSubTabs = () =>
+      h(
+        "div",
+        { class: "selector-bar", role: "tablist", "aria-label": "Розділи обраного" },
+        ...favSubTabs.map((tb) =>
+          h(
+            "button",
+            {
+              type: "button",
+              role: "tab",
+              "aria-selected": String(favoritesSubTab === tb.id),
+              onclick: () => {
+                if (favoritesSubTab === tb.id) return;
+                favoritesSubTab = tb.id;
+                render();
+              },
+            },
+            tb.label,
+            h("span", { class: "count num" }, String(tb.count)),
+          ),
+        ),
+      );
+
+    if (favoritesSubTab === "artists") {
+      const artistsGridHost = h("div", { class: "fav-artists-host" });
+      const artistsMetaEl = h("div", { class: "fav-summary-meta" });
+
+      const renderFavArtistsList = () => {
+        const needle = favArtistFilter.trim().toLowerCase();
+        const filteredArtists = allFavArtists.filter((a) => {
+          if (!needle) return true;
+          return (
+            String(a.name || "").toLowerCase().includes(needle) ||
+            String(a.alias || "").toLowerCase().includes(needle)
+          );
+        });
+        artistsMetaEl.replaceChildren(
+          h(
+            "span",
+            { class: "badge accent fav-stat-pill num", title: "Улюблених виконавців" },
+            icon("mic", "sm"),
+            h("span", { class: "fav-stat-label" }, "Виконавців"),
+            h("strong", null, String(filteredArtists.length)),
+          ),
+        );
+        if (!filteredArtists.length) {
+          artistsGridHost.replaceChildren(
+            h(
+              "div",
+              { class: "empty", style: { padding: "40px 20px" } },
+              icon("mic"),
+              h(
+                "p",
+                null,
+                allFavArtists.length
+                  ? "Нічого не знайдено за пошуком"
+                  : isOwnProfile
+                  ? "У вас ще немає улюблених виконавців. Додайте виконавця з каталогу або його сторінки!"
+                  : "Цей учасник ще не додав улюблених виконавців",
+              ),
+              !allFavArtists.length && isOwnProfile
+                ? h(
+                    "button",
+                    { type: "button", class: "btn sm accent", onclick: () => navigate("/artists") },
+                    icon("mic", "sm"),
+                    "Переглянути виконавців",
+                  )
+                : null,
+            ),
+          );
+          return;
+        }
+        artistsGridHost.replaceChildren(
+          h(
+            "div",
+            { class: "fav-artists-grid" },
+            ...filteredArtists.map((artist) => {
+              const displayName = artist.alias || artist.name || "Виконавець";
+              const photoSrc = mediaUrl(artist.photo);
+              const initial = displayName.slice(0, 1).toUpperCase();
+              const avatarEl = h("div", { class: "fav-artist-avatar" });
+              if (photoSrc) {
+                const img = h("img", { src: photoSrc, alt: displayName, loading: "lazy", referrerpolicy: "no-referrer" });
+                img.addEventListener("error", () => avatarEl.replaceChildren(document.createTextNode(initial)));
+                avatarEl.appendChild(img);
+              } else {
+                avatarEl.textContent = initial;
+              }
+              const subParts = [];
+              if (artist.alias && artist.alias !== artist.name) subParts.push(artist.name);
+              if (artist.tracksCount > 0) subParts.push(`${artist.tracksCount} трек.`);
+              if (artist.releasesCount > 0) subParts.push(`${artist.releasesCount} реліз.`);
+              return h(
+                "article",
+                { class: "fav-artist-card" },
+                h(
+                  "a",
+                  {
+                    href: routeHref(artistRoute(artist.id)),
+                    class: "fav-artist-link",
+                    onclick: (e) => {
+                      e.preventDefault();
+                      navigate(artistRoute(artist.id));
+                    },
+                  },
+                  avatarEl,
+                  h(
+                    "div",
+                    { class: "fav-artist-meta" },
+                    h("strong", { class: "truncate", title: displayName }, displayName),
+                    subParts.length
+                      ? h("small", { class: "truncate muted" }, subParts.join(" · "))
+                      : null,
+                  ),
+                ),
+                createFavoriteArtistButton(artist, { size: "sm" }),
+              );
+            }),
+          ),
+        );
+      };
+
+      const artistSearchIn = h("input", {
+        type: "search",
+        class: "textbox",
+        value: favArtistFilter,
+        placeholder: "Пошук виконавця…",
+        "aria-label": "Пошук серед улюблених виконавців",
+        oninput: (e) => {
+          favArtistFilter = e.target.value;
+          renderFavArtistsList();
+        },
+      });
+
+      renderFavArtistsList();
+      return h(
+        "section",
+        { class: "card" },
+        h(
+          "div",
+          { class: "artist-tracks-head profile-fav-head" },
+          h(
+            "div",
+            { class: "artist-tracks-head-top" },
+            h("div", { class: "fav-head-title" }, h("h2", null, icon("heartFilled"), "Обране"), renderFavSubTabs()),
+            allFavArtists.length
+              ? h(
+                  "div",
+                  { class: "artist-tracks-tools" },
+                  h("div", { class: "textbox-wrap fav-search-wrap" }, artistSearchIn, icon("search")),
+                )
+              : null,
+          ),
+          allFavArtists.length
+            ? h("div", { class: "artist-tracks-head-bottom" }, h("span"), artistsMetaEl)
+            : null,
+        ),
+        artistsGridHost,
+      );
+    }
+
     const sharedCount =
       !isOwnProfile && store.session.user
-        ? allFavs.filter((tr) => store.favoriteTrackIds.has(tr.id)).length
+        ? allFavs.filter((tr) => store.session.favoriteTrackIds.has(tr.id)).length
         : 0;
 
     favMetaEl = h("div", { class: "fav-summary-meta" });
@@ -992,7 +1279,7 @@ export function mountProfileView(container, routeUsername = null) {
                   type: favType,
                   mood: favMood,
                   onlyShared: !isOwnProfile && favSharedOnly,
-                  myFavoriteIds: store.favoriteTrackIds,
+                  myFavoriteIds: store.session.favoriteTrackIds,
                 });
                 const picked = pickRandomAvailableTrack(currentFiltered, store.radio, getServerNowMs());
                 if (!picked) {
@@ -1003,7 +1290,6 @@ export function mountProfileView(container, routeUsername = null) {
               },
             },
             icon("dice", "sm"),
-            "Випадковий трек",
           )
         : null;
 
@@ -1041,6 +1327,7 @@ export function mountProfileView(container, routeUsername = null) {
             "div",
             { class: "fav-head-title" },
             h("h2", null, icon("heartFilled"), "Обране"),
+            renderFavSubTabs(),
             randomBtn,
             playlistBtn,
             sharedBtn,
@@ -1216,10 +1503,6 @@ export function mountProfileView(container, routeUsername = null) {
     const canPost = Boolean(store.session.user && (user.wallEnabled || isOwn || isAdmin));
     const nowMs = getServerNowMs();
 
-    if (wallLoadedForUser !== user.username && !wallLoading) {
-      fetchWall({ append: false });
-    }
-
     const filterDefs = [
       { id: "all", label: "Усі", count: wallCounts.all },
       { id: "dedication", label: "Присвяти", iconName: "mail", count: wallCounts.dedication },
@@ -1274,6 +1557,9 @@ export function mountProfileView(container, routeUsername = null) {
 
     const feedNodes = wallLoading && !wallItems.length
       ? [h("div", { class: "empty", style: { padding: "32px 16px" } }, h("p", null, "Завантаження стіни…"))]
+      : wallError && !wallItems.length
+      ? [h("div", { class: "empty" }, h("p", null, wallError),
+          h("button", { type: "button", class: "btn sm", onclick: () => fetchWall() }, "Спробувати знову"))]
       : !wallItems.length
       ? [h("div", { class: "empty", style: { padding: "36px 16px" } }, icon("chat"), h("p", null, "На стіні ще немає дописів або присвят"))]
       : wallItems.map((it) => {
@@ -1399,6 +1685,8 @@ export function mountProfileView(container, routeUsername = null) {
                 onclick: () => {
                   if (wallFilter === f.id) return;
                   wallFilter = f.id;
+                  wallItems = [];
+                  wallHasMore = false;
                   fetchWall({ append: false });
                 },
               },
@@ -1435,6 +1723,7 @@ export function mountProfileView(container, routeUsername = null) {
   };
 
   const render = () => {
+    noteAction("Оновлення профілю");
     destroyFavMenus();
     favListHost = null;
     favMetaEl = null;
@@ -1500,12 +1789,46 @@ export function mountProfileView(container, routeUsername = null) {
     const isOwn = Boolean(store.session.user && store.session.user.id === user.id);
     const pres = presenceInfo(user);
     const memberSince = formatMemberSince(user.createdAt);
-    const isTall = (user.coverLayout || "tall") === "tall";
+    const coverLayout = user.coverLayout === "classic" || user.coverLayout === "full" ? user.coverLayout : "tall";
+    const isTallOrFull = coverLayout !== "classic";
+    const isFull = coverLayout === "full";
     const profileHue = resolveEffectiveProfileHue(user);
-    const bannerArt = createBannerArtEl({ cover: user.cover, coverPreset: user.coverPreset });
+    const bannerArt = createBannerArtEl({
+      cover: user.cover,
+      coverPreset: user.coverPreset,
+      coverPosition: user.coverPosition,
+    });
     const tierMeta = getBlossomTierMeta(user.premiumTier);
 
     const openEditor = () => navigate("/profile/edit");
+    const bannerActions =
+      bannerArt || isOwn
+        ? h(
+            "div",
+            { class: "profile-banner-actions" },
+            bannerArt
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "profile-banner-edit-btn is-icon",
+                    title: "Показати банер повністю",
+                    "aria-label": "Показати банер повністю",
+                    onclick: () =>
+                      openBannerLightbox({
+                        cover: user.cover,
+                        coverPreset: user.coverPreset,
+                        title: user.cover ? `Банер · ${user.username}` : "",
+                      }),
+                  },
+                  icon("expand", "sm"),
+                )
+              : null,
+            isOwn
+              ? h("button", { type: "button", class: "profile-banner-edit-btn", onclick: openEditor }, icon("edit", "sm"), "Змінити банер")
+              : null,
+          )
+        : null;
 
     const shareProfileLink = async () => {
       const url = `${window.location.origin}${routeHref(profileRoute(user.username))}`;
@@ -1547,15 +1870,13 @@ export function mountProfileView(container, routeUsername = null) {
       memberSince ? h("span", { class: "profile-member-since" }, `· На радіо з ${memberSince}`) : null,
     );
 
-    const heroTopBlock = isTall
+    const heroTopBlock = isTallOrFull
       ? h(
           "div",
-          { class: "profile-cover-tall" },
+          { class: `profile-cover-tall${isFull ? " is-full" : ""}` },
           bannerArt,
           h("div", { class: "profile-cover-tall-scrim", "aria-hidden": "true" }),
-          isOwn
-            ? h("button", { type: "button", class: "profile-banner-edit-btn", onclick: openEditor }, icon("edit", "sm"), "Змінити банер")
-            : null,
+          bannerActions,
           h(
             "div",
             { class: "profile-tall-content" },
@@ -1570,7 +1891,7 @@ export function mountProfileView(container, routeUsername = null) {
                 presenceMetaRow,
               ),
             ),
-            renderLevelCard(profileData.levelInfo, { onDark: true }),
+            renderLevelCard(profileData.levelInfo, { onDark: true, username: user.username }),
           ),
         )
       : h(
@@ -1580,9 +1901,7 @@ export function mountProfileView(container, routeUsername = null) {
             "div",
             { class: `profile-cover${bannerArt ? " has-img" : ""}` },
             bannerArt,
-            isOwn
-              ? h("button", { type: "button", class: "profile-banner-edit-btn", onclick: openEditor }, icon("edit", "sm"), "Змінити банер")
-              : null,
+            bannerActions,
           ),
           h(
             "div",
@@ -1598,7 +1917,7 @@ export function mountProfileView(container, routeUsername = null) {
                 presenceMetaRow,
               ),
             ),
-            renderLevelCard(profileData.levelInfo, { onDark: false }),
+            renderLevelCard(profileData.levelInfo, { onDark: false, username: user.username }),
           ),
         );
 
@@ -1747,14 +2066,18 @@ export function mountProfileView(container, routeUsername = null) {
         title: "Прослухано замовлених треків із увімкненим плеєром",
         chips: listenDurStr ? [listenDurStr] : [],
       },
-      { label: "В обраному", value: stats.favoritesCount },
+      {
+        label: "В обраному",
+        value: stats.favoritesCount,
+        chips: stats.favoriteArtistsCount > 0 ? [`Виконавців ${stats.favoriteArtistsCount}`] : [],
+      },
     ]);
 
     const achievementsCount = Number(stats.achievementsCount ?? 0);
     const wallCnt = Number(stats.wallItemsCount ?? 0);
     const tabs = [
       { id: "overview", label: "Огляд", count: null },
-      { id: "favorites", label: "Обране", count: profileData.favoritesHidden ? null : (stats.favoritesCount ?? 0) },
+      { id: "favorites", label: "Обране", count: profileData.favoritesHidden ? null : ((stats.favoritesCount ?? 0) + (stats.favoriteArtistsCount ?? 0)) },
       { id: "playlists", label: "Плейлисти", count: (profileData.playlists || []).length + (profileData.likedPlaylists || []).length },
       { id: "wall", label: "Стіна", count: wallCnt > 0 ? wallCnt : null },
       { id: "achievements", label: "Досягнення", count: achievementsCount > 0 ? achievementsCount : null },
@@ -1803,9 +2126,9 @@ export function mountProfileView(container, routeUsername = null) {
                   "aria-selected": String(activeTab === tb.id),
                   onclick: () => {
                     activeTab = tb.id;
+                    if (tb.id === "wall") return fetchWall();
                     render();
                     if (tb.id === "overview") fetchProfile({ silent: true });
-                    if (tb.id === "wall") fetchWall({ append: false });
                   },
                 },
                 tb.label,
@@ -1821,27 +2144,47 @@ export function mountProfileView(container, routeUsername = null) {
     container.replaceChildren(scopeEl);
   };
 
+  // Listener count updates also emit "radio", but don't change profile actions.
+  const radioSignature = () => {
+    const { current, queue, cooldowns, animeCooldowns, nightMode, stats, catalogVersion } = store.radio;
+    return JSON.stringify([
+      current?.id, current?.startedAt, queue?.map(({ id, votes }) => [id, votes]),
+      cooldowns, animeCooldowns, nightMode, stats?.recentRequests?.[0], catalogVersion,
+    ]);
+  };
+  let lastRadioSignature = radioSignature();
   const unsubs = [
     subscribe("presence", (msg) => {
       if (profileData?.user && msg?.userId === profileData.user.id && profileData.user.presence !== "hidden") {
         profileData.user.presence = msg.presence;
         if (msg.lastSeenAt) profileData.user.lastSeenAt = msg.lastSeenAt;
-        render();
+        const pill = container.querySelector(".profile-presence-row .presence-pill");
+        if (pill) {
+          const pres = presenceInfo(profileData.user);
+          pill.className = `presence-pill ${pres.cls}`;
+          pill.replaceChildren(h("span", { class: "presence-dot" }), pres.label);
+        }
       }
     }),
     subscribe("radio", () => {
+      const next = radioSignature();
+      if (next === lastRadioSignature) return;
+      lastRadioSignature = next;
       if (!profileData) return;
       if (activeTab === "favorites" && favListHost) {
         renderFavoritesListOnly();
       } else {
-        fetchProfile({ silent: true });
+        scheduleRefresh();
       }
     }),
     subscribe("favorites", () => {
-      if (profileData) fetchProfile({ silent: true });
+      if (profileData) scheduleRefresh();
+    }),
+    subscribe("favoriteArtists", () => {
+      if (profileData) scheduleRefresh();
     }),
     subscribe("playlists", () => {
-      if (profileData) fetchProfile({ silent: true });
+      if (profileData) scheduleRefresh();
     }),
     subscribe("session", () => {
       if (!routeUsername) fetchProfile();
@@ -1861,6 +2204,9 @@ export function mountProfileView(container, routeUsername = null) {
   fetchProfile();
   return () => {
     disposed = true;
+    clearTimeout(refreshTimer);
+    profileRequest?.abort();
+    wallRequest?.abort();
     destroyFavMenus();
     clearInterval(cdTimer);
     unsubs.forEach((fn) => fn());

@@ -1,4 +1,4 @@
-/** SakuraDio Lightweight Embed Widget Controller (compact, card, full, badge). */
+/** sakuradio. Lightweight Embed Widget Controller (compact, card, full, badge). */
 
 const VALID_STYLES = new Set(["compact", "card", "full", "badge", "poster", "vinyl", "banner", "ticker"]);
 const OBS_OVERLAY_STYLES = new Set(["badge", "vinyl"]);
@@ -6,8 +6,9 @@ const LS_VOL_KEY = "sakuradio:embed-volume";
 
 const ICON_PLAY = '<svg viewBox="0 0 20 20"><path d="M17.22 8.68a1.5 1.5 0 0 1 0 2.63l-10 5.5A1.5 1.5 0 0 1 5 15.5v-11A1.5 1.5 0 0 1 7.22 3.2z"/></svg>';
 const ICON_PAUSE = '<svg viewBox="0 0 20 20"><path d="M5 2a2 2 0 0 0-2 2v12c0 1.1.9 2 2 2h2a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm8 0a2 2 0 0 0-2 2v12c0 1.1.9 2 2 2h2a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z"/></svg>';
-const ICON_VOL = '<svg viewBox="0 0 20 20"><path d="M12 3a1 1 0 0 0-1.68-.73l-3.88 3.6A.5.5 0 0 1 6.1 6H3.5C2.67 6 2 6.67 2 7.5v5c0 .83.67 1.5 1.5 1.5h2.6a.5.5 0 0 1 .34.13l3.88 3.6a1 1 0 0 0 1.68-.74zm3.26 1.63a.5.5 0 0 1 .7.04 8 8 0 0 1 0 10.66.5.5 0 0 1-.74-.66 7 7 0 0 0 0-9.34.5.5 0 0 1 .04-.7"/></svg>';
-const ICON_MUTE = '<svg viewBox="0 0 20 20"><path d="M12 3a1 1 0 0 0-1.68-.73l-3.88 3.6A.5.5 0 0 1 6.1 6H3.5C2.67 6 2 6.67 2 7.5v5c0 .83.67 1.5 1.5 1.5h2.6a.5.5 0 0 1 .34.13l3.88 3.6a1 1 0 0 0 1.68-.74zm1.12 4.65c.2-.2.51-.2.71 0L15.48 9.3l1.64-1.64a.5.5 0 1 1 .71.7L16.18 10l1.65 1.65a.5.5 0 1 1-.7.7l-1.65-1.64-1.65 1.64a.5.5 0 1 1-.7-.7L14.78 10l-1.65-1.65a.5.5 0 0 1 0-.7"/></svg>';
+const ICON_VOL_HIGH = '<svg viewBox="0 0 20 20"><path d="M12 3a1 1 0 0 0-1.68-.73l-3.88 3.6A.5.5 0 0 1 6.1 6H3.5C2.67 6 2 6.67 2 7.5v5c0 .83.67 1.5 1.5 1.5h2.6a.5.5 0 0 1 .34.13l3.88 3.6a1 1 0 0 0 1.68-.74zM7.12 6.6 11 3v14l-3.88-3.6A1.5 1.5 0 0 0 6.1 13H3.5a.5.5 0 0 1-.5-.5v-5c0-.28.22-.5.5-.5h2.6c.38 0 .75-.14 1.02-.4m8.14-1.97a.5.5 0 0 1 .7.04 8 8 0 0 1 0 10.66.5.5 0 0 1-.74-.66 7 7 0 0 0 0-9.34.5.5 0 0 1 .04-.7m-1.18 8.3a.5.5 0 0 1-.18-.68 4.5 4.5 0 0 0 0-4.5.5.5 0 1 1 .86-.5 5.5 5.5 0 0 1 0 5.5.5.5 0 0 1-.68.18"/></svg>';
+const ICON_VOL_LOW = '<svg viewBox="0 0 20 20"><path d="M12 3a1 1 0 0 0-1.68-.73l-3.88 3.6A.5.5 0 0 1 6.1 6H3.5C2.67 6 2 6.67 2 7.5v5c0 .83.67 1.5 1.5 1.5h2.6a.5.5 0 0 1 .34.13l3.88 3.6a1 1 0 0 0 1.68-.74zM7.12 6.6 11 3v14l-3.88-3.6A1.5 1.5 0 0 0 6.1 13H3.5a.5.5 0 0 1-.5-.5v-5c0-.28.22-.5.5-.5h2.6c.38 0 .75-.14 1.02-.4m6.96 6.33a.5.5 0 0 1-.18-.68 4.5 4.5 0 0 0 0-4.5.5.5 0 1 1 .86-.5 5.5 5.5 0 0 1 0 5.5.5.5 0 0 1-.68.18"/></svg>';
+const ICON_MUTE = '<svg viewBox="0 0 20 20"><path d="M12 3a1 1 0 0 0-1.68-.73l-3.88 3.6A.5.5 0 0 1 6.1 6H3.5C2.67 6 2 6.67 2 7.5v5c0 .83.67 1.5 1.5 1.5h2.6a.5.5 0 0 1 .34.13l3.88 3.6a1 1 0 0 0 1.68-.74zM7.12 6.6 11 3v14l-3.88-3.6A1.5 1.5 0 0 0 6.1 13H3.5a.5.5 0 0 1-.5-.5v-5c0-.28.22-.5.5-.5h2.6c.38 0 .75-.14 1.02-.4m6.02 1.05c.2-.2.51-.2.71 0l1.65 1.64 1.64-1.64a.5.5 0 1 1 .71.7L16.2 10l1.65 1.65a.5.5 0 1 1-.7.7l-1.65-1.64-1.65 1.64a.5.5 0 1 1-.7-.7L14.78 10l-1.65-1.65a.5.5 0 0 1 0-.7"/></svg>';
 
 function parseParams() {
   const sp = new URLSearchParams(window.location.search);
@@ -118,8 +119,8 @@ class EmbedApp {
     };
 
     this.playing = false;
-    this.muted = false;
     this.volume = loadSavedVolume();
+    this.muted = this.volume <= 0.001;
     this.activeTrackKey = "";
     this.lastRenderKey = "";
     this.audio = new Audio();
@@ -257,9 +258,53 @@ class EmbedApp {
     this.render();
   }
 
+  getVolumePct() {
+    return this.muted ? 0 : Math.round(this.volume * 100);
+  }
+
+  getVolumeMeta() {
+    if (this.muted || this.volume <= 0.001) {
+      return { key: "mute", svg: ICON_MUTE, label: "Увімкнути звук" };
+    }
+    if (this.volume < 0.5) {
+      return { key: "low", svg: ICON_VOL_LOW, label: "Вимкнути звук" };
+    }
+    return { key: "high", svg: ICON_VOL_HIGH, label: "Вимкнути звук" };
+  }
+
+  syncVolumeUI() {
+    const pct = this.getVolumePct();
+    const volInput = this.root.querySelector('[data-action="volume"]');
+    if (volInput) {
+      volInput.style.setProperty("--vol-pct", `${pct}%`);
+      if (Number(volInput.value) !== pct) volInput.value = String(pct);
+    }
+    const muteBtn = this.root.querySelector('[data-action="mute"]');
+    if (muteBtn) {
+      const meta = this.getVolumeMeta();
+      if (muteBtn.dataset.iconKey !== meta.key) {
+        muteBtn.dataset.iconKey = meta.key;
+        muteBtn.innerHTML = meta.svg;
+      }
+      if (muteBtn.title !== meta.label) {
+        muteBtn.setAttribute("aria-label", meta.label);
+        muteBtn.title = meta.label;
+      }
+    }
+  }
+
   toggleMute() {
-    this.muted = !this.muted;
+    if (this.muted && this.volume <= 0.001) {
+      this.volume = 0.75;
+      this.muted = false;
+      try {
+        localStorage.setItem(LS_VOL_KEY, String(this.volume));
+      } catch {}
+    } else {
+      this.muted = !this.muted;
+    }
     this.audio.volume = this.muted ? 0 : this.volume;
+    this.syncVolumeUI();
     this.render();
   }
 
@@ -271,6 +316,7 @@ class EmbedApp {
     try {
       localStorage.setItem(LS_VOL_KEY, String(clamped));
     } catch {}
+    this.syncVolumeUI();
   }
 
   syncAudio(forceReload = false) {
@@ -358,14 +404,15 @@ class EmbedApp {
     if (!force && renderKey === this.lastRenderKey) return;
     this.lastRenderKey = renderKey;
     const title = cur?.title || (this.state.broadcastPaused ? "Етер на паузі" : "Очікування етеру…");
-    const artist = cur?.artistDisplay || "SakuraDio";
+    const artist = cur?.artistDisplay || "sakuradio.";
     const anime = cur?.animeTitle || "";
     const themeTag = cur?.themeType ? ` • ${cur.themeType}` : "";
     const subLine = anime ? `${artist} • ${anime}` : artist;
     const listeners = listenersLabel(this.state.listenersCount);
     const playIcon = this.playing ? ICON_PAUSE : ICON_PLAY;
     const playAria = this.playing ? "Пауза" : "Слухати етер";
-    const volIcon = this.muted || this.volume <= 0.001 ? ICON_MUTE : ICON_VOL;
+    const volMeta = this.getVolumeMeta();
+    const volPct = this.getVolumePct();
     const dur = cur?.duration ? fmtDuration(cur.duration) : "0:00";
     const elapsed = cur?.duration ? fmtDuration(this.getElapsedSec()) : "0:00";
     const pct = cur?.duration ? Math.min(100, (this.getElapsedSec() / Number(cur.duration)) * 100).toFixed(1) : "0";
@@ -383,7 +430,7 @@ class EmbedApp {
             <div class="w-compact-info">
               <div class="w-compact-top">
                 <span class="w-pill"><span class="w-dot"></span>${statusText}</span>
-                <span class="w-meta-sub w-truncate">SakuraDio • ${escapeHtml(listeners)}</span>
+                <span class="w-meta-sub w-truncate">sakuradio. • ${escapeHtml(listeners)}</span>
               </div>
               <div class="w-compact-title w-truncate" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
               <div class="w-compact-sub w-truncate" title="${escapeHtml(subLine)}">${escapeHtml(subLine)}</div>
@@ -403,7 +450,7 @@ class EmbedApp {
           ${this.posterHtml(cur)}
           <div class="w-badge-info">
             <div class="w-badge-title w-truncate">${escapeHtml(title)}${cur?.artistDisplay ? ` — ${escapeHtml(artist)}` : ""}</div>
-            <div class="w-badge-sub w-truncate">SakuraDio${anime ? ` • ${escapeHtml(anime)}` : ""}</div>
+            <div class="w-badge-sub w-truncate">sakuradio.${anime ? ` • ${escapeHtml(anime)}` : ""}</div>
           </div>
           ${
             this.params.showControls
@@ -448,7 +495,7 @@ class EmbedApp {
                 ${
                   cur?.requestedBy
                     ? `<span class="w-meta-sub w-truncate">Замовив ${escapeHtml(cur.requestedBy)}</span>`
-                    : `<span class="w-meta-sub w-truncate">SakuraDio</span>`
+                    : `<span class="w-meta-sub w-truncate">sakuradio.</span>`
                 }
               </div>
               <div class="w-card-title w-truncate">${escapeHtml(title)}</div>
@@ -494,7 +541,7 @@ class EmbedApp {
             <div class="w-progress"><div class="w-progress-fill" style="width:${pct}%"></div></div>
             <div class="w-poster-foot">
               <span class="w-mono" data-time-cur>${elapsed}</span>
-              <a class="w-brand-link" href="${escapeHtml(this.siteUrl)}" target="_blank" rel="noopener noreferrer">SakuraDio ↗</a>
+              <a class="w-brand-link" href="${escapeHtml(this.siteUrl)}" target="_blank" rel="noopener noreferrer">sakuradio. ↗</a>
             </div>
           </div>
         </div>
@@ -520,7 +567,7 @@ class EmbedApp {
               }
             </div>
             <div class="w-vinyl-title w-truncate" title="${escapeHtml(title)}">${escapeHtml(title)}${cur?.artistDisplay ? ` — ${escapeHtml(artist)}` : ""}</div>
-            <div class="w-vinyl-sub w-truncate">${escapeHtml(anime || "SakuraDio")}${anime ? " • SakuraDio" : ""}</div>
+            <div class="w-vinyl-sub w-truncate">${escapeHtml(anime || "sakuradio.")}${anime ? " • sakuradio." : ""}</div>
             <div class="w-progress"><div class="w-progress-fill" style="width:${pct}%"></div></div>
           </div>
         </div>
@@ -576,7 +623,7 @@ class EmbedApp {
             ${nextOne?.title ? `<span class="w-ticker-sep w-ticker-next-part">|</span><span class="w-ticker-next w-ticker-next-part">Далі: ${escapeHtml(nextOne.title)}</span>` : ""}
           </div>
           <div class="w-eq" aria-hidden="true"><span></span><span></span><span></span></div>
-          <a class="w-brand-link" href="${escapeHtml(this.siteUrl)}" target="_blank" rel="noopener noreferrer">SakuraDio ↗</a>
+          <a class="w-brand-link" href="${escapeHtml(this.siteUrl)}" target="_blank" rel="noopener noreferrer">sakuradio. ↗</a>
         </div>
       `;
     } else {
@@ -589,7 +636,7 @@ class EmbedApp {
               <span class="w-pill"><span class="w-dot"></span>${paused ? "ПАУЗА" : "У ЕТЕРІ"}</span>
               <span class="w-meta-sub w-truncate">${escapeHtml(listeners)}</span>
             </div>
-            <a class="w-brand-link" href="${escapeHtml(this.siteUrl)}" target="_blank" rel="noopener noreferrer">SakuraDio ↗</a>
+            <a class="w-brand-link" href="${escapeHtml(this.siteUrl)}" target="_blank" rel="noopener noreferrer">sakuradio. ↗</a>
           </div>
           <div class="w-card-body">
             ${this.posterHtml(cur)}
@@ -611,8 +658,8 @@ class EmbedApp {
               ${
                 this.params.showControls
                   ? `<div class="w-vol-wrap">
-                       <button type="button" class="w-mute-btn" data-action="mute" aria-label="Гучність">${volIcon}</button>
-                       <input type="range" class="w-vol-slider" data-action="volume" min="0" max="100" value="${Math.round((this.muted ? 0 : this.volume) * 100)}" aria-label="Гучність" />
+                       <button type="button" class="w-mute-btn" data-action="mute" data-icon-key="${volMeta.key}" aria-label="${volMeta.label}" title="${volMeta.label}">${volMeta.svg}</button>
+                       <input type="range" class="w-vol-slider" data-action="volume" min="0" max="100" value="${volPct}" style="--vol-pct:${volPct}%" aria-label="Гучність" />
                      </div>`
                   : ""
               }
@@ -637,6 +684,7 @@ class EmbedApp {
         this.setVolume(Number(e.target.value) / 100);
       });
     }
+    this.syncVolumeUI();
   }
 }
 

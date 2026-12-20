@@ -118,7 +118,7 @@ def clear_hikka_franchise_cache() -> None:
 
 
 def normalize_hikka_anime(data: dict[str, Any], fallback_mal_id: int | None = None) -> dict[str, Any]:
-    """Normalize Hikka API response into SakuraDio anime preview fields."""
+    """Normalize Hikka API response into sakuradio. anime preview fields."""
     mal_id = data.get("mal_id") or fallback_mal_id
     title_en = (data.get("title_en") or "").strip()
     title_ja = (data.get("title_ja") or "").strip()
@@ -148,7 +148,7 @@ def normalize_hikka_anime(data: dict[str, Any], fallback_mal_id: int | None = No
 
 
 def parse_hikka_ost(ost_list: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    """Parse Hikka `ost` array into normalized SakuraDio theme items."""
+    """Parse Hikka `ost` array into normalized sakuradio. theme items."""
     themes: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     for item in ost_list or []:
@@ -963,7 +963,7 @@ async def ping_hikka_token_keepalive(
 
 
 def normalize_hikka_watch_entry(raw: dict[str, Any]) -> dict[str, Any]:
-    """Normalize a Hikka WatchResponse into SakuraDio watch-entry fields."""
+    """Normalize a Hikka WatchResponse into sakuradio. watch-entry fields."""
     status_val = str(raw.get("status") or "").strip().lower()
     anime_raw = raw.get("anime")
     anime_brief = normalize_hikka_anime(anime_raw) if isinstance(anime_raw, dict) else None

@@ -7,11 +7,20 @@ import { getAllTracksFlat, store, subscribe } from "../core/store.js";
 import { ACCENT_PRESETS } from "../core/theme.js";
 import { navigate, profileRoute } from "../core/router.js";
 import {
-  PROFILE_BANNER_PRESETS,
+  COVER_LAYOUT_OPTIONS,
+  getBannerPresetById,
   getBlossomRankFromUser,
+  normalizeCoverLayout,
+  resolveBannerObjectPosition,
   searchPinnedTrackCandidates,
 } from "../core/profile-logic.js";
-import { createBannerArtEl, createProfileAvatarEl } from "../components/profile-banners.js";
+import {
+  attachBannerPreviewDrag,
+  createBannerArtEl,
+  createBannerPositionControl,
+  createProfileAvatarEl,
+  renderBannerPresetPicker,
+} from "../components/profile-banners.js";
 import { invalidateHovercardCache } from "../components/profile-hovercard.js";
 import { openAuthDialog, startHikkaOAuthRedirect } from "../components/auth-dialog.js";
 import { hikkaIcon } from "../components/hikka-icon.js";
@@ -149,8 +158,9 @@ export function mountProfileEditView(container) {
 
     let chosenSource = user.hasHikka ? user.nickSource || "custom" : "custom";
     let chosenGender = user.gender || "";
-    let chosenCoverLayout = user.coverLayout === "classic" ? "classic" : "tall";
+    let chosenCoverLayout = normalizeCoverLayout(user.coverLayout);
     let chosenCoverPreset = sessionUser.savedCoverPreset ?? user.coverPreset ?? "";
+    let chosenCoverPosition = user.coverPosition || "";
     let clearAvatarFlag = false;
     let clearCoverFlag = false;
     let avatarPreviewSrc = user.avatar || "";
@@ -242,6 +252,7 @@ export function mountProfileEditView(container) {
       oninput: () => {
         clearCoverFlag = false;
         coverPreviewSrc = coverUrlInput.value.trim();
+        chosenCoverPosition = "";
         renderLivePreview();
       },
     });
@@ -256,6 +267,7 @@ export function mountProfileEditView(container) {
           coverBlobUrl = URL.createObjectURL(f);
           clearCoverFlag = false;
           coverPreviewSrc = coverBlobUrl;
+          chosenCoverPosition = "";
           renderLivePreview();
         }
       },
@@ -297,6 +309,36 @@ export function mountProfileEditView(container) {
       placeholder: user.hasPassword ? "Новий пароль (мін. 6 символів)" : "Задати пароль (мін. 6 символів)",
     });
 
+    // Banner focal-point helpers & persistent slider control
+    const getBannerPosState = () => {
+      const activeCover = clearCoverFlag ? "" : coverPreviewSrc || "";
+      const preset = !activeCover && chosenCoverPreset ? getBannerPresetById(chosenCoverPreset) : null;
+      const isActive = Boolean(activeCover) || preset?.kind === "image";
+      const effectivePosition = resolveBannerObjectPosition({
+        cover: activeCover || null,
+        coverPreset: chosenCoverPreset || null,
+        coverPosition: chosenCoverPosition || null,
+      });
+      return { isActive, effectivePosition, hasCustom: Boolean(chosenCoverPosition) };
+    };
+    const syncPreviewPositionOnly = () => {
+      const img = previewHost.querySelector("img.profile-banner-art");
+      if (!img) return;
+      img.style.objectPosition = getBannerPosState().effectivePosition;
+    };
+    const bannerPosCtrl = createBannerPositionControl({
+      getState: getBannerPosState,
+      onChange: (pos) => {
+        chosenCoverPosition = pos;
+        syncPreviewPositionOnly();
+      },
+      onReset: () => {
+        chosenCoverPosition = "";
+        syncPreviewPositionOnly();
+        bannerPosCtrl.sync();
+      },
+    });
+
     // Live Preview
     const previewHost = h("div", { class: "profile-edit-preview-host" });
     const renderLivePreview = () => {
@@ -306,19 +348,42 @@ export function mountProfileEditView(container) {
         avatar: clearAvatarFlag ? null : avatarPreviewSrc || null,
         gender: chosenGender || null,
       };
+      const activeCover = clearCoverFlag ? null : coverPreviewSrc || null;
       const art = createBannerArtEl({
-        cover: clearCoverFlag ? null : coverPreviewSrc || null,
+        cover: activeCover,
         coverPreset: chosenCoverPreset || null,
+        coverPosition: chosenCoverPosition || null,
       });
+      const coverEl = h("div", { class: "profile-edit-preview-cover" }, art, h("div", { class: "profile-edit-preview-scrim" }));
+      if (getBannerPosState().isActive) {
+        attachBannerPreviewDrag(coverEl, {
+          getPosition: () => getBannerPosState().effectivePosition,
+          onChange: (pos) => {
+            chosenCoverPosition = pos;
+            bannerPosCtrl.sync();
+          },
+          onCommit: (pos) => {
+            chosenCoverPosition = pos;
+            bannerPosCtrl.sync();
+          },
+        });
+      }
       const scopeStyle = chosenHue !== "" && canBlossom1 ? { "--profile-hue": chosenHue } : undefined;
+      const isTallOrFull = chosenCoverLayout !== "classic";
+      const isFull = chosenCoverLayout === "full";
+      const layoutHint = isFull
+        ? "Пів екрана (на повну висоту)"
+        : isTallOrFull
+        ? "Високий банер (до опису)"
+        : "Класичний банер";
       previewHost.replaceChildren(
         h(
           "div",
           {
-            class: `profile-edit-preview profile-edit-page-preview profile-scope${chosenHue !== "" && canBlossom1 ? " has-profile-hue" : ""}`,
+            class: `profile-edit-preview profile-edit-page-preview profile-scope ${isTallOrFull ? "is-tall" : "is-classic"}${isFull ? " is-full" : ""}${chosenHue !== "" && canBlossom1 ? " has-profile-hue" : ""}`,
             style: scopeStyle,
           },
-          h("div", { class: "profile-edit-preview-cover" }, art, h("div", { class: "profile-edit-preview-scrim" })),
+          coverEl,
           h(
             "div",
             { class: "profile-edit-preview-body" },
@@ -327,11 +392,12 @@ export function mountProfileEditView(container) {
               "div",
               { class: "profile-edit-preview-meta" },
               h("strong", null, previewUser.username),
-              h("span", null, chosenCoverLayout === "tall" ? "Високий банер (до опису)" : "Класичний банер"),
+              h("span", null, layoutHint),
             ),
           ),
         ),
       );
+      bannerPosCtrl.sync();
     };
     nickInput.addEventListener("input", renderLivePreview);
 
@@ -390,10 +456,7 @@ export function mountProfileEditView(container) {
     );
 
     // Banner Layout segmented
-    const layoutOpts = [
-      { id: "tall", label: "Високий (до опису)" },
-      { id: "classic", label: "Класичний" },
-    ];
+    const layoutOpts = COVER_LAYOUT_OPTIONS;
     const layoutBtns = layoutOpts.map((opt) =>
       h(
         "button",
@@ -411,122 +474,115 @@ export function mountProfileEditView(container) {
       ),
     );
 
-    // Banner Presets Grid
-    const presetGridHost = h("div", { class: "profile-preset-grid" });
+    // Banner Presets Picker (grouped by collection)
+    const presetGridHost = h("div", { class: "profile-preset-groups" });
     const renderPresetGrid = () => {
-      const defaultBtn = h(
-        "button",
-        {
-          type: "button",
-          class: `profile-preset-chip${!chosenCoverPreset ? " is-selected" : ""}`,
-          onclick: () => {
-            chosenCoverPreset = "";
-            renderPresetGrid();
-            renderLivePreview();
-          },
+      renderBannerPresetPicker(presetGridHost, {
+        selectedPresetId: chosenCoverPreset,
+        blossomRank,
+        onSelect: (presetId) => {
+          if (chosenCoverPreset !== presetId || (presetId && coverPreviewSrc)) {
+            chosenCoverPosition = "";
+          }
+          chosenCoverPreset = presetId;
+          if (presetId) {
+            clearCoverFlag = true;
+            coverPreviewSrc = "";
+            coverUrlInput.value = "";
+          }
+          renderPresetGrid();
+          renderLivePreview();
         },
-        h("span", { class: "profile-preset-thumb is-default" }),
-        h("span", { class: "profile-preset-name" }, "Стандартний"),
-      );
-
-      const presetBtns = PROFILE_BANNER_PRESETS.map((p) => {
-        const unlocked = blossomRank >= p.minTierRank;
-        const selected = chosenCoverPreset === p.id;
-        const art = createBannerArtEl({ coverPreset: p.id });
-        return h(
-          "button",
-          {
-            type: "button",
-            class: `profile-preset-chip${selected ? " is-selected" : ""}${!unlocked ? " is-locked" : ""}`,
-            title: unlocked ? p.label : `Потрібен Blossom ${p.tierName}`,
-            onclick: () => {
-              if (!unlocked) {
-                showToast(`Цей банер доступний із рівня Blossom ${p.tierName}`, "info");
-                return;
-              }
-              chosenCoverPreset = p.id;
-              clearCoverFlag = true;
-              coverPreviewSrc = "";
-              coverUrlInput.value = "";
-              renderPresetGrid();
-              renderLivePreview();
-            },
-          },
-          h(
-            "span",
-            { class: "profile-preset-thumb" },
-            art,
-            !unlocked ? h("span", { class: "profile-preset-lock" }, tierIcon(p.tierId, "sm"), p.tierName) : null,
-          ),
-          h("span", { class: "profile-preset-name" }, p.label),
-        );
+        onLockedClick: (p) => {
+          showToast(`Цей банер доступний із рівня Blossom ${p.tierName}`, "info");
+        },
       });
-
-      presetGridHost.replaceChildren(defaultBtn, ...presetBtns);
     };
     renderPresetGrid();
 
-    // Accent Hue Picker
+    // Accent Hue Picker (persistent DOM nodes so dragging never detaches the range input)
     const hueSlider = h("input", {
       type: "range",
       min: "0",
       max: "359",
       value: chosenHue || "355",
       disabled: !canBlossom1,
-      class: "profile-hue-slider",
+      class: "accent-hue-slider profile-hue-slider",
+      "aria-label": "Відтінок персонального кольору профілю",
       oninput: () => {
         chosenHue = hueSlider.value;
-        renderHueControls();
-        renderLivePreview();
+        syncHueControls();
+        syncPreviewHueOnly();
       },
     });
-    const hueHost = h("div", { class: "profile-hue-picker" });
-    const renderHueControls = () => {
-      const chips = [
-        h(
-          "button",
-          {
-            type: "button",
-            class: `btn sm${chosenHue === "" ? " accent" : ""}`,
-            disabled: !canBlossom1,
-            onclick: () => {
-              chosenHue = "";
-              renderHueControls();
-              renderLivePreview();
-            },
-          },
-          "За замовчуванням",
-        ),
-        ...ACCENT_PRESETS.map((pr) =>
-          h(
-            "button",
-            {
-              type: "button",
-              class: `profile-hue-dot${chosenHue === pr.hue ? " is-active" : ""}`,
-              style: { "--dot-hue": pr.hue },
-              title: pr.label,
-              disabled: !canBlossom1,
-              onclick: () => {
-                chosenHue = pr.hue;
-                hueSlider.value = pr.hue;
-                renderHueControls();
-                renderLivePreview();
-              },
-            },
-          ),
-        ),
-      ];
-      hueHost.replaceChildren(
-        h("div", { class: "profile-hue-swatches" }, ...chips),
-        h(
-          "div",
-          { class: "profile-hue-slider-row" },
-          hueSlider,
-          h("span", { class: "num muted" }, chosenHue !== "" ? `${chosenHue}°` : "Авто"),
-        ),
-      );
+    const hueDegLabel = h("span", { class: "accent-custom-deg num muted" });
+    const defaultHueBtn = h(
+      "button",
+      {
+        type: "button",
+        class: "btn sm",
+        disabled: !canBlossom1,
+        onclick: () => {
+          chosenHue = "";
+          syncHueControls();
+          syncPreviewHueOnly();
+        },
+      },
+      "За замовчуванням",
+    );
+    const hueDotEntries = ACCENT_PRESETS.map((pr) => {
+      const btn = h("button", {
+        type: "button",
+        class: "profile-hue-dot",
+        style: { "--dot-hue": String(pr.hue) },
+        title: pr.label,
+        "aria-label": pr.label,
+        disabled: !canBlossom1,
+        onclick: () => {
+          chosenHue = String(pr.hue);
+          hueSlider.value = String(pr.hue);
+          syncHueControls();
+          syncPreviewHueOnly();
+        },
+      });
+      return { hue: String(pr.hue), btn };
+    });
+
+    const syncPreviewHueOnly = () => {
+      const previewEl = previewHost.querySelector(".profile-edit-preview");
+      if (!previewEl) {
+        renderLivePreview();
+        return;
+      }
+      if (chosenHue !== "" && canBlossom1) {
+        previewEl.classList.add("has-profile-hue");
+        previewEl.style.setProperty("--profile-hue", String(chosenHue));
+      } else {
+        previewEl.classList.remove("has-profile-hue");
+        previewEl.style.removeProperty("--profile-hue");
+      }
     };
-    renderHueControls();
+
+    const syncHueControls = () => {
+      const cur = chosenHue === "" ? "" : String(chosenHue);
+      defaultHueBtn.classList.toggle("accent", cur === "");
+      for (const { hue, btn } of hueDotEntries) {
+        const active = cur !== "" && cur === hue;
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-pressed", String(active));
+      }
+      const sliderHue = cur !== "" ? cur : hueSlider.value || "355";
+      hueSlider.style.setProperty("--thumb-hue", sliderHue);
+      hueDegLabel.textContent = cur !== "" ? `${cur}°` : "Авто";
+    };
+
+    const hueHost = h(
+      "div",
+      { class: "profile-hue-picker" },
+      h("div", { class: "profile-hue-swatches" }, defaultHueBtn, ...hueDotEntries.map((e) => e.btn)),
+      h("div", { class: "profile-hue-slider-row" }, hueSlider, hueDegLabel),
+    );
+    syncHueControls();
 
     // Pinned Track Picker (fixed: never passes null to replaceChildren!)
     const pinnedHost = h("div", { class: "profile-pinned-picker" });
@@ -722,6 +778,7 @@ export function mountProfileEditView(container) {
           fd.append("gender", chosenGender);
           fd.append("coverLayout", chosenCoverLayout);
           fd.append("coverPreset", chosenCoverPreset);
+          fd.append("coverPosition", chosenCoverPosition);
           fd.append("socialLinks", JSON.stringify(socialLinksObj));
           fd.append("pinnedTrackId", chosenPinnedTrack?.id || "");
           fd.append("showcaseAnimeIds", JSON.stringify(showcaseArr));
@@ -752,6 +809,7 @@ export function mountProfileEditView(container) {
             clearCover: clearCoverFlag,
             coverLayout: chosenCoverLayout,
             coverPreset: chosenCoverPreset,
+            coverPosition: chosenCoverPosition,
             bio: bioInput.value,
             gender: chosenGender,
             socialLinks: socialLinksObj,
@@ -860,7 +918,6 @@ export function mountProfileEditView(container) {
         h(
           "div",
           { class: "card" },
-          h("div", { class: "profile-edit-block" }, previewHost),
           user.hasHikka
             ? h(
                 "div",
@@ -905,9 +962,10 @@ export function mountProfileEditView(container) {
         h(
           "div",
           { class: "card" },
+          h("div", { class: "profile-edit-block" }, previewHost),
           h(
             "div",
-            { class: "profile-edit-block" },
+            { class: "profile-edit-block profile-edit-divider" },
             h("strong", { class: "profile-edit-sublabel" }, "Аватар (URL або файл)"),
             h(
               "div",
@@ -946,6 +1004,12 @@ export function mountProfileEditView(container) {
           h(
             "div",
             { class: "profile-edit-block profile-edit-divider" },
+            h("strong", { class: "profile-edit-sublabel" }, "Позиціювання банера"),
+            bannerPosCtrl.el,
+          ),
+          h(
+            "div",
+            { class: "profile-edit-block profile-edit-divider" },
             h("strong", { class: "profile-edit-sublabel" }, "Художні банери (по рівнях Blossom)"),
             presetGridHost,
           ),
@@ -967,6 +1031,7 @@ export function mountProfileEditView(container) {
                     coverPreviewSrc = "";
                     coverUrlInput.value = "";
                     coverFileInput.value = "";
+                    chosenCoverPosition = "";
                     renderLivePreview();
                   },
                 },

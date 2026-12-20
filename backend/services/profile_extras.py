@@ -46,16 +46,25 @@ COVER_PRESET_MIN_TIER: dict[str, int] = {
     "fresco-frieren": 3,
     "stained-glass-frieren": 3,
     "araki-frieren": 3,
+    "araki-naruto": 3,
+    "araki-luffy": 3,
+    "araki-ichigo": 3,
+    "araki-levi": 3,
+    "araki-gojo": 3,
+    "araki-tanjiro": 3,
+    "araki-asuka": 3,
+    "araki-lucy": 3,
     "araki-morioh": 3,
     "araki-venice": 3,
 }
-VALID_COVER_LAYOUTS = {"classic", "tall"}
+VALID_COVER_LAYOUTS = {"classic", "tall", "full"}
 VALID_GENDERS = {"male", "female"}
 VALID_SOCIAL_KEYS = ("telegram", "discord", "anilist", "mal")
 MAX_BIO_LEN = 160
 MAX_WALL_TEXT_LEN = 300
 MAX_SHOWCASE_ANIMES = 3
 
+COVER_POSITION_RE = re.compile(r"^\s*(\d{1,3}(?:\.\d+)?)\s*%?\s+(\d{1,3}(?:\.\d+)?)\s*%?\s*$")
 CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 HANDLE_RE = re.compile(r"^[A-Za-z0-9_.-]{2,64}$")
 
@@ -114,8 +123,24 @@ def validate_gender(raw: str | None) -> str | None:
 def validate_cover_layout(raw: str | None) -> str:
     cleaned = str(raw or "").strip().lower()
     if cleaned not in VALID_COVER_LAYOUTS:
-        raise HTTPException(status_code=400, detail="Висота банера має бути: classic або tall")
+        raise HTTPException(status_code=400, detail="Висота банера має бути: classic, tall або full")
     return cleaned
+
+
+def validate_cover_position(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    cleaned = str(raw).strip().lower()
+    if not cleaned or cleaned in {"auto", "default"}:
+        return None
+    m = COVER_POSITION_RE.match(cleaned)
+    if not m:
+        raise HTTPException(status_code=400, detail="Некоректна позиція банера (очікується 'X% Y%')")
+    x = float(m.group(1))
+    y = float(m.group(2))
+    if not (0.0 <= x <= 100.0 and 0.0 <= y <= 100.0):
+        raise HTTPException(status_code=400, detail="Позиція банера має бути в межах 0–100%")
+    return f"{round(x)}% {round(y)}%"
 
 
 def validate_cover_preset(raw: str | None, *, user: User) -> str | None:

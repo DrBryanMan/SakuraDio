@@ -1,4 +1,4 @@
-/** Central reactive pub/sub store for SakuraDio SPA. */
+/** Central reactive pub/sub store for sakuradio. SPA. */
 
 import { getOrCreateClientId, getSavedNick, saveNick } from "./config.js";
 
@@ -29,10 +29,13 @@ export const store = {
     betaFreeBlossom: false,
     user: null,
     favoriteTrackIds: new Set(),
+    favoriteArtistIds: new Set(),
     myPlaylists: [],
     playlistTrackIds: new Set(),
     likedPlaylistIds: new Set(),
     hikkaOAuthEnabled: false,
+    telegramBotEnabled: false,
+    telegramBotUsername: null,
     csrfToken: null,
     requiresUsername: false,
   },
@@ -58,6 +61,7 @@ export const store = {
     },
     catalogVersion: 0,
     listenersCount: 0,
+    liveReactions: { trackId: "", counts: {}, mine: [] },
   },
   catalog: {
     catalogVersion: 0,
@@ -90,6 +94,7 @@ export const store = {
   },
   chat: {
     messages: [],
+    pinnedMessage: null,
     roomUsers: [],
     registeredUsers: [],
     registeredUsersLoadedAt: 0,
@@ -104,6 +109,13 @@ export const store = {
     unreadCount: 0,
     loaded: false,
     loading: false,
+  },
+  sleepTimer: {
+    mode: "off", // "off" | "duration" | "end_of_track"
+    endsAt: null,
+    startedAt: null,
+    durationMin: 0,
+    fading: false,
   },
 };
 
@@ -140,6 +152,10 @@ export function emit(topic, payload) {
 
 export function isTrackFavorited(trackId) {
   return Boolean(trackId && store.session.favoriteTrackIds?.has(trackId));
+}
+
+export function isArtistFavorited(artistId) {
+  return Boolean(artistId && store.session.favoriteArtistIds?.has(artistId));
 }
 
 export function rebuildPlaylistTrackIdsSet(myPlaylists) {

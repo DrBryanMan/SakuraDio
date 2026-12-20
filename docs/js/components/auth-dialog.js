@@ -2,11 +2,12 @@
 
 import { h, icon } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
-import { isTrackFavorited, store } from "../core/store.js";
+import { isArtistFavorited, isTrackFavorited, store } from "../core/store.js";
 import {
   fetchHikkaOAuthConfig,
   loginAccount,
   registerUser,
+  toggleFavoriteArtistApi,
   toggleFavoriteTrackApi,
 } from "../core/api.js";
 import { navigate, profileRoute } from "../core/router.js";
@@ -244,6 +245,62 @@ export function createFavoriteButton(track, { size = "sm", withLabel = false, su
             cancelPendingHikkaFavoriteCheck(track.id);
             showToast("Прибрано з «Обраного»", "info");
           }
+        } catch (err) {
+          showToast(err.message || "Не вдалося оновити «Обране»", "err");
+        }
+      },
+    },
+    icon(fav ? "heartFilled" : "heart", size === "sm" ? "sm" : ""),
+    withLabel ? (fav ? "В обраному" : "В обране") : null,
+  );
+}
+
+/**
+ * Reusable Favorite (Heart) button for artist pages & catalog cards.
+ */
+export function createFavoriteArtistButton(artist, { size = "sm", withLabel = false, subtle = !withLabel } = {}) {
+  const isParticipant = Boolean(store.session.user);
+  const fav = isParticipant && isArtistFavorited(artist?.id);
+
+  const cls = [
+    "btn",
+    subtle ? "subtle" : "",
+    withLabel ? "" : "icon-only",
+    size === "sm" ? "sm" : "",
+    "fav-btn",
+    fav ? "is-fav" : "",
+    !isParticipant ? "is-guest" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  return h(
+    "button",
+    {
+      type: "button",
+      class: cls,
+      "aria-pressed": String(fav),
+      "aria-label": fav ? "Прибрати виконавця з обраного" : "Додати виконавця в обране",
+      title: !isParticipant
+        ? "Увійдіть, щоб додавати виконавців в «Обране»"
+        : fav
+        ? "Прибрати виконавця з обраного"
+        : "Додати виконавця в обране",
+      onclick: async (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        if (!artist?.id) return;
+        if (!store.session.user) {
+          openAuthDialog({
+            initialTab: "login",
+            reason: "Увійдіть або створіть профіль учасника, щоб додавати виконавців в «Обране».",
+          });
+          return;
+        }
+        try {
+          const added = await toggleFavoriteArtistApi(artist.id);
+          const name = artist.alias || artist.name || "Виконавця";
+          showToast(added ? `${name} додано в «Обране»` : `${name} прибрано з «Обраного»`, added ? "ok" : "info");
         } catch (err) {
           showToast(err.message || "Не вдалося оновити «Обране»", "err");
         }

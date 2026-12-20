@@ -32,7 +32,7 @@ FEEDER_RETRY_MIN_SEC = 0.5
 FEEDER_RETRY_MAX_SEC = 15.0
 SUBSCRIBER_QUEUE_SIZE = 64
 ICY_METAINT = 16000
-STATION_NAME = "SakuraDio - Anime Online Radio"
+STATION_NAME = "sakuradio. - Anime Online Radio"
 STATION_GENRE = "Anime, J-Pop, OST"
 AMQ_CDN_PRIMARY = "https://eudist.animemusicquiz.com"
 
@@ -40,7 +40,7 @@ AMQ_CDN_PRIMARY = "https://eudist.animemusicquiz.com"
 def format_stream_title(current: dict[str, Any] | None, *, paused: bool = False) -> str:
     """Build clean ICY StreamTitle string from RadioEngine.current dict."""
     if paused or not current:
-        return "SakuraDio — Етер на паузі" if paused else STATION_NAME
+        return "sakuradio. — Етер на паузі" if paused else STATION_NAME
     artist = str(current.get("artistDisplay") or "").strip()
     title = str(current.get("title") or "").strip()
     anime = str(current.get("animeTitle") or "").strip()
@@ -165,22 +165,29 @@ class LiveStreamHub:
     def current_title(self) -> str:
         return self._current_title
 
-    @staticmethod
-    def resolve_ffmpeg_bin() -> str | None:
-        """Locate ffmpeg binary via FFMPEG_PATH, PATH, or common Windows install locations."""
+    _ffmpeg_cache: tuple[str, str | None, float] | None = None
+    _FFMPEG_CACHE_TTL_SEC = 60.0
+
+    @classmethod
+    def resolve_ffmpeg_bin(cls) -> str | None:
+        """Locate ffmpeg binary via FFMPEG_PATH, PATH, or common Windows install locations (cached 60s)."""
         configured = getattr(settings, "ffmpeg_path", "").strip()
+        now = time.monotonic()
+        cached = cls._ffmpeg_cache
+        if cached is not None and cached[0] == configured and (now - cached[2]) < cls._FFMPEG_CACHE_TTL_SEC:
+            return cached[1]
+
+        result: str | None = None
         if configured:
             if Path(configured).is_file():
-                return configured
-            found_cfg = shutil.which(configured)
-            if found_cfg:
-                return found_cfg
+                result = configured
+            else:
+                result = shutil.which(configured)
 
-        found = shutil.which("ffmpeg")
-        if found:
-            return found
+        if result is None:
+            result = shutil.which("ffmpeg")
 
-        if os.name == "nt":
+        if result is None and os.name == "nt":
             local_app = os.environ.get("LOCALAPPDATA", "")
             user_prof = os.environ.get("USERPROFILE", "")
             prog_data = os.environ.get("ProgramData", "")
@@ -193,8 +200,11 @@ class LiveStreamHub:
             ]
             for cand in candidates:
                 if cand and cand.is_file():
-                    return str(cand)
-        return None
+                    result = str(cand)
+                    break
+
+        cls._ffmpeg_cache = (configured, result, now)
+        return result
 
     @classmethod
     def ffmpeg_available(cls) -> bool:

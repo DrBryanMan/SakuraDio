@@ -104,7 +104,6 @@ export function createPersonalTrackActions(track, { size = "sm", contextTracks =
 export function renderTrackExternalLinks(track) {
   const ytmHref = getTrackYtmUrl(track);
   const spotifyHref = track?.links?.spotify || null;
-  if (!ytmHref && !spotifyHref) return null;
 
   return h(
     "span",
@@ -594,6 +593,7 @@ export function renderAnimeTrackCards(
                 h(
                   "div",
                   { class: "catalog-track-bottom-meta" },
+                  renderTrackExternalLinks(tr),
                   moodMeta
                     ? h(
                         "span",
@@ -605,7 +605,6 @@ export function renderAnimeTrackCards(
                         moodMeta.shortLabel,
                       )
                     : null,
-                  renderTrackExternalLinks(tr),
                 ),
                 h("div", { class: "fav-track-actions" }, ...groupedActionNodes),
               ),

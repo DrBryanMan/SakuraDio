@@ -9,7 +9,7 @@ export const STREAM_CHANNELS = Object.freeze([
     kind: "broadcast",
     label: "Етер",
     shortLabel: "Етер",
-    description: "Загальний живий етер SakuraDio (OST)",
+    description: "Загальний живий етер sakuradio. (OST)",
     icon: "radio",
     minTierRank: 0,
     comingSoon: false,

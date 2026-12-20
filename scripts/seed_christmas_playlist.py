@@ -1,5 +1,5 @@
 """Одноразовий ідемпотентний скрипт для парсингу різдвяно-новорічних аніме-тайтлів
-та створення офіційного кураторського плейлиста SakuraDio на проді.
+та створення офіційного кураторського плейлиста sakuradio. на проді.
 
 Запуск (локально або в Docker-контейнері):
   python scripts/seed_christmas_playlist.py
@@ -379,7 +379,7 @@ async def run_seed(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Парсинг різдвяно-новорічних аніме-тайтлів і створення офіційного плейлиста SakuraDio."
+        description="Парсинг різдвяно-новорічних аніме-тайтлів і створення офіційного плейлиста sakuradio."
     )
     parser.add_argument("--dry-run", action="store_true", help="Лише показати план дій без змін у БД")
     parser.add_argument(

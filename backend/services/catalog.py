@@ -1105,7 +1105,7 @@ async def sync_themes_into_anime(
     session: AsyncSession,
     anime: Anime,
     parsed_animethemes: dict[str, Any],
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Merge parsed OP/ED songs and artists into an Anime without overwriting existing audio."""
     if parsed_animethemes.get("animethemesId") and not anime.animethemes_id:
         collision = (
@@ -1157,6 +1157,7 @@ async def sync_themes_into_anime(
     added = 0
     updated = 0
     skipped_ignored = 0
+    added_titles: list[str] = []
     for theme in themes:
         th_title = str(theme.get("title") or "").strip()
         th_slug = clean_optional_str(theme.get("slug"), 100)
@@ -1209,6 +1210,15 @@ async def sync_themes_into_anime(
         )
         if was_created:
             added += 1
+            if len(added_titles) < 30:
+                tp = str(theme.get("type") or "OST").upper()
+                num = theme.get("typeNumber")
+                tp_lbl = f"{tp} {num}" if tp in {"OP", "ED"} and num else tp
+                art_str = ", ".join(str(a).strip() for a in artists_list if str(a).strip())
+                label = f"{tp_lbl} · {theme['title']}"
+                if art_str:
+                    label = f"{label} — {art_str}"
+                added_titles.append(label)
         else:
             updated += 1
 
@@ -1218,6 +1228,7 @@ async def sync_themes_into_anime(
         "tracksAdded": added,
         "tracksUpdated": updated,
         "tracksSkippedIgnored": skipped_ignored,
+        "addedTrackTitles": added_titles,
     }
 
 

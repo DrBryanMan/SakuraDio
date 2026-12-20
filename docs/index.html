@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="description" content="SakuraDio — спільне онлайн-радіо з аніме-музикою">
+  <meta name="description" content="sakuradio. — спільне онлайн-радіо з аніме-музикою">
   <meta name="color-scheme" content="light dark">
-  <title>SakuraDio — Аніме онлайн-радіо</title>
+  <title>sakuradio. — Аніме онлайн-радіо</title>
   <style>
     html, body { margin: 0; background: light-dark(#f3f3f3, #202020); }
     .sr-only {
@@ -39,6 +39,9 @@
           var cores = Number(navigator.hardwareConcurrency) || 0;
           var mem = Number(navigator.deviceMemory) || 0;
           perfMode = (cores > 0 && cores <= 2) || (mem > 0 && mem <= 2) ? "lite" : "standard";
+          if (perfMode !== "lite" && ((cores > 0 && cores <= 4) || (mem > 0 && mem <= 4))) {
+            document.documentElement.dataset.blur = "reduced";
+          }
         }
         if (perfMode === "lite") {
           document.documentElement.dataset.perf = "lite";
@@ -114,12 +117,14 @@
       var png = document.createElement("link");
       png.rel = "icon";
       png.type = "image/png";
-      png.href = base + "/assets/logo.png";
+      png.href = base + "/assets/icon-192-v2.png";
+      png.sizes = "192x192";
       head.appendChild(png);
 
       var appleTouch = document.createElement("link");
       appleTouch.rel = "apple-touch-icon";
-      appleTouch.href = base + "/assets/logo.png";
+      appleTouch.href = base + "/assets/apple-touch-icon-180-v2.png";
+      appleTouch.sizes = "180x180";
       head.appendChild(appleTouch);
 
       var manifestLink = document.createElement("link");

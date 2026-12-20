@@ -1,4 +1,4 @@
-"""Alembic environment configuration for SakuraDio."""
+"""Alembic environment configuration for sakuradio."""
 
 from __future__ import annotations
 

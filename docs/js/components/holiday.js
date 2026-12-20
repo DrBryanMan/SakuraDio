@@ -1,5 +1,5 @@
 /**
- * Holiday (Christmas / New Year) Seasonal Layer for SakuraDio.
+ * Holiday (Christmas / New Year) Seasonal Layer for sakuradio.
  * - 4 sleek 1:1 pixel-accurate SVG header garlands ("drops", "pine", "aurora", "icicles")
  *   with layered spruce/pine branches + dedicated all-pine variant
  * - Lightweight "Winter Sakura" ambient canvas (snow crystals + tumbling notched petals)
@@ -9,6 +9,7 @@
  * Respects holidayMode, perf="lite", prefers-reduced-motion, and document.hidden.
  */
 
+import { sampleDraw } from "../core/diagnostics.js";
 import {
   DEFAULT_HOLIDAY_TIMER_CONFIG,
   getEffectiveScheme,
@@ -1094,6 +1095,9 @@ export function createHeroHolidayStageEl() {
 // ── 5. Global Ambient "Winter Sakura" Canvas + Header Garland Mount ─────
 
 let garlandHost = null;
+let garlandRestoreBtn = null;
+let poppedBulbCount = 0;
+let totalBulbCount = 0;
 let lastGarlandKey = "";
 let ambientCanvas = null;
 let ambientCtx = null;
@@ -1263,7 +1267,9 @@ function tickAmbient(ts) {
   if (elapsedMs >= AMBIENT_FRAME_MS) {
     const dt = Math.min(0.06, Math.max(0.001, elapsedMs / 1000));
     ambientLastTs = ts;
+    const start = performance.now();
     drawAmbientFrame(dt);
+    sampleDraw("Сезонні ефекти", start);
   }
   ambientRafId = requestAnimationFrame(tickAmbient);
 }
@@ -1286,6 +1292,65 @@ function syncAmbientState() {
   }
 }
 
+function syncGarlandRestoreBtn() {
+  if (!garlandRestoreBtn) return;
+  const allPopped = totalBulbCount > 0 && poppedBulbCount >= totalBulbCount;
+  const show = isHolidayActive() && allPopped;
+  garlandRestoreBtn.hidden = !show;
+  if (show) {
+    garlandRestoreBtn.title = `Усі лампочки лопнули (${poppedBulbCount}) — оновити гірлянду`;
+    garlandRestoreBtn.setAttribute("aria-label", `Оновити гірлянду, усі ${poppedBulbCount} лампочок лопнуто`);
+    const countEl = garlandRestoreBtn.querySelector(".hg-restore-count");
+    if (countEl) countEl.textContent = String(poppedBulbCount);
+  }
+}
+
+function resolveBulbColor(bulbEl) {
+  const core = bulbEl.querySelector?.(".hg-core");
+  const fill = core?.getAttribute?.("fill") || "";
+  if (fill.includes("sakura")) return "var(--hg-sakura)";
+  if (fill.includes("ice")) return "var(--hg-ice)";
+  return "var(--hg-gold)";
+}
+
+function spawnBulbBurst(clientX, clientY, color) {
+  if (isPerfLite() || isReducedMotion() || typeof document === "undefined") return;
+  const burst = document.createElement("div");
+  burst.className = "hg-burst";
+  burst.setAttribute("aria-hidden", "true");
+  burst.style.left = `${clientX}px`;
+  burst.style.top = `${clientY}px`;
+  burst.style.setProperty("--hg-spark-color", color);
+
+  const count = 7;
+  for (let i = 0; i < count; i++) {
+    const spark = document.createElement("span");
+    spark.className = "hg-spark";
+    const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
+    const dist = 14 + Math.random() * 14;
+    const size = 2.6 + Math.random() * 2.2;
+    spark.style.setProperty("--dx", `${(Math.cos(angle) * dist).toFixed(1)}px`);
+    spark.style.setProperty("--dy", `${(Math.sin(angle) * dist + 4).toFixed(1)}px`);
+    spark.style.setProperty("--sz", `${size.toFixed(1)}px`);
+    burst.appendChild(spark);
+  }
+
+  document.body.appendChild(burst);
+  window.setTimeout(() => burst.remove(), 460);
+}
+
+function restoreGarlandBulbs() {
+  if (!garlandHost) return;
+  const shattered = garlandHost.querySelectorAll(".hg-bulb.is-shattered, .hg-bulb.is-popped");
+  shattered.forEach((bulb) => {
+    bulb.classList.remove("is-shattered", "is-popped");
+    bulb.classList.add("is-regrowing");
+    window.setTimeout(() => bulb.classList.remove("is-regrowing"), 360);
+  });
+  poppedBulbCount = 0;
+  syncGarlandRestoreBtn();
+}
+
 function renderHeaderGarland(force = false) {
   if (!garlandHost) return;
   if (!isHolidayActive()) {
@@ -1293,6 +1358,9 @@ function renderHeaderGarland(force = false) {
       lastGarlandKey = "off";
       garlandHost.hidden = true;
       garlandHost.replaceChildren();
+      poppedBulbCount = 0;
+      totalBulbCount = 0;
+      syncGarlandRestoreBtn();
     }
     return;
   }
@@ -1305,6 +1373,9 @@ function renderHeaderGarland(force = false) {
   lastGarlandKey = key;
   garlandHost.dataset.style = style;
   garlandHost.innerHTML = buildGarlandSvgMarkup(style, width);
+  totalBulbCount = garlandHost.querySelectorAll(".hg-bulb").length;
+  poppedBulbCount = 0;
+  syncGarlandRestoreBtn();
 }
 
 export function initHolidayDecor() {
@@ -1319,11 +1390,36 @@ export function initHolidayDecor() {
   garlandHost.setAttribute("aria-hidden", "true");
   garlandHost.addEventListener("click", (e) => {
     const bulb = e.target.closest?.(".hg-bulb");
-    if (!bulb) return;
+    if (!bulb || bulb.classList.contains("is-popped") || bulb.classList.contains("is-shattered")) return;
+    bulb.classList.remove("is-regrowing");
     bulb.classList.add("is-popped");
-    window.setTimeout(() => bulb.classList.remove("is-popped"), 380);
+    poppedBulbCount += 1;
+    syncGarlandRestoreBtn();
+
+    const rect = bulb.querySelector?.(".hg-core")?.getBoundingClientRect?.();
+    const bx = rect ? rect.left + rect.width * 0.5 : e.clientX;
+    const by = rect ? rect.top + rect.height * 0.5 : e.clientY;
+    spawnBulbBurst(bx, by, resolveBulbColor(bulb));
+
+    window.setTimeout(() => {
+      if (!bulb.isConnected || !bulb.classList.contains("is-popped")) return;
+      bulb.classList.remove("is-popped");
+      bulb.classList.add("is-shattered");
+    }, 200);
   });
   appEl.appendChild(garlandHost);
+
+  garlandRestoreBtn = document.createElement("button");
+  garlandRestoreBtn.type = "button";
+  garlandRestoreBtn.className = "holiday-garland-restore";
+  garlandRestoreBtn.hidden = true;
+  garlandRestoreBtn.innerHTML =
+    '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2.5v3h-3"/></svg>' +
+    '<span>Оновити гірлянду</span>' +
+    '<span class="hg-restore-count num">0</span>';
+  garlandRestoreBtn.addEventListener("click", restoreGarlandBulbs);
+  appEl.appendChild(garlandRestoreBtn);
 
   ambientCanvas = document.createElement("canvas");
   ambientCanvas.id = "holiday-ambient-canvas";

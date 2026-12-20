@@ -1,6 +1,6 @@
 /** Ukrainian UI dictionary (i18n-ready per PROMPT.md section 7). */
 export const UK = {
-  appName: "SakuraDio",
+  appName: "sakuradio.",
   live: "LIVE",
   silence: "Етер у тиші",
   silenceSub: "Додайте аніме та треки в адмінці, щоб запустити етер",
@@ -239,7 +239,7 @@ export const UK = {
     ownersShort: (pctStr) => `У ${pctStr}`,
     petalsRewardTitle: (n) => `Нагорода: +${n} пелюсток`,
     comingSoon: {
-      badge: "Реліз SakuraDio",
+      badge: "Реліз sakuradio.",
       title: "Досягнення будуть доступні на релізі",
       description: "Ми завершуємо наповнення каталогу нагород, щоб ви могли збирати медалі з першого дня релізу.",
       pillars: [

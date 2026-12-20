@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+import json
+
+import asyncio
+import ipaddress
+import socket
+from urllib.parse import urljoin, urlsplit
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.database import get_session
 from backend.db.models import User, UserFollow
+from backend.routers.media import _get_shared_media_client
 from backend.services.notifications import (
     clear_read_notifications,
     create_notification,
@@ -18,8 +27,19 @@ from backend.services.notifications import (
 from backend.schemas.api import (
     HikkaWatchlistSettingsRequest,
     HikkaWatchlistUpdateRequest,
+    NotificationPrefsUpdateRequest,
     PromoRedeemRequest,
     WallPostCreateRequest,
+)
+from backend.services.telegram import (
+    create_telegram_link_session,
+    get_cached_bot_username,
+    is_telegram_bot_configured,
+    normalize_notification_prefs,
+    parse_user_notification_prefs,
+    send_test_telegram_notification,
+    serialize_telegram_status,
+    unlink_telegram_account,
 )
 from backend.services.profile_extras import (
     build_user_hovercard_payload,
@@ -37,15 +57,19 @@ from backend.services.hikka_watchlist import (
     load_my_hikka_watchlist,
 )
 from backend.services.radio import radio_engine
-from backend.services.security import extract_session, rate_limiter, require_user
+from backend.services.security import extract_session, get_client_ip, rate_limiter, require_user
 from backend.services.users import (
+    add_favorite_artist,
     add_favorite_track,
     build_user_profile_payload,
+    get_favorite_artist_ids,
+    get_favorite_artists,
     get_favorite_track_ids,
     get_favorite_tracks,
     get_user_by_username,
     list_users_with_stats,
     normalize_hikka_watchlist_mode,
+    remove_favorite_artist,
     remove_favorite_track,
     serialize_user_brief,
     unlink_hikka_from_user,
@@ -108,9 +132,10 @@ async def list_users_leaderboard(
     viewer_payload, _ = extract_session(request)
     viewer_user_id = str(viewer_payload["uid"]) if viewer_payload and viewer_payload.get("uid") else None
     viewer_is_admin = bool(viewer_payload and viewer_payload.get("role") == "admin")
+    presence = radio_engine.user_presence_snapshot()
     return await list_users_with_stats(
         session,
-        presence_lookup=radio_engine.get_user_presence,
+        presence_lookup=lambda uid: presence.get(uid, "offline"),
         viewer_user_id=viewer_user_id,
         viewer_is_admin=viewer_is_admin,
     )
@@ -229,13 +254,14 @@ async def get_profile_follows_list(
     viewer_payload, _ = extract_session(request)
     viewer_user_id = str(viewer_payload["uid"]) if viewer_payload and viewer_payload.get("uid") else None
     viewer_is_admin = bool(viewer_payload and viewer_payload.get("role") == "admin")
+    presence = radio_engine.user_presence_snapshot()
     return await list_user_follows(
         session,
         target.id,
         tab=tab,
         viewer_user_id=viewer_user_id,
         viewer_is_admin=viewer_is_admin,
-        presence_lookup=radio_engine.get_user_presence,
+        presence_lookup=lambda uid: presence.get(uid, "offline"),
     )
 
 
@@ -320,6 +346,98 @@ async def remove_profile_wall_post(
     return {"ok": True, "id": post_id}
 
 
+MAX_SHARE_IMAGE_BYTES = 5 * 1024 * 1024
+
+
+def _assert_safe_public_image_url(url: str) -> str:
+    parsed = urlsplit(url.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="Некоректна адреса зображення")
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, None, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise HTTPException(status_code=502, detail="Не вдалося розпізнати хост зображення") from exc
+    if not infos:
+        raise HTTPException(status_code=502, detail="Не вдалося розпізнати хост зображення")
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            raise HTTPException(status_code=400, detail="Заборонена адреса зображення")
+    return url.strip()
+
+
+@router.get("/users/{username}/share-image")
+async def get_profile_share_image(
+    username: str,
+    request: Request,
+    kind: str = Query(default="avatar", pattern="^(avatar|cover)$"),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    """Same-origin CORS-safe image proxy for profile Share Card PNG export (avatar/cover only)."""
+    ip = get_client_ip(request)
+    rate_limiter.enforce(f"share_img:{ip}", limit=60, window_seconds=60)
+
+    user = await get_user_by_username(session, username)
+    if not user:
+        raise HTTPException(status_code=404, detail="Профіль користувача не знайдено")
+
+    raw_url = str((user.avatar if kind == "avatar" else user.cover) or "").strip()
+    if not raw_url:
+        raise HTTPException(status_code=404, detail="Зображення відсутнє")
+    if not raw_url.lower().startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="Підтримуються лише зовнішні зображення")
+
+    current_url = await asyncio.to_thread(_assert_safe_public_image_url, raw_url)
+    client = _get_shared_media_client()
+    for _ in range(3):
+        try:
+            async with client.stream("GET", current_url, follow_redirects=False) as resp:
+                if resp.status_code in {301, 302, 303, 307, 308}:
+                    loc = resp.headers.get("location")
+                    if not loc:
+                        raise HTTPException(status_code=502, detail="Порожній редірект зображення")
+                    current_url = await asyncio.to_thread(
+                        _assert_safe_public_image_url, urljoin(current_url, loc)
+                    )
+                    continue
+
+                if resp.status_code != 200:
+                    raise HTTPException(status_code=502, detail="Не вдалося завантажити зображення")
+
+                ct = (resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+                if not ct.startswith("image/"):
+                    raise HTTPException(status_code=415, detail="Некоректний формат зображення")
+
+                cl_raw = resp.headers.get("content-length")
+                if cl_raw and cl_raw.isdigit() and int(cl_raw) > MAX_SHARE_IMAGE_BYTES:
+                    raise HTTPException(status_code=413, detail="Зображення занадто велике")
+
+                buf = bytearray()
+                async for chunk in resp.aiter_bytes(chunk_size=65536):
+                    buf.extend(chunk)
+                    if len(buf) > MAX_SHARE_IMAGE_BYTES:
+                        raise HTTPException(status_code=413, detail="Зображення занадто велике")
+
+                headers = {
+                    "Cache-Control": "public, max-age=3600",
+                    "X-Content-Type-Options": "nosniff",
+                }
+                if ct == "image/svg+xml":
+                    headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+                return Response(content=bytes(buf), media_type=ct, headers=headers)
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail="Не вдалося завантажити зображення") from exc
+
+    raise HTTPException(status_code=502, detail="Забагато редіректів зображення")
+
+
 @router.get("/users/{username}")
 async def get_public_profile(
     username: str,
@@ -380,6 +498,8 @@ async def update_my_profile(
             extra_kwargs["cover_preset"] = str(form.get("coverPreset") or "")
         if "coverLayout" in form:
             extra_kwargs["cover_layout"] = str(form.get("coverLayout") or "")
+        if "coverPosition" in form:
+            extra_kwargs["cover_position"] = str(form.get("coverPosition") or "")
         if "bio" in form:
             extra_kwargs["bio"] = str(form.get("bio") or "")
         if "gender" in form:
@@ -421,6 +541,7 @@ async def update_my_profile(
         for js_key, py_key in (
             ("coverPreset", "cover_preset"),
             ("coverLayout", "cover_layout"),
+            ("coverPosition", "cover_position"),
             ("bio", "bio"),
             ("gender", "gender"),
             ("socialLinks", "social_links"),
@@ -602,6 +723,45 @@ async def unfavorite_track(
     return {"ok": True, "favoriteTrackIds": ids}
 
 
+@router.get("/me/favorite-artists")
+async def list_my_favorite_artists(
+    payload: dict = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    user_id = str(payload["uid"])
+    items = await get_favorite_artists(session, user_id)
+    return {
+        "artistIds": [it["id"] for it in items],
+        "items": items,
+    }
+
+
+@router.post("/me/favorite-artists/{artist_id}")
+async def favorite_artist(
+    artist_id: str,
+    payload: dict = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    user_id = str(payload["uid"])
+    item = await add_favorite_artist(session, user_id, artist_id)
+    await session.commit()
+    ids = await get_favorite_artist_ids(session, user_id)
+    return {"ok": True, "item": item, "favoriteArtistIds": ids}
+
+
+@router.delete("/me/favorite-artists/{artist_id}")
+async def unfavorite_artist(
+    artist_id: str,
+    payload: dict = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    user_id = str(payload["uid"])
+    await remove_favorite_artist(session, user_id, artist_id)
+    await session.commit()
+    ids = await get_favorite_artist_ids(session, user_id)
+    return {"ok": True, "favoriteArtistIds": ids}
+
+
 @router.get("/me/notifications")
 async def get_my_notifications(
     limit: int = Query(default=40, ge=1, le=100),
@@ -641,3 +801,119 @@ async def delete_my_read_notifications(
     user_id = str(payload["uid"])
     deleted = await clear_read_notifications(session, user_id)
     return {"ok": True, "deleted": deleted}
+
+
+@router.get("/me/notifications/prefs")
+async def get_my_notification_prefs(
+    payload: dict = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    user = await session.get(User, str(payload["uid"]))
+    if not user:
+        raise HTTPException(status_code=404, detail="Профіль не знайдено")
+    return {"ok": True, "prefs": parse_user_notification_prefs(user)}
+
+
+@router.put("/me/notifications/prefs")
+async def update_my_notification_prefs(
+    body: NotificationPrefsUpdateRequest,
+    payload: dict = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    user = await session.get(User, str(payload["uid"]))
+    if not user:
+        raise HTTPException(status_code=404, detail="Профіль не знайдено")
+    current = parse_user_notification_prefs(user)
+    merged = {
+        "localEnabled": current["localEnabled"] if body.localEnabled is None else bool(body.localEnabled),
+        "telegramEnabled": current["telegramEnabled"] if body.telegramEnabled is None else bool(body.telegramEnabled),
+        "channels": {
+            kind: dict(ch_map)
+            for kind, ch_map in current["channels"].items()
+        },
+    }
+    if isinstance(body.channels, dict):
+        for kind, ch_patch in body.channels.items():
+            if kind in merged["channels"] and isinstance(ch_patch, dict):
+                for ch_name in ("local", "browser", "telegram"):
+                    if ch_name in ch_patch:
+                        merged["channels"][kind][ch_name] = bool(ch_patch[ch_name])
+    normalized = normalize_notification_prefs(merged)
+    user.notification_prefs_json = json.dumps(normalized, ensure_ascii=False)
+    await session.commit()
+    return {"ok": True, "prefs": normalized}
+
+
+@router.get("/me/telegram/status")
+async def get_my_telegram_status(
+    payload: dict = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    user = await session.get(User, str(payload["uid"]))
+    if not user:
+        raise HTTPException(status_code=404, detail="Профіль не знайдено")
+    return {
+        "ok": True,
+        "botEnabled": is_telegram_bot_configured(),
+        "botUsername": get_cached_bot_username(),
+        **serialize_telegram_status(user),
+    }
+
+
+@router.post("/me/telegram/link")
+async def create_my_telegram_link(
+    payload: dict = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    user_id = str(payload["uid"])
+    rate_limiter.enforce(
+        f"tg_link:{user_id}",
+        limit=10,
+        window_seconds=300,
+        message="Занадто багато запитів на прив'язку Telegram. Спробуйте за кілька хвилин.",
+    )
+    if not is_telegram_bot_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="Telegram-бота не налаштовано на сервері (вкажіть TELEGRAM_BOT_TOKEN у .env)",
+        )
+    user = await session.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="Профіль не знайдено")
+    session_data = await create_telegram_link_session(session, user)
+    await session.commit()
+    return {"ok": True, **session_data}
+
+
+@router.delete("/me/telegram")
+async def unlink_my_telegram(
+    payload: dict = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    user = await session.get(User, str(payload["uid"]))
+    if not user:
+        raise HTTPException(status_code=404, detail="Профіль не знайдено")
+    await unlink_telegram_account(session, user)
+    await session.commit()
+    return {"ok": True, **serialize_telegram_status(user)}
+
+
+@router.post("/me/telegram/test")
+async def test_my_telegram_notification(
+    payload: dict = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    user_id = str(payload["uid"])
+    rate_limiter.enforce(
+        f"tg_test:{user_id}",
+        limit=5,
+        window_seconds=60,
+        message="Занадто багато тестових повідомлень. Зачекайте хвилину.",
+    )
+    user = await session.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="Профіль не знайдено")
+    ok, err = await send_test_telegram_notification(user)
+    if not ok:
+        raise HTTPException(status_code=400, detail=err or "Не вдалося надіслати тестове повідомлення")
+    return {"ok": True}

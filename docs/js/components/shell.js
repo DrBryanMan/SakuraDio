@@ -52,7 +52,11 @@ import { openYtmVersionModal } from "./ytm-version-modal.js";
 import { mountPlayerVisualizer } from "./visualizer.js";
 import { createHolidayCountdownEl, createSnowcapEl } from "./holiday.js";
 import { createNotificationBellButton } from "./notification-center.js";
+import { createLiveReactionsButton } from "./live-reactions.js";
 import { isDocumentPiPSupported, isPiPOpen, onPiPStateChange, togglePiPPlayer } from "./pip-player.js";
+import { openSleepTimerDialog } from "./sleep-timer-dialog.js";
+import { formatSleepRemaining, isSleepTimerActive } from "../core/sleep-timer-logic.js";
+import { getSleepTimerRemainingNowMs } from "../core/sleep-timer.js";
 import { renderMetaLinks } from "./anime-cards.js";
 import { showToast } from "./toast.js";
 import { attachDioMenacing } from "./menacing.js";
@@ -750,6 +754,7 @@ let fpFavSlot = null;
 let fpPersonalSlot = null;
 let fpAdminSlot = null;
 let fpPlayBtn = null;
+let fpSleepBtn = null;
 let fpQueueDock = null;
 let fpQueueTrigger = null;
 let fpQueueLayers = null;
@@ -963,6 +968,11 @@ function setFloatingQueueOpen(nextOpen, { restoreFocus = false } = {}) {
   }
 
   if (changed && open) {
+    if (!isPersonalStreamActive() && fpQueueList) {
+      requestAnimationFrame(() => {
+        if (fpQueueList) fpQueueList.scrollTop = fpQueueList.scrollHeight;
+      });
+    }
     fpQueueCollapseBtn?.focus({ preventScroll: true });
   } else if (changed && !open && restoreFocus && hasQueue) {
     fpQueueTrigger?.focus({ preventScroll: true });
@@ -1164,10 +1174,15 @@ function updateFloatingPlayerQueue() {
   lastRenderedQueueKey = sig;
 
   const prevScrollTop = fpQueueList.scrollTop;
+  const wasAtBottom = fpQueueList.scrollHeight - prevScrollTop - fpQueueList.clientHeight < 24;
   const clientHasVote = queue.some((item) => (item.votes || []).some((v) => v.isMine));
 
+  // Reverse visual order so #1 (next up) sits at the bottom right above the player bar, and #2, #3... stack upward
   fpQueueList.replaceChildren(
-    ...queue.map((item, idx) => {
+    ...queue
+      .map((item, idx) => ({ item, idx }))
+      .reverse()
+      .map(({ item, idx }) => {
       const isMine = (item.votes || []).some((v) => v.isMine);
       const voterNames = (item.votes || []).map((v) => `@${v.nick}`).join(", ");
       const dedParts = [];
@@ -1236,7 +1251,7 @@ function updateFloatingPlayerQueue() {
     }),
   );
 
-  fpQueueList.scrollTop = prevScrollTop;
+  fpQueueList.scrollTop = wasAtBottom ? fpQueueList.scrollHeight : prevScrollTop;
 }
 
 function mountFloatingPlayerBar() {
@@ -1422,6 +1437,19 @@ function mountFloatingPlayerBar() {
     onclick: () => toggleListening(),
   });
 
+  fpSleepBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn subtle icon-only sm fp-sleep-btn",
+      title: "Таймер сну",
+      "aria-label": "Таймер сну",
+      onclick: () => openSleepTimerDialog(),
+    },
+    icon("moon", "sm"),
+  );
+  syncFloatingSleepButton();
+
   let fpPipBtn = null;
   if (isDocumentPiPSupported()) {
     fpPipBtn = h(
@@ -1463,6 +1491,8 @@ function mountFloatingPlayerBar() {
       h("div", { class: "fp-vol" }, fpVolBtn, fpVolSlider),
       fpFavSlot,
       fpPersonalSlot,
+      createLiveReactionsButton(),
+      fpSleepBtn,
       fpPipBtn,
       fpPlayBtn,
       fpAdminSlot,
@@ -1556,6 +1586,40 @@ let lastControlsPlaySig = "";
 let lastControlsFavSig = "";
 let lastControlsPersonalSig = "";
 let lastControlsAdminSig = "";
+let lastSleepBtnSig = "";
+
+function syncFloatingSleepButton() {
+  if (!fpSleepBtn) return;
+  const st = store.sleepTimer;
+  const active = isSleepTimerActive(st);
+  const label =
+    st.mode === "end_of_track"
+      ? "До кінця"
+      : st.mode === "duration"
+      ? formatSleepRemaining(getSleepTimerRemainingNowMs())
+      : "";
+  const sig = `${active ? 1 : 0}:${st.mode}:${label}:${st.fading ? 1 : 0}`;
+  if (sig === lastSleepBtnSig) return;
+  lastSleepBtnSig = sig;
+  fpSleepBtn.classList.toggle("is-active", active);
+  fpSleepBtn.classList.toggle("is-fading", Boolean(st.fading));
+  fpSleepBtn.classList.toggle("icon-only", !active);
+  fpSleepBtn.setAttribute("aria-pressed", String(active));
+  fpSleepBtn.title = active
+    ? st.mode === "end_of_track"
+      ? "Таймер сну: зупинка наприкінці треку"
+      : `Таймер сну: залишилось ${label}`
+    : "Таймер сну";
+  fpSleepBtn.setAttribute("aria-label", fpSleepBtn.title);
+  if (active) {
+    fpSleepBtn.replaceChildren(
+      icon("moon", "sm"),
+      h("span", { class: "fp-sleep-label num" }, label),
+    );
+  } else {
+    fpSleepBtn.replaceChildren(icon("moon", "sm"));
+  }
+}
 let lastProgressText = "";
 let lastRadioTitlebarSig = "";
 let lastPersonalTitlebarSig = "";
@@ -1859,6 +1923,7 @@ export function initShell() {
     updateFloatingPlayerQueue();
   });
   subscribe("audio", updateFloatingPlayerControls);
+  subscribe("sleepTimer", syncFloatingSleepButton);
   subscribe("progress", updateFloatingPlayerProgress);
   subscribe("chatUnread", () => {
     renderTitleBar();

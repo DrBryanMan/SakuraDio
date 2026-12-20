@@ -479,7 +479,7 @@ export function openPlaylistFormDialog({
           "label",
           { class: "pl-checkbox-line" },
           officialCheck,
-          h("span", null, "Офіційний плейлист від SakuraDio (закріплюється вгорі)"),
+          h("span", null, "Офіційний плейлист від sakuradio. (закріплюється вгорі)"),
         )
       : null,
     canEditMeta ? h("div", { class: "field" }, h("label", null, "Обкладинка (URL)"), coverUrlInput) : null,
@@ -698,7 +698,7 @@ export function openSharePlaylistToChatDialog(playlist) {
         "small",
         null,
         `${playlist.tracksCount || 0} трек. · ${formatTotalDuration(playlist.totalDuration)}`,
-        playlist.ownerUsername ? ` · @${playlist.ownerUsername}` : playlist.isOfficial ? " · SakuraDio" : "",
+        playlist.ownerUsername ? ` · @${playlist.ownerUsername}` : playlist.isOfficial ? " · sakuradio." : "",
       ),
     ),
   );

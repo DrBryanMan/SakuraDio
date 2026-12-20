@@ -1,6 +1,7 @@
-/** SakuraDio SPA Entrypoint. */
+/** sakuradio. SPA Entrypoint. */
 
 import { initConfig } from "./core/config.js";
+import { startDiagnostics, noteRoute, noteAction } from "./core/diagnostics.js";
 import { injectIconSprite } from "./core/icons.js";
 import { enforceAccentHueAccess, initThemeSync } from "./core/theme.js";
 import { exchangeHikkaOAuth, fetchCatalog, fetchSession } from "./core/api.js";
@@ -14,6 +15,7 @@ import {
   parseProfileUsername,
 } from "./core/router.js";
 import { initAudioPlayer } from "./core/audio.js";
+import { initSleepTimer } from "./core/sleep-timer.js";
 import { initNotifications } from "./core/notifications.js";
 import { initPwaAndMediaSession } from "./core/pwa.js";
 import { connectWs } from "./core/ws.js";
@@ -191,6 +193,7 @@ async function mountActiveRoute() {
   try {
     const mountFn = await loader();
     if (seq !== routeMountSeq) return;
+    noteAction("Побудова сторінки");
     activeUnmount = extraArg !== undefined ? mountFn(root, extraArg) : mountFn(root);
   } catch (err) {
     if (seq !== routeMountSeq) return;
@@ -200,6 +203,7 @@ async function mountActiveRoute() {
 }
 
 async function bootstrap() {
+  startDiagnostics();
   injectIconSprite();
   initThemeSync();
   await initConfig();
@@ -207,9 +211,13 @@ async function bootstrap() {
   await fetchSession();
   enforceAccentHueAccess(hasPremiumAccess());
   initRouter();
+  noteRoute(store.route);
+  // Capture navigation before shell listeners rebuild the header and menu.
+  subscribe("route", noteRoute);
   const showReferralRegistration = Boolean(referralCode && !store.session.user && !store.session.isAdmin && store.route !== "/auth/hikka");
   if (showReferralRegistration) localStorage.setItem("sakuradio:referral-code", referralCode);
   initAudioPlayer();
+  initSleepTimer();
   initNotifications();
   initPwaAndMediaSession();
   initShell();
@@ -231,7 +239,7 @@ async function bootstrap() {
 
   mountActiveRoute();
   if (showReferralRegistration) {
-    openAuthDialog({ initialTab: "register", reason: "Вас запросили до SakuraDio! Зареєструйтеся, щоб приєднатися." });
+    openAuthDialog({ initialTab: "register", reason: "Вас запросили на sakuradio. Зареєструйтеся, щоб приєднатися." });
   }
 
   // Load initial catalog & open real-time WebSocket stream

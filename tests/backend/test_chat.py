@@ -341,3 +341,91 @@ async def test_registered_users_can_be_mentioned_offline_while_guests_stay_onlin
     dir_users = r_dir.json()["users"]
     assert [u["username"] for u in dir_users] == ["Jomolungma", "Shiro4ka"]
     assert set(dir_users[0].keys()) == {"nick", "username", "avatar", "role"}
+
+
+@pytest.mark.asyncio
+async def test_chat_reactions_toggle_and_admin_pinning(test_env):
+    """Users can toggle reactions from the 18-emoji palette and admins can pin/unpin a single message."""
+    from backend.services.radio import RadioError
+
+    engine = test_env["radio"]
+    m1 = (await engine.send_chat_message(client_id="cli_r1", client_ip="127.0.0.1", text="Перше повідомлення", nick="Aoi"))["message"]
+    m2 = (await engine.send_chat_message(client_id="cli_r2", client_ip="127.0.0.1", text="Друге повідомлення", nick="Kuro"))["message"]
+
+    # Toggle reaction on, add second user, then toggle first off
+    r1 = await engine.react_chat_message(message_id=m1["id"], emoji="🌸", client_id="cli_r1", nick="Aoi")
+    assert r1["reactions"] == [{"emoji": "🌸", "count": 1, "isMine": True, "nicks": ["Aoi"]}]
+
+    r2 = await engine.react_chat_message(message_id=m1["id"], emoji="🌸", client_id="cli_r2", nick="Kuro")
+    assert r2["reactions"] == [{"emoji": "🌸", "count": 2, "isMine": True, "nicks": ["Aoi", "Kuro"]}]
+
+    r3 = await engine.react_chat_message(message_id=m1["id"], emoji="🌸", client_id="cli_r1", nick="Aoi")
+    assert r3["reactions"] == [{"emoji": "🌸", "count": 1, "isMine": False, "nicks": ["Kuro"]}]
+
+    # Unsupported emoji is rejected
+    with pytest.raises(RadioError):
+        await engine.react_chat_message(message_id=m1["id"], emoji="🤖", client_id="cli_r1", nick="Aoi")
+
+    # Non-admin cannot pin
+    with pytest.raises(RadioError):
+        await engine.pin_chat_message(message_id=m1["id"], pinned=True, is_admin=False)
+
+    # Admin pins m1, then pins m2 (which unpins m1)
+    p1 = await engine.pin_chat_message(message_id=m1["id"], pinned=True, is_admin=True)
+    assert p1["pinnedMessage"]["id"] == m1["id"]
+    assert p1["pinnedMessage"]["isPinned"] is True
+
+    p2 = await engine.pin_chat_message(message_id=m2["id"], pinned=True, is_admin=True)
+    assert p2["pinnedMessage"]["id"] == m2["id"]
+
+    hist = await engine.get_chat_history_payload(client_id="cli_r2")
+    assert hist["pinnedMessage"]["id"] == m2["id"]
+    m1_hist = next(m for m in hist["messages"] if m["id"] == m1["id"])
+    assert m1_hist["isPinned"] is False
+    assert m1_hist["reactions"][0]["emoji"] == "🌸"
+    assert m1_hist["reactions"][0]["isMine"] is True
+
+    # Deleting pinned message clears pinnedMessage
+    await engine.delete_chat_message(message_id=m2["id"], client_id="cli_r2", is_admin=True)
+    hist_after = await engine.get_chat_history_payload(client_id="cli_r2")
+    assert hist_after["pinnedMessage"] is None
+
+
+@pytest.mark.asyncio
+async def test_live_player_reactions_validation_and_rate_limit(test_env):
+    """Live player reactions count uniquely per listener per track, toggle cleanly, and reset on next track."""
+    from backend.services.radio import RadioError
+
+    engine = test_env["radio"]
+    engine.current = None
+    assert await engine.broadcast_live_reaction(client_id="cli_lr1", emoji="🌸", nick="Aoi") is None
+
+    engine.current = {"id": "trk_1", "startedAt": 1000, "title": "Anytime Anywhere"}
+    r1 = await engine.broadcast_live_reaction(client_id="cli_lr1", emoji="🌸", nick="Aoi")
+    assert r1["added"] is True
+    assert r1["liveReactions"] == {"trackId": "trk_1", "counts": {"🌸": 1}, "mine": ["🌸"]}
+
+    # Immediate burst within 0.35s cooldown is throttled
+    assert await engine.broadcast_live_reaction(client_id="cli_lr1", emoji="🔥", nick="Aoi") is None
+
+    # Second unique listener increments 🌸 to 2
+    r2 = await engine.broadcast_live_reaction(client_id="cli_lr2", emoji="🌸", nick="Kuro")
+    assert r2["added"] is True
+    assert r2["liveReactions"]["counts"]["🌸"] == 2
+
+    # Bypass cooldown and toggle cli_lr1 off -> count returns to 1 (no inflation!)
+    engine._live_reaction_last_ts.clear()
+    r3 = await engine.broadcast_live_reaction(client_id="cli_lr1", emoji="🌸", nick="Aoi")
+    assert r3["added"] is False
+    assert r3["liveReactions"] == {"trackId": "trk_1", "counts": {"🌸": 1}, "mine": []}
+
+    # New track resets all counts automatically
+    engine.current = {"id": "trk_2", "startedAt": 2000, "title": "Yuusha"}
+    assert engine.build_live_reactions_payload(reactor_key="c:cli_lr2") == {
+        "trackId": "trk_2",
+        "counts": {},
+        "mine": [],
+    }
+
+    with pytest.raises(RadioError):
+        await engine.broadcast_live_reaction(client_id="cli_lr1", emoji="🤖", nick="Aoi")

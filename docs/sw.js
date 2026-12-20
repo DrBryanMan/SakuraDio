@@ -1,7 +1,11 @@
-/* SakuraDio PWA Service Worker — network-first shell caching, zero audio/API interference. */
+/* sakuradio. PWA Service Worker — network-first shell caching, zero audio/API interference. */
 
-const CACHE_NAME = "sakuradio-pwa-v1";
-const CORE_ASSETS = ["./", "./index.html", "./manifest.webmanifest", "./assets/logo.png"];
+const CACHE_NAME = "sakuradio-pwa-v2";
+const CORE_ASSETS = [
+  "./", "./index.html", "./manifest.webmanifest", "./assets/logo.png",
+  "./assets/icon-192-v2.png", "./assets/icon-512-v2.png",
+  "./assets/icon-maskable-512-v2.png", "./assets/apple-touch-icon-180-v2.png",
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -18,7 +22,9 @@ self.addEventListener("activate", (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))),
+        Promise.all(keys
+          .filter((k) => k.startsWith("sakuradio-pwa-") && k !== CACHE_NAME)
+          .map((k) => caches.delete(k))),
       )
       .then(() => self.clients.claim()),
   );

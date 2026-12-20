@@ -298,7 +298,7 @@ def _finalize_anime_themes(items: list[dict[str, Any]]) -> None:
 
 
 def parse_anisongdb_songs(songs: list[dict[str, Any]] | None) -> dict[int, list[dict[str, Any]]]:
-    """Group and normalize AnisongDB song records into SakuraDio themes keyed by MAL ID."""
+    """Group and normalize AnisongDB song records into sakuradio. themes keyed by MAL ID."""
     grouped: dict[int, list[dict[str, Any]]] = {}
     seen_per_mal: dict[int, set[tuple[str, str]]] = {}
 

@@ -1,4 +1,4 @@
-/** Pure, DOM-free logic for SakuraDio achievements (status, tiers, progress, sorting, summary). */
+/** Pure, DOM-free logic for sakuradio. achievements (status, tiers, progress, sorting, summary). */
 
 export const ACHIEVEMENT_RARITIES = Object.freeze(["common", "rare", "epic", "legendary"]);
 

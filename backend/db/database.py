@@ -27,9 +27,18 @@ def _configure_sqlite_pragma(dbapi_connection, _connection_record) -> None:
 
 
 def create_engine_for_url(database_url: str) -> AsyncEngine:
-    connect_args = {"timeout": 30} if database_url.startswith("sqlite") else {}
-    eng = create_async_engine(database_url, future=True, connect_args=connect_args)
-    if database_url.startswith("sqlite"):
+    is_sqlite = database_url.startswith("sqlite")
+    kwargs: dict = {"future": True}
+    if is_sqlite:
+        kwargs["connect_args"] = {"timeout": 30}
+    else:
+        kwargs["pool_size"] = 10
+        kwargs["max_overflow"] = 20
+        kwargs["pool_timeout"] = 30
+        kwargs["pool_recycle"] = 1800
+        kwargs["pool_pre_ping"] = True
+    eng = create_async_engine(database_url, **kwargs)
+    if is_sqlite:
         event.listen(eng.sync_engine, "connect", _configure_sqlite_pragma)
     return eng
 

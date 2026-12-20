@@ -1,9 +1,13 @@
 /** Shared Profile Banner Art Renderer, Bare Gender Icon, and Blossom Animated Avatar Ring. */
 
-import { h } from "../core/dom.js";
+import { h, icon, tierIcon } from "../core/dom.js";
 import { mediaUrl } from "../core/config.js";
 import {
+  formatBannerPosition,
   getBannerPresetById,
+  groupBannerPresetsByCollection,
+  parseBannerPosition,
+  resolveBannerObjectPosition,
   resolveBannerPresetAssetUrl,
 } from "../core/profile-logic.js";
 
@@ -26,14 +30,18 @@ export function getVectorBannerDataUrl(presetId) {
  * Create the background artwork node (`<img>` or inline SVG wrapper) for a user's cover or banner preset.
  * Priority: custom `cover` URL/file -> `coverPreset` -> null (CSS default accent gradient).
  */
-export function createBannerArtEl({ cover = null, coverPreset = null } = {}) {
+export function createBannerArtEl({ cover = null, coverPreset = null, coverPosition = null, lazy = false } = {}) {
   const cov = String(cover || "").trim();
+  const objectPosition = resolveBannerObjectPosition({ cover: cov, coverPreset, coverPosition });
   if (cov) {
     return h("img", {
       src: mediaUrl(cov),
       alt: "",
       class: "profile-banner-art",
+      style: { objectPosition },
       decoding: "async",
+      loading: lazy ? "lazy" : undefined,
+      draggable: "false",
     });
   }
   const preset = getBannerPresetById(coverPreset);
@@ -48,11 +56,283 @@ export function createBannerArtEl({ cover = null, coverPreset = null } = {}) {
       src: resolveBannerPresetAssetUrl(preset, getAppBasePath()),
       alt: preset.label,
       class: "profile-banner-art",
-      style: preset.objectPosition ? { objectPosition: preset.objectPosition } : undefined,
+      style: { objectPosition },
       decoding: "async",
+      loading: lazy ? "lazy" : undefined,
+      draggable: "false",
     });
   }
   return null;
+}
+
+/**
+ * Enable smooth pointer-capture drag-to-reposition on a banner preview container.
+ * Maps pointer delta 1:1 to `object-fit: cover` overflow when image dimensions are known.
+ */
+export function attachBannerPreviewDrag(coverEl, { getPosition, onChange, onCommit } = {}) {
+  const img = coverEl?.querySelector("img.profile-banner-art");
+  if (!img) return;
+  coverEl.classList.add("is-draggable");
+  let dragState = null;
+
+  const clampPct = (v) => Math.max(0, Math.min(100, Math.round(v)));
+
+  coverEl.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const startPos = parseBannerPosition(getPosition?.()) || { x: 50, y: 50 };
+    const rect = coverEl.getBoundingClientRect();
+    const nw = img.naturalWidth || 0;
+    const nh = img.naturalHeight || 0;
+    let overflowY = rect.height;
+    if (nw > 0 && nh > 0 && rect.width > 0 && rect.height > 0) {
+      const scale = Math.max(rect.width / nw, rect.height / nh);
+      overflowY = Math.max(0, nh * scale - rect.height);
+    }
+    dragState = {
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      posX: 50,
+      posY: startPos.y,
+      overflowY,
+      lastPos: formatBannerPosition(50, startPos.y),
+    };
+    coverEl.classList.add("is-dragging");
+    try {
+      coverEl.setPointerCapture(e.pointerId);
+    } catch {}
+  });
+
+  coverEl.addEventListener("pointermove", (e) => {
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    const dy = e.clientY - dragState.startY;
+    const nextY =
+      dragState.overflowY > 1
+        ? clampPct(dragState.posY - (dy / dragState.overflowY) * 100)
+        : dragState.posY;
+    const formatted = formatBannerPosition(dragState.posX, nextY);
+    if (formatted === dragState.lastPos) return;
+    dragState.lastPos = formatted;
+    img.style.objectPosition = formatted;
+    onChange?.(formatted, { x: dragState.posX, y: nextY });
+  });
+
+  const finishDrag = (e) => {
+    if (!dragState || (e.pointerId !== undefined && e.pointerId !== dragState.pointerId)) return;
+    const finalPos = dragState.lastPos;
+    try {
+      coverEl.releasePointerCapture(dragState.pointerId);
+    } catch {}
+    dragState = null;
+    coverEl.classList.remove("is-dragging");
+    onCommit?.(finalPos);
+  };
+  coverEl.addEventListener("pointerup", finishDrag);
+  coverEl.addEventListener("pointercancel", finishDrag);
+}
+
+/**
+ * Persistent DOM control for manual vertical banner positioning (no rebuild while dragging).
+ */
+export function createBannerPositionControl({ getState, onChange, onReset } = {}) {
+  const readout = h("span", { class: "profile-banner-pos-readout num muted" });
+  const resetBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn sm",
+      onclick: () => onReset?.(),
+    },
+    "Авто",
+  );
+
+  const ySlider = h("input", {
+    type: "range",
+    min: "0",
+    max: "100",
+    value: "50",
+    class: "profile-banner-pos-slider",
+    "aria-label": "Позиція банера по вертикалі",
+    oninput: () => {
+      const y = Number(ySlider.value);
+      onChange?.(formatBannerPosition(50, y), { x: 50, y });
+      sync();
+    },
+  });
+
+  const hint = h("span", { class: "profile-banner-pos-hint muted" });
+
+  const el = h(
+    "div",
+    { class: "profile-banner-pos-control" },
+    h("div", { class: "profile-banner-pos-row" }, ySlider, readout, resetBtn),
+    hint,
+  );
+
+  const sync = () => {
+    const { isActive = false, effectivePosition = "50% 50%", hasCustom = false } = getState?.() || {};
+    const parsed = parseBannerPosition(effectivePosition) || { x: 50, y: 50 };
+    ySlider.value = String(parsed.y);
+    ySlider.disabled = !isActive;
+    resetBtn.disabled = !isActive || !hasCustom;
+    el.classList.toggle("is-disabled", !isActive);
+    readout.textContent = isActive ? `Y ${parsed.y}%` : "—";
+    hint.textContent = isActive
+      ? hasCustom
+        ? "Можна також перетягувати банер вгору/вниз на прев'ю вище."
+        : "Автоматичний фокус. Перетягни прев'ю або підсунь повзунок."
+      : "Доступно для растрових банерів (пресетів або власного фото).";
+  };
+
+  sync();
+  return { el, sync };
+}
+
+/**
+ * Fullscreen gallery lightbox to view the profile banner uncropped.
+ */
+export function openBannerLightbox({ cover = null, coverPreset = null, title = "" } = {}) {
+  const cov = String(cover || "").trim();
+  const preset = !cov ? getBannerPresetById(coverPreset) : null;
+  let mediaEl = null;
+  let caption = title;
+
+  if (cov) {
+    mediaEl = h("img", {
+      src: mediaUrl(cov),
+      alt: caption || "Банер профілю",
+      class: "banner-lightbox-img",
+      decoding: "async",
+    });
+  } else if (preset?.kind === "image") {
+    mediaEl = h("img", {
+      src: resolveBannerPresetAssetUrl(preset, getAppBasePath()),
+      alt: preset.label,
+      class: "banner-lightbox-img",
+      decoding: "async",
+    });
+    if (!caption) caption = preset.label;
+  } else if (preset?.kind === "vector" && VECTOR_BANNER_SVGS[preset.id]) {
+    const wrap = h("div", { class: "banner-lightbox-svg" });
+    wrap.innerHTML = VECTOR_BANNER_SVGS[preset.id];
+    mediaEl = wrap;
+    if (!caption) caption = preset.label;
+  }
+  if (!mediaEl) return;
+
+  const dialog = h(
+    "dialog",
+    { class: "banner-lightbox", "aria-label": caption || "Перегляд банера" },
+    h(
+      "div",
+      { class: "banner-lightbox-head" },
+      caption ? h("span", { class: "banner-lightbox-title" }, caption) : h("span", null),
+      h(
+        "button",
+        {
+          type: "button",
+          class: "banner-lightbox-close",
+          "aria-label": "Закрити",
+          onclick: () => dialog.close(),
+        },
+        icon("dismiss", "sm"),
+      ),
+    ),
+    h("div", { class: "banner-lightbox-stage" }, mediaEl),
+  );
+
+  dialog.addEventListener("click", (e) => {
+    if (e.target === dialog || e.target.classList.contains("banner-lightbox-stage")) {
+      dialog.close();
+    }
+  });
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  document.body.appendChild(dialog);
+  dialog.showModal();
+}
+
+/**
+ * Render grouped profile banner presets into `host` (shared by modal and dedicated editor).
+ */
+export function renderBannerPresetPicker(
+  host,
+  { selectedPresetId = "", blossomRank = 0, onSelect, onLockedClick } = {},
+) {
+  // Fast path: if picker DOM is already mounted for the same Blossom rank, toggle selection in place.
+  const rankKey = String(blossomRank);
+  if (host.dataset.presetPickerRank === rankKey && host.children.length > 0) {
+    const activeId = selectedPresetId || "";
+    host.querySelectorAll("[data-preset-id]").forEach((btn) => {
+      btn.classList.toggle("is-selected", btn.dataset.presetId === activeId);
+    });
+    return;
+  }
+
+  const groups = groupBannerPresetsByCollection();
+
+  const defaultBtn = h(
+    "button",
+    {
+      type: "button",
+      "data-preset-id": "",
+      class: `profile-preset-chip${!selectedPresetId ? " is-selected" : ""}`,
+      onclick: () => onSelect?.(""),
+    },
+    h("span", { class: "profile-preset-thumb is-default" }),
+    h("span", { class: "profile-preset-name" }, "Стандартний"),
+  );
+
+  const sections = groups.map((group, idx) => {
+    const chips = group.presets.map((p) => {
+      const unlocked = blossomRank >= p.minTierRank;
+      const selected = selectedPresetId === p.id;
+      return h(
+        "button",
+        {
+          type: "button",
+          "data-preset-id": p.id,
+          class: `profile-preset-chip${selected ? " is-selected" : ""}${!unlocked ? " is-locked" : ""}`,
+          title: unlocked ? p.label : `Потрібен Blossom ${p.tierName}`,
+          onclick: () => {
+            if (!unlocked) {
+              onLockedClick?.(p);
+              return;
+            }
+            onSelect?.(p.id);
+          },
+        },
+        h(
+          "span",
+          { class: "profile-preset-thumb" },
+          createBannerArtEl({ coverPreset: p.id, lazy: true }),
+          !unlocked ? h("span", { class: "profile-preset-lock" }, tierIcon(p.tierId, "sm"), p.tierName) : null,
+        ),
+        h("span", { class: "profile-preset-name" }, p.label),
+      );
+    });
+
+    const gridItems = idx === 0 ? [defaultBtn, ...chips] : chips;
+    return h(
+      "section",
+      { class: `profile-preset-group${group.featured ? " is-featured" : ""}` },
+      h(
+        "div",
+        { class: "profile-preset-group-head" },
+        h(
+          "div",
+          { class: "profile-preset-group-title-row" },
+          h("span", { class: "profile-preset-group-title" }, group.label),
+          h("span", { class: "profile-preset-group-count num" }, String(group.presets.length)),
+          group.featured ? h("span", { class: "profile-preset-group-badge" }, "Колекція") : null,
+        ),
+        group.description ? h("span", { class: "profile-preset-group-desc muted" }, group.description) : null,
+      ),
+      h("div", { class: "profile-preset-grid" }, ...gridItems),
+    );
+  });
+
+  host.dataset.presetPickerRank = rankKey;
+  host.replaceChildren(...sections);
 }
 
 /**

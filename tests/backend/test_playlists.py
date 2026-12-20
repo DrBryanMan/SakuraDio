@@ -215,7 +215,7 @@ async def test_share_playlist_to_chat_and_admin_moderation(test_env):
     r_off = await client.post(
         "/api/playlists",
         headers=admin_hdr,
-        json={"title": "SakuraDio Official", "isPublic": True, "trackIds": [tids[0], tids[2]]},
+        json={"title": "sakuradio. Official", "isPublic": True, "trackIds": [tids[0], tids[2]]},
     )
     assert r_off.status_code == 201
     off_item = r_off.json()["item"]

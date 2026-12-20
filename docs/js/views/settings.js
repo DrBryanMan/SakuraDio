@@ -1,6 +1,8 @@
 /** Settings view (/settings): Appearance, Nickname Source (Hikka vs Custom), Local Login/Password, Hikka Link, Volume, Admin-only Tunnel URL. */
 
 import { h, icon, syncSliderFill, tierIcon } from "../core/dom.js";
+import { createDiagnosticsPanel } from "../components/diagnostics-panel.js";
+import { getVoteMode, saveVoteMode } from "../core/vote-preference.js";
 import { t } from "../i18n/uk.js";
 import { getServerNowMs, hasPremiumAccess, store, subscribe } from "../core/store.js";
 import { getApiBaseUrl, mediaUrl, setCustomServerUrl } from "../core/config.js";
@@ -41,7 +43,7 @@ import {
   getHolidayTimerConfig,
   getHolidayTimerPresetMeta,
   getHolidayTimerStyleMeta,
-  getPerfMode,
+  getPerfPreference,
   getPlayerLayout,
   hexToOklchHue,
   HOLIDAY_GARLANDS,
@@ -59,17 +61,23 @@ import {
 } from "../core/visualizer-engine.js";
 import { reconnectWsFresh } from "../core/ws.js";
 import {
+  createTelegramLink,
+  fetchTelegramStatus,
   getBrowserNotificationPermission,
-  getNotificationKindPrefs,
+  getNotificationChannelPrefs,
   isBrowserNotificationsEnabled,
   isBrowserNotificationsSupported,
   isInAppNotificationToastsEnabled,
+  isTelegramNotificationsEnabled,
   NOTIFICATION_KIND_OPTIONS,
   requestBrowserNotificationPermission,
   sendTestBrowserNotification,
+  sendTestTelegramNotification,
   setBrowserNotificationsEnabled,
   setInAppNotificationToastsEnabled,
-  setNotificationKindEnabled,
+  setNotificationKindChannelEnabled,
+  setTelegramNotificationsEnabled,
+  unlinkTelegram,
 } from "../core/notifications.js";
 import {
   canInstallPwa,
@@ -78,6 +86,7 @@ import {
   promptPwaInstall,
 } from "../core/pwa.js";
 import { isDocumentPiPSupported, isPiPOpen, onPiPStateChange, togglePiPPlayer } from "../components/pip-player.js";
+import { isLiveReactionsVisible, setLiveReactionsVisible } from "../components/live-reactions.js";
 import { navigate } from "../core/router.js";
 import { openConfirmDialog } from "../components/dialog.js";
 import { openAuthDialog, startHikkaOAuthRedirect } from "../components/auth-dialog.js";
@@ -92,11 +101,68 @@ export function mountSettingsView(container) {
   let activeAnchorId = "settings-appearance";
   let anchorObserver = null;
   let handledInitialHash = false;
+  let pendingTgLink = null;
+  let tgLinkBusy = false;
+  let tgTestBusy = false;
+  let tgPollTimer = null;
 
+  const stopTgPoll = () => {
+    if (tgPollTimer) {
+      clearInterval(tgPollTimer);
+      tgPollTimer = null;
+    }
+  };
+
+  const checkTgLinkStatus = async ({ silent = true } = {}) => {
+    if (!store.session.user) return false;
+    try {
+      const st = await fetchTelegramStatus();
+      if (st?.hasTelegram) {
+        pendingTgLink = null;
+        stopTgPoll();
+        store.session.user = {
+          ...store.session.user,
+          hasTelegram: true,
+          telegramUsername: st.telegramUsername || null,
+          telegramLinkedAt: st.telegramLinkedAt || Date.now(),
+        };
+        if (!silent) showToast("Telegram успішно прив'язано!", "ok");
+        render();
+        return true;
+      }
+      if (!silent) showToast("Очікуємо підтвердження в боті Telegram…", "info");
+    } catch {
+      if (!silent) showToast("Не вдалося перевірити статус прив'язки Telegram", "err");
+    }
+    return false;
+  };
+
+  const startTgPoll = () => {
+    stopTgPoll();
+    tgPollTimer = setInterval(() => {
+      if (!pendingTgLink || !store.session.user || store.session.user.hasTelegram) {
+        stopTgPoll();
+        return;
+      }
+      if (pendingTgLink.expiresAt && Date.now() >= pendingTgLink.expiresAt) {
+        pendingTgLink = null;
+        stopTgPoll();
+        render();
+        return;
+      }
+      checkTgLinkStatus({ silent: true });
+    }, 4000);
+  };
+
+  let anchorResizeObserver = null;
   const disconnectAnchorObserver = () => {
     if (anchorObserver) {
       anchorObserver.disconnect();
       anchorObserver = null;
+    }
+    if (anchorResizeObserver) {
+      anchorResizeObserver.disconnect();
+      anchorResizeObserver = null;
     }
   };
 
@@ -106,7 +172,7 @@ export function mountSettingsView(container) {
     const activeHue = getAccentHue({ allowCustom: canUseCustomAccent });
     const isCustomHueActive = canUseCustomAccent && !isPresetAccentHue(activeHue);
     const playerLayout = getPlayerLayout();
-    const perfMode = getPerfMode();
+    const perfMode = getPerfPreference();
     const holidayMode = getHolidayMode();
     const holidayGarland = getHolidayGarland();
     const holidayTimerCfg = getHolidayTimerConfig();
@@ -115,6 +181,7 @@ export function mountSettingsView(container) {
     const vizCfg = getVisualizerConfig();
     const vizSummary = formatVisualizerComboLabel(vizCfg.placement, vizCfg.style);
     const signedUser = store.session.user;
+    const voteMode = getVoteMode(signedUser?.id);
     const systemDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches;
     const systemHint = systemDark ? "зараз темна" : "зараз світла";
 
@@ -163,7 +230,7 @@ export function mountSettingsView(container) {
         try {
           const health = await apiRequest("/api/health");
           if (health?.ok) {
-            showToast("Підключено до сервера SakuraDio!", "ok");
+            showToast("Підключено до сервера sakuradio.", "ok");
             await Promise.all([fetchSession(), fetchCatalog().catch(() => {})]);
             reconnectWsFresh();
             render();
@@ -1210,12 +1277,13 @@ export function mountSettingsView(container) {
 
     const anchorDefs = [
       { id: "settings-appearance", label: "Вигляд", iconEl: icon("dark", "sm") },
-      { id: "settings-audio", label: "Слухач і звук", iconEl: icon("volumeHigh", "sm") },
+      { id: "settings-audio", label: "Профіль", iconEl: icon("volumeHigh", "sm") },
       { id: "settings-app", label: "Сповіщення", iconEl: icon("bell", "sm") },
       hikkaWatchlistGroup ? { id: "settings-hikka", label: "Hikka", iconEl: hikkaIcon("sm") } : null,
       signInMethodsGroup ? { id: "settings-signin", label: "Вхід", iconEl: icon("lock", "sm") } : null,
       statsGroup ? { id: "settings-stats", label: "Статистика", iconEl: icon("trophy", "sm") } : null,
       serverGroup ? { id: "settings-server", label: "Сервер", iconEl: icon("globe", "sm") } : null,
+      { id: "settings-diagnostics", label: "Діагностика", iconEl: icon("settings", "sm") },
       { id: "settings-admin", label: "Адмін", iconEl: icon("shield", "sm") },
     ].filter(Boolean);
 
@@ -1250,9 +1318,9 @@ export function mountSettingsView(container) {
       }
     };
 
-    const anchorNav = h(
-      "nav",
-      { class: "settings-anchor-nav", "aria-label": "Швидкий перехід до розділів налаштувань" },
+    const anchorTrack = h(
+      "div",
+      { class: "settings-anchor-track" },
       ...anchorDefs.map((item) => {
         const link = h(
           "a",
@@ -1273,7 +1341,72 @@ export function mountSettingsView(container) {
       }),
     );
 
+    const prevArrowBtn = h(
+      "button",
+      {
+        type: "button",
+        class: "settings-anchor-arrow",
+        "aria-label": "Прокрутити розділи вліво",
+        title: "Вліво",
+        onclick: () => {
+          anchorTrack.scrollBy({ left: -Math.max(180, Math.round(anchorTrack.clientWidth * 0.6)), behavior: "smooth" });
+        },
+      },
+      icon("chevronRight", "sm"),
+    );
+    const nextArrowBtn = h(
+      "button",
+      {
+        type: "button",
+        class: "settings-anchor-arrow",
+        "aria-label": "Прокрутити розділи вправо",
+        title: "Вправо",
+        onclick: () => {
+          anchorTrack.scrollBy({ left: Math.max(180, Math.round(anchorTrack.clientWidth * 0.6)), behavior: "smooth" });
+        },
+      },
+      icon("chevronRight", "sm"),
+    );
+    const fadeLeft = h("div", { class: "settings-anchor-fade is-left" }, prevArrowBtn);
+    const fadeRight = h("div", { class: "settings-anchor-fade is-right" }, nextArrowBtn);
+
+    const syncAnchorScrollFades = () => {
+      const canScroll = anchorTrack.scrollWidth > anchorTrack.clientWidth + 2;
+      const showLeft = canScroll && anchorTrack.scrollLeft > 2;
+      const showRight = canScroll && anchorTrack.scrollLeft + anchorTrack.clientWidth < anchorTrack.scrollWidth - 2;
+      fadeLeft.classList.toggle("is-visible", showLeft);
+      fadeRight.classList.toggle("is-visible", showRight);
+      prevArrowBtn.tabIndex = showLeft ? 0 : -1;
+      nextArrowBtn.tabIndex = showRight ? 0 : -1;
+    };
+
+    anchorTrack.addEventListener("scroll", syncAnchorScrollFades, { passive: true });
+    anchorTrack.addEventListener(
+      "wheel",
+      (e) => {
+        if (anchorTrack.scrollWidth <= anchorTrack.clientWidth + 2) return;
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+          e.preventDefault();
+          anchorTrack.scrollLeft += e.deltaY;
+        }
+      },
+      { passive: false },
+    );
+
+    const anchorNav = h(
+      "nav",
+      { class: "settings-anchor-nav", "aria-label": "Швидкий перехід до розділів налаштувань" },
+      anchorTrack,
+      fadeLeft,
+      fadeRight,
+    );
+
+    const prevAnchorScrollLeft = container.querySelector(".settings-anchor-track")?.scrollLeft || 0;
     disconnectAnchorObserver();
+    if (typeof ResizeObserver === "function") {
+      anchorResizeObserver = new ResizeObserver(syncAnchorScrollFades);
+      anchorResizeObserver.observe(anchorTrack);
+    }
 
     container.replaceChildren(
       h(
@@ -1416,7 +1549,7 @@ export function mountSettingsView(container) {
                 h(
                   "small",
                   null,
-                  "«Економія» вимикає всі блюри та обмежує візуалізатор до 30 FPS — рекомендовано для слабких ПК і ноутбуків.",
+                  "«Авто» підлаштовує розмиття під можливості пристрою. «Економія» вимикає розмиття й обмежує візуалізатор до 30 кадрів/с.",
                 ),
               ),
               h(
@@ -1426,6 +1559,7 @@ export function mountSettingsView(container) {
                   "div",
                   { class: "segmented", role: "radiogroup", "aria-label": "Режим продуктивності" },
                   ...[
+                    { id: "auto", label: "Авто" },
                     { id: "standard", label: "Стандарт" },
                     { id: "lite", label: "Економія" },
                   ].map((opt) =>
@@ -1550,11 +1684,41 @@ export function mountSettingsView(container) {
         h(
           "section",
           { id: "settings-audio", class: "settings-group" },
-          h("h2", null, "Слухач та звук"),
+          h("h2", null, "Профіль"),
           h(
             "div",
             { class: "card" },
             accountRows,
+            signedUser ? h(
+              "div",
+              { class: "setting" },
+              tierIcon("sakura", "sm"),
+              h(
+                "div",
+                { class: "setting-text" },
+                h("label", { for: "vote-mode" }, h("strong", null, "Голос для замовлень і підтримки треків")),
+                h("small", null, "У режимі «Спочатку преміум» кожен голос автоматично витрачає 1 пелюстку (+99). Коли пелюстки закінчаться, голос буде звичайним."),
+              ),
+              h("div", { class: "setting-control" },
+                h("select", {
+                  id: "vote-mode",
+                  class: "select",
+                  onchange: (event) => {
+                    const select = event.currentTarget;
+                    try {
+                      saveVoteMode(signedUser.id, select.value);
+                    } catch {
+                      select.value = getVoteMode(signedUser.id);
+                      showToast("Не вдалося зберегти вибір голосу", "err");
+                    }
+                  },
+                },
+                h("option", { value: "ask", selected: voteMode === "ask" }, "Завжди питати"),
+                h("option", { value: "regular", selected: voteMode === "regular" }, "Завжди звичайний"),
+                h("option", { value: "blossom", selected: voteMode === "blossom" }, "Спочатку преміум"),
+                ),
+              ),
+            ) : null,
             h(
               "div",
               { class: "setting" },
@@ -1610,55 +1774,10 @@ export function mountSettingsView(container) {
                 ),
               ),
             ),
-            (() => {
-              const kindPrefs = getNotificationKindPrefs();
-              const anyDeliveryOn = isInAppNotificationToastsEnabled() || isBrowserNotificationsEnabled();
-              const grouped = [];
-              for (const opt of NOTIFICATION_KIND_OPTIONS) {
-                let grp = grouped.find((g) => g.title === opt.group);
-                if (!grp) {
-                  grp = { title: opt.group, items: [] };
-                  grouped.push(grp);
-                }
-                grp.items.push(opt);
-              }
-              return h(
-                "div",
-                { class: `notif-kinds-section${anyDeliveryOn ? "" : " is-muted"}` },
-                ...grouped.map((grp) =>
-                  h(
-                    "div",
-                    { class: "notif-kinds-group" },
-                    h("div", { class: "notif-kinds-group-title" }, grp.title),
-                    ...grp.items.map((opt) => {
-                      const on = kindPrefs[opt.id] !== false;
-                      return h(
-                        "div",
-                        { class: "notif-kind-row" },
-                        h(
-                          "div",
-                          { class: "notif-kind-text" },
-                          h("strong", null, opt.label),
-                          h("small", null, opt.desc),
-                        ),
-                        h("button", {
-                          type: "button",
-                          role: "switch",
-                          "aria-checked": String(on),
-                          "aria-label": opt.label,
-                          class: "toggle-switch",
-                          onclick: () => setNotificationKindEnabled(opt.id, !on),
-                        }),
-                      );
-                    }),
-                  ),
-                ),
-              );
-            })(),
             h(
               "div",
               { class: "setting" },
-              icon("bell"),
+              icon("globe"),
               h(
                 "div",
                 { class: "setting-text" },
@@ -1719,6 +1838,360 @@ export function mountSettingsView(container) {
                 }),
               ),
             ),
+            (() => {
+              const tgLinked = Boolean(signedUser?.hasTelegram);
+              const tgEnabled = isTelegramNotificationsEnabled();
+              const tgBotAvailable = Boolean(store.session.telegramBotEnabled);
+              const tgHandle = signedUser?.telegramUsername ? `@${signedUser.telegramUsername}` : null;
+
+              let tgControl = null;
+              let tgHint = "";
+              if (!signedUser) {
+                tgHint = "Увійдіть у профіль, щоб прив'язати Telegram і отримувати сповіщення від бота.";
+                tgControl = h(
+                  "button",
+                  { type: "button", class: "btn sm", onclick: () => openAuthDialog() },
+                  "Увійти",
+                );
+              } else if (tgLinked) {
+                tgHint = `Прив'язано${tgHandle ? ` ${tgHandle}` : ""}. Отримуйте сповіщення від бота, навіть коли сайт закрито.`;
+                tgControl = h(
+                  "div",
+                  { class: "tg-setting-actions" },
+                  tgEnabled
+                    ? h(
+                        "button",
+                        {
+                          type: "button",
+                          class: "btn sm",
+                          disabled: tgTestBusy,
+                          title: "Надіслати тестове сповіщення у Telegram",
+                          onclick: async () => {
+                            tgTestBusy = true;
+                            render();
+                            try {
+                              await sendTestTelegramNotification();
+                              showToast("Тестове сповіщення надіслано у Telegram!", "ok");
+                            } catch (err) {
+                              showToast(err?.message || "Не вдалося надіслати тестове повідомлення", "err");
+                            } finally {
+                              tgTestBusy = false;
+                              render();
+                            }
+                          },
+                        },
+                        tgTestBusy ? "Надсилання…" : "Перевірити",
+                      )
+                    : null,
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "btn danger sm",
+                      onclick: async () => {
+                        const ok = await openConfirmDialog({
+                          title: "Відв'язати Telegram",
+                          message: `Відв'язати Telegram${tgHandle ? ` (${tgHandle})` : ""} від вашого профілю? Бот перестане надсилати сповіщення.`,
+                          confirmLabel: "Відв'язати",
+                          danger: true,
+                        });
+                        if (!ok) return;
+                        try {
+                          await unlinkTelegram();
+                          pendingTgLink = null;
+                          stopTgPoll();
+                          showToast("Telegram відв'язано від профілю", "info");
+                          render();
+                        } catch (err) {
+                          showToast(err?.message || "Не вдалося відв'язати Telegram", "err");
+                        }
+                      },
+                    },
+                    "Відв'язати",
+                  ),
+                  h("button", {
+                    type: "button",
+                    role: "switch",
+                    "aria-checked": String(tgEnabled),
+                    "aria-label": "Telegram-сповіщення",
+                    class: "toggle-switch",
+                    onclick: () => {
+                      const next = !tgEnabled;
+                      setTelegramNotificationsEnabled(next);
+                      showToast(next ? "Telegram-сповіщення увімкнено" : "Telegram-сповіщення вимкнено", "info");
+                    },
+                  }),
+                );
+              } else if (!tgBotAvailable) {
+                tgHint = "Telegram-бота поки не налаштовано на сервері.";
+              } else {
+                tgHint = "Прив'яжіть свій Telegram до бота sakuradio. — отримуйте сповіщення напряму в месенджер.";
+                tgControl = h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn accent sm",
+                    disabled: tgLinkBusy,
+                    onclick: async () => {
+                      tgLinkBusy = true;
+                      render();
+                      try {
+                        const res = await createTelegramLink();
+                        pendingTgLink = res;
+                        startTgPoll();
+                        if (res?.linkUrl) {
+                          try {
+                            window.open(res.linkUrl, "_blank", "noopener,noreferrer");
+                          } catch {}
+                        }
+                      } catch (err) {
+                        showToast(err?.message || "Не вдалося створити посилання прив'язки", "err");
+                      } finally {
+                        tgLinkBusy = false;
+                        render();
+                      }
+                    },
+                  },
+                  icon("send", "sm"),
+                  tgLinkBusy ? "Створення…" : pendingTgLink ? "Нове посилання" : "Прив'язати Telegram",
+                );
+              }
+
+              const tgPendingCard =
+                signedUser && !tgLinked && pendingTgLink
+                  ? h(
+                      "div",
+                      { class: "tg-link-box" },
+                      h(
+                        "div",
+                        { class: "tg-link-box-text" },
+                        h("strong", null, "Підтвердьте прив'язку в боті Telegram"),
+                        h(
+                          "small",
+                          null,
+                          pendingTgLink.botUsername
+                            ? `Відкрийте @${pendingTgLink.botUsername} і натисніть Start — акаунт прив'яжеться автоматично.`
+                            : "Надішліть боту команду нижче — акаунт прив'яжеться автоматично.",
+                        ),
+                      ),
+                      h(
+                        "div",
+                        { class: "tg-link-box-actions" },
+                        pendingTgLink.linkUrl
+                          ? h(
+                              "a",
+                              {
+                                href: pendingTgLink.linkUrl,
+                                target: "_blank",
+                                rel: "noopener noreferrer",
+                                class: "btn accent sm",
+                              },
+                              icon("send", "sm"),
+                              "Відкрити бота",
+                            )
+                          : null,
+                        pendingTgLink.startCommand
+                          ? h(
+                              "button",
+                              {
+                                type: "button",
+                                class: "btn sm",
+                                onclick: async () => {
+                                  try {
+                                    await navigator.clipboard.writeText(pendingTgLink.startCommand);
+                                    showToast("Команду скопійовано", "ok");
+                                  } catch {
+                                    showToast(pendingTgLink.startCommand, "info", 5000);
+                                  }
+                                },
+                              },
+                              icon("copy", "sm"),
+                              "Копіювати команду",
+                            )
+                          : null,
+                        h(
+                          "button",
+                          {
+                            type: "button",
+                            class: "btn subtle sm",
+                            onclick: () => checkTgLinkStatus({ silent: false }),
+                          },
+                          "Перевірити",
+                        ),
+                        h(
+                          "button",
+                          {
+                            type: "button",
+                            class: "btn subtle sm",
+                            onclick: () => {
+                              pendingTgLink = null;
+                              stopTgPoll();
+                              render();
+                            },
+                          },
+                          "Скасувати",
+                        ),
+                      ),
+                    )
+                  : null;
+
+              const chPrefs = getNotificationChannelPrefs();
+              const localMasterOn = isInAppNotificationToastsEnabled();
+              const browserSupported = isBrowserNotificationsSupported();
+              const browserPerm = getBrowserNotificationPermission();
+              const browserMasterOn = isBrowserNotificationsEnabled();
+              const browserAvailable = browserSupported && browserPerm !== "denied";
+              const tgAvailable = Boolean(signedUser && tgLinked);
+              const tgMasterOn = tgAvailable && isTelegramNotificationsEnabled(chPrefs);
+
+              const grouped = [];
+              for (const opt of NOTIFICATION_KIND_OPTIONS) {
+                let grp = grouped.find((g) => g.title === opt.group);
+                if (!grp) {
+                  grp = { title: opt.group, items: [] };
+                  grouped.push(grp);
+                }
+                grp.items.push(opt);
+              }
+
+              const matrixHead = h(
+                "div",
+                { class: "notif-matrix-head", "aria-hidden": "true" },
+                h("span", { class: "notif-matrix-head-label" }, "Тип сповіщення"),
+                h(
+                  "div",
+                  { class: "notif-matrix-head-cols" },
+                  h(
+                    "span",
+                    { class: `notif-col-label${localMasterOn ? "" : " is-muted"}` },
+                    icon("bell", "sm"),
+                    h("span", null, "Локальні"),
+                  ),
+                  h(
+                    "span",
+                    { class: `notif-col-label${browserMasterOn ? "" : " is-muted"}` },
+                    icon("globe", "sm"),
+                    h("span", null, "Браузер"),
+                  ),
+                  h(
+                    "span",
+                    { class: `notif-col-label${tgMasterOn ? "" : " is-muted"}` },
+                    icon("send", "sm"),
+                    h("span", null, "Telegram"),
+                  ),
+                ),
+              );
+
+              return [
+                h(
+                  "div",
+                  { class: "setting setting-tg-row" },
+                  icon("send"),
+                  h(
+                    "div",
+                    { class: "setting-text" },
+                    h(
+                      "strong",
+                      { class: "tg-setting-title" },
+                      "Telegram-сповіщення",
+                      tgLinked
+                        ? h("span", { class: "badge success tg-link-badge" }, tgHandle || "Підключено")
+                        : null,
+                    ),
+                    h("small", null, tgHint),
+                  ),
+                  tgControl ? h("div", { class: "setting-control" }, tgControl) : null,
+                ),
+                tgPendingCard,
+                h(
+                  "div",
+                  { class: "notif-kinds-section" },
+                  matrixHead,
+                  ...grouped.map((grp) =>
+                    h(
+                      "div",
+                      { class: "notif-kinds-group" },
+                      h("div", { class: "notif-kinds-group-title" }, grp.title),
+                      ...grp.items.map((opt) => {
+                        const rowCfg = chPrefs.channels?.[opt.id] || { local: true, browser: true, telegram: true };
+                        const localOn = rowCfg.local !== false;
+                        const browserOn = rowCfg.browser !== false;
+                        const tgOn = rowCfg.telegram !== false;
+                        return h(
+                          "div",
+                          { class: "notif-kind-row" },
+                          h(
+                            "div",
+                            { class: "notif-kind-text" },
+                            h("strong", null, opt.label),
+                            h("small", null, opt.desc),
+                          ),
+                          h(
+                            "div",
+                            { class: "notif-kind-toggles" },
+                            h(
+                              "div",
+                              { class: `notif-col-toggle${localMasterOn ? "" : " is-muted"}` },
+                              h("span", { class: "notif-mobile-col-label" }, "Локальні"),
+                              h("button", {
+                                type: "button",
+                                role: "switch",
+                                "aria-checked": String(localOn),
+                                "aria-label": `${opt.label} — локальні`,
+                                class: "toggle-switch",
+                                onclick: () => setNotificationKindChannelEnabled(opt.id, "local", !localOn),
+                              }),
+                            ),
+                            h(
+                              "div",
+                              { class: `notif-col-toggle${browserMasterOn ? "" : " is-muted"}` },
+                              h("span", { class: "notif-mobile-col-label" }, "Браузер"),
+                              h("button", {
+                                type: "button",
+                                role: "switch",
+                                "aria-checked": String(browserOn),
+                                "aria-label": `${opt.label} — браузер`,
+                                class: "toggle-switch",
+                                disabled: !browserAvailable,
+                                title: !browserSupported
+                                  ? "Браузер не підтримує сповіщення"
+                                  : browserPerm === "denied"
+                                  ? "Дозвіл заблоковано в налаштуваннях браузера"
+                                  : browserMasterOn
+                                  ? "Сповіщення в браузері"
+                                  : "Увімкніть «Браузерні сповіщення» вище",
+                                onclick: () => setNotificationKindChannelEnabled(opt.id, "browser", !browserOn),
+                              }),
+                            ),
+                            h(
+                              "div",
+                              { class: `notif-col-toggle${tgMasterOn ? "" : " is-muted"}` },
+                              h("span", { class: "notif-mobile-col-label" }, "Telegram"),
+                              h("button", {
+                                type: "button",
+                                role: "switch",
+                                "aria-checked": String(tgOn),
+                                "aria-label": `${opt.label} — Telegram`,
+                                class: "toggle-switch",
+                                disabled: !tgAvailable,
+                                title: !signedUser
+                                  ? "Увійдіть у профіль"
+                                  : !tgLinked
+                                  ? "Прив'яжіть Telegram вище"
+                                  : tgMasterOn
+                                  ? "Сповіщення в Telegram"
+                                  : "Увімкніть «Telegram-сповіщення» вище",
+                                onclick: () => setNotificationKindChannelEnabled(opt.id, "telegram", !tgOn),
+                              }),
+                            ),
+                          ),
+                        );
+                      }),
+                    ),
+                  ),
+                ),
+              ];
+            })(),
             h(
               "div",
               { class: "setting" },
@@ -1726,7 +2199,7 @@ export function mountSettingsView(container) {
               h(
                 "div",
                 { class: "setting-text" },
-                h("strong", null, "Встановити SakuraDio як застосунок (PWA)"),
+                h("strong", null, "Встановити sakuradio. як застосунок (PWA)"),
                 h(
                   "small",
                   null,
@@ -1748,11 +2221,39 @@ export function mountSettingsView(container) {
                     disabled: isPwaInstalled() || !canInstallPwa(),
                     onclick: async () => {
                       const outcome = await promptPwaInstall();
-                      if (outcome === "accepted") showToast("SakuraDio встановлено!", "ok");
+                      if (outcome === "accepted") showToast("sakuradio. встановлено!", "ok");
                       render();
                     },
                   },
                   isPwaInstalled() ? "Встановлено ✓" : "Встановити",
+                ),
+              ),
+            ),
+            h(
+              "div",
+              { class: "setting" },
+              icon("emojiAdd"),
+              h(
+                "div",
+                { class: "setting-text" },
+                h("strong", null, "Живі реакції поверх плеєра"),
+                h("small", null, "Показувати м'який фонтан емоджі над плеєром, коли слухачі реагують на трек в етері."),
+              ),
+              h(
+                "div",
+                { class: "setting-control" },
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: `btn${isLiveReactionsVisible() ? " accent" : ""}`,
+                    onclick: () => {
+                      const next = !isLiveReactionsVisible();
+                      setLiveReactionsVisible(next);
+                      showToast(next ? "Живі реакції поверх плеєра увімкнено" : "Живі реакції поверх плеєра вимкнено", "info");
+                    },
+                  },
+                  isLiveReactionsVisible() ? "Увімкнено" : "Вимкнено",
                 ),
               ),
             ),
@@ -1791,6 +2292,7 @@ export function mountSettingsView(container) {
         signInMethodsGroup,
         statsGroup,
         serverGroup,
+        createDiagnosticsPanel(),
         h("section", { id: "settings-admin", class: "settings-group" }, h("h2", null, "Адміністрування"), adminCard),
       ),
     );
@@ -1825,12 +2327,20 @@ export function mountSettingsView(container) {
         requestAnimationFrame(() => scrollToSection(hashId, { updateHash: false }));
       }
     }
+    requestAnimationFrame(() => {
+      if (prevAnchorScrollLeft > 0) anchorTrack.scrollLeft = prevAnchorScrollLeft;
+      syncAnchorScrollFades();
+    });
   };
 
   const unsubs = [
     subscribe("session", () => {
       pendingNickSource = null;
       lastBroadcastPaused = Boolean(store.radio.broadcastPaused);
+      if (store.session.user?.hasTelegram || !store.session.user) {
+        pendingTgLink = null;
+        stopTgPoll();
+      }
       render();
     }),
     subscribe("radio", () => {
@@ -1849,10 +2359,12 @@ export function mountSettingsView(container) {
     onVisualizerChange(render),
     onPwaStateChange(render),
     onPiPStateChange(render),
+    subscribe("liveReactionsPref", render),
     subscribe("notifications", render),
   ];
   render();
   return () => {
+    stopTgPoll();
     disconnectAnchorObserver();
     unsubs.forEach((fn) => fn());
   };

@@ -690,7 +690,7 @@ export function mountAdminAchievements(container) {
       });
 
       conditionBox.append(
-        h("div", { class: "field" }, h("label", null, "Метрика з реєстру SakuraDio"), metricSelect),
+        h("div", { class: "field" }, h("label", null, "Метрика з реєстру sakuradio."), metricSelect),
         paramEls.length
           ? h("div", { class: "ach-forge-params-grid" }, ...paramEls)
           : h("p", { class: "field-hint" }, "Додаткові фільтри не потрібні — лічильник працює автоматично."),

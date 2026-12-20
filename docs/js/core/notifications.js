@@ -1,4 +1,4 @@
-/** Notification Center state manager, pure helpers, and Browser Notification bridge. */
+/** Notification Center state manager, multi-channel prefs, Browser Notification bridge, and Telegram helpers. */
 
 import { apiRequest } from "./api.js";
 import { emit, store, subscribe } from "./store.js";
@@ -8,7 +8,10 @@ import { showToast } from "../components/toast.js";
 const LS_BROWSER_NOTIFS = "sakuradio:browser-notifs";
 const LS_INAPP_NOTIFS = "sakuradio:inapp-notifs";
 const LS_NOTIF_KINDS = "sakuradio:notif-kinds";
+const LS_NOTIF_CHANNEL_PREFS = "sakuradio:notif-channel-prefs";
 const MAX_LOCAL_NOTIFICATIONS = 60;
+
+export const NOTIFICATION_CHANNELS = Object.freeze(["local", "browser", "telegram"]);
 
 export const NOTIFICATION_KIND_META = Object.freeze({
   order_playing: { emoji: "🎵", label: "Зараз в етері", tone: "accent" },
@@ -80,52 +83,203 @@ export const NOTIFICATION_KIND_OPTIONS = Object.freeze([
   },
 ]);
 
+function resolveKindKey(kind) {
+  return kind && Object.hasOwn(NOTIFICATION_KIND_META, kind) ? kind : "system";
+}
+
+function readLegacyFlatKinds() {
+  try {
+    const raw = localStorage.getItem(LS_NOTIF_KINDS);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeNotificationChannelPrefs(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const rawChannels = src.channels && typeof src.channels === "object" ? src.channels : null;
+  const channels = {};
+  for (const opt of NOTIFICATION_KIND_OPTIONS) {
+    const entry = rawChannels && rawChannels[opt.id] && typeof rawChannels[opt.id] === "object"
+      ? rawChannels[opt.id]
+      : null;
+    if (entry) {
+      channels[opt.id] = {
+        local: entry.local !== false,
+        browser: entry.browser !== false,
+        telegram: entry.telegram !== false,
+      };
+    } else if (typeof src[opt.id] === "boolean") {
+      // Legacy flat kind -> bool migration
+      const val = src[opt.id];
+      channels[opt.id] = { local: val, browser: val, telegram: val };
+    } else {
+      channels[opt.id] = { local: true, browser: true, telegram: true };
+    }
+  }
+  return {
+    localEnabled: src.localEnabled !== false,
+    telegramEnabled: src.telegramEnabled !== false,
+    channels,
+  };
+}
+
+function writeChannelPrefsLocal(prefs) {
+  try {
+    localStorage.setItem(LS_NOTIF_CHANNEL_PREFS, JSON.stringify(prefs));
+    // Keep legacy key mirrored for local channel compatibility
+    const flat = {};
+    for (const opt of NOTIFICATION_KIND_OPTIONS) {
+      flat[opt.id] = prefs.channels?.[opt.id]?.local !== false;
+    }
+    localStorage.setItem(LS_NOTIF_KINDS, JSON.stringify(flat));
+  } catch {}
+}
+
+export function getNotificationChannelPrefs() {
+  try {
+    const raw = localStorage.getItem(LS_NOTIF_CHANNEL_PREFS);
+    if (raw) {
+      return normalizeNotificationChannelPrefs(JSON.parse(raw));
+    }
+  } catch {}
+  return normalizeNotificationChannelPrefs(readLegacyFlatKinds());
+}
+
 export function normalizeNotificationKindPrefs(raw) {
   const out = {};
   const src = raw && typeof raw === "object" ? raw : {};
   for (const opt of NOTIFICATION_KIND_OPTIONS) {
-    out[opt.id] = src[opt.id] !== false;
+    if (src.channels && typeof src.channels[opt.id] === "object") {
+      out[opt.id] = src.channels[opt.id].local !== false;
+    } else {
+      out[opt.id] = src[opt.id] !== false;
+    }
   }
   return out;
 }
 
 export function getNotificationKindPrefs() {
-  try {
-    const raw = localStorage.getItem(LS_NOTIF_KINDS);
-    return normalizeNotificationKindPrefs(raw ? JSON.parse(raw) : null);
-  } catch {
-    return normalizeNotificationKindPrefs(null);
-  }
+  return normalizeNotificationKindPrefs(getNotificationChannelPrefs());
+}
+
+export function isNotificationKindChannelEnabled(kind, channel = "local", prefs = null) {
+  const normalized = prefs?.channels ? prefs : normalizeNotificationChannelPrefs(prefs || getNotificationChannelPrefs());
+  const key = resolveKindKey(kind);
+  const ch = NOTIFICATION_CHANNELS.includes(channel) ? channel : "local";
+  return normalized.channels?.[key]?.[ch] !== false;
 }
 
 export function isNotificationKindEnabled(kind, prefs = null) {
-  const map = prefs || getNotificationKindPrefs();
-  const key = kind && Object.hasOwn(NOTIFICATION_KIND_META, kind) ? kind : "system";
-  return map[key] !== false;
+  const key = resolveKindKey(kind);
+  if (prefs && typeof prefs === "object" && !prefs.channels) {
+    return prefs[key] !== false;
+  }
+  return isNotificationKindChannelEnabled(key, "local", prefs);
 }
 
 export function filterEnabledNotifications(items, prefs = null) {
   if (!Array.isArray(items)) return [];
-  const map = prefs || getNotificationKindPrefs();
-  return items.filter((it) => it && isNotificationKindEnabled(it.kind, map));
+  const src = prefs || getNotificationChannelPrefs();
+  return items.filter((it) => it && isNotificationKindEnabled(it.kind, src));
+}
+
+export function isTelegramNotificationsEnabled(prefs = null) {
+  const src = prefs?.channels ? prefs : getNotificationChannelPrefs();
+  return src.telegramEnabled !== false;
+}
+
+let pendingServerPrefsTimer = null;
+let pendingServerPrefsPatch = null;
+
+function scheduleSaveNotificationPrefs(patch) {
+  if (!store.session.user) return;
+  const current = pendingServerPrefsPatch || { channels: {} };
+  if (typeof patch.localEnabled === "boolean") current.localEnabled = patch.localEnabled;
+  if (typeof patch.telegramEnabled === "boolean") current.telegramEnabled = patch.telegramEnabled;
+  if (patch.channels && typeof patch.channels === "object") {
+    current.channels = current.channels || {};
+    for (const [kind, map] of Object.entries(patch.channels)) {
+      current.channels[kind] = { ...(current.channels[kind] || {}), ...map };
+    }
+  }
+  pendingServerPrefsPatch = current;
+
+  if (pendingServerPrefsTimer) clearTimeout(pendingServerPrefsTimer);
+  pendingServerPrefsTimer = setTimeout(async () => {
+    const body = pendingServerPrefsPatch;
+    pendingServerPrefsPatch = null;
+    pendingServerPrefsTimer = null;
+    if (!body || !store.session.user) return;
+    try {
+      const res = await apiRequest("/api/me/notifications/prefs", {
+        method: "PUT",
+        body,
+      });
+      if (res?.prefs && store.session.user) {
+        store.session.user = { ...store.session.user, notificationPrefs: res.prefs };
+      }
+    } catch {
+      // non-fatal; local cache remains intact
+    }
+  }, 180);
+}
+
+export function setNotificationKindChannelEnabled(kind, channel, enabled) {
+  if (!kind || !Object.hasOwn(NOTIFICATION_KIND_META, kind)) return;
+  if (!NOTIFICATION_CHANNELS.includes(channel)) return;
+  const next = getNotificationChannelPrefs();
+  const flag = Boolean(enabled);
+  next.channels[kind] = {
+    ...(next.channels[kind] || { local: true, browser: true, telegram: true }),
+    [channel]: flag,
+  };
+  writeChannelPrefsLocal(next);
+  if (store.session.user) {
+    store.session.user = { ...store.session.user, notificationPrefs: next };
+  }
+
+  if (channel === "local") {
+    if (!flag) {
+      const filtered = filterEnabledNotifications(store.notifications.items, next);
+      if (filtered.length !== store.notifications.items.length) {
+        store.notifications.items = filtered;
+        store.notifications.unreadCount = countUnreadNotifications(filtered);
+      }
+    } else if (store.session.user) {
+      fetchNotifications({ silent: true });
+    }
+  }
+
+  emit("notifications");
+  scheduleSaveNotificationPrefs({ channels: { [kind]: { [channel]: flag } } });
 }
 
 export function setNotificationKindEnabled(kind, enabled) {
-  if (!kind || !Object.hasOwn(NOTIFICATION_KIND_META, kind)) return;
-  const next = getNotificationKindPrefs();
-  next[kind] = Boolean(enabled);
-  try {
-    localStorage.setItem(LS_NOTIF_KINDS, JSON.stringify(next));
-  } catch {}
-  if (!next[kind]) {
-    const filtered = filterEnabledNotifications(store.notifications.items, next);
-    if (filtered.length !== store.notifications.items.length) {
-      store.notifications.items = filtered;
-      store.notifications.unreadCount = countUnreadNotifications(filtered);
-    }
-  } else if (store.session.user) {
-    fetchNotifications({ silent: true });
+  setNotificationKindChannelEnabled(kind, "local", enabled);
+}
+
+export function setTelegramNotificationsEnabled(enabled) {
+  const next = getNotificationChannelPrefs();
+  const flag = Boolean(enabled);
+  next.telegramEnabled = flag;
+  writeChannelPrefsLocal(next);
+  if (store.session.user) {
+    store.session.user = { ...store.session.user, notificationPrefs: next };
   }
+  emit("notifications");
+  scheduleSaveNotificationPrefs({ telegramEnabled: flag });
+}
+
+export function syncNotificationPrefsFromServer(rawPrefs) {
+  if (!rawPrefs || typeof rawPrefs !== "object") return;
+  const normalized = normalizeNotificationChannelPrefs(rawPrefs);
+  writeChannelPrefsLocal(normalized);
+  try {
+    localStorage.setItem(LS_INAPP_NOTIFS, normalized.localEnabled ? "on" : "off");
+  } catch {}
   emit("notifications");
 }
 
@@ -182,10 +336,18 @@ export function isInAppNotificationToastsEnabled() {
 }
 
 export function setInAppNotificationToastsEnabled(enabled) {
+  const flag = Boolean(enabled);
   try {
-    localStorage.setItem(LS_INAPP_NOTIFS, enabled ? "on" : "off");
+    localStorage.setItem(LS_INAPP_NOTIFS, flag ? "on" : "off");
   } catch {}
+  const next = getNotificationChannelPrefs();
+  next.localEnabled = flag;
+  writeChannelPrefsLocal(next);
+  if (store.session.user) {
+    store.session.user = { ...store.session.user, notificationPrefs: next };
+  }
   emit("notifications");
+  scheduleSaveNotificationPrefs({ localEnabled: flag });
 }
 
 export async function requestBrowserNotificationPermission() {
@@ -205,14 +367,14 @@ export async function requestBrowserNotificationPermission() {
 
 export async function maybeShowBrowserNotification(notif, { force = false } = {}) {
   if (!notif || !isBrowserNotificationsEnabled()) return false;
-  if (!force && !isNotificationKindEnabled(notif.kind)) return false;
+  if (!force && !isNotificationKindChannelEnabled(notif.kind, "browser")) return false;
   // Show OS notification when tab is in background or unfocused (unless forced by test button)
   if (!force && typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus?.()) {
     return false;
   }
   const appBase = typeof window !== "undefined" ? window.__SAKURADIO_BASE__ || "" : "";
   const meta = getNotificationKindMeta(notif.kind);
-  const title = notif.title || `${meta.emoji} SakuraDio`;
+  const title = notif.title || `${meta.emoji} sakuradio.`;
   const options = {
     body: notif.body || "",
     icon: `${appBase}/assets/logo.png`,
@@ -255,12 +417,38 @@ export async function sendTestBrowserNotification() {
     {
       id: `test-${Date.now()}`,
       kind: "system",
-      title: "SakuraDio — Тестове сповіщення",
+      title: "sakuradio. — Тестове сповіщення",
       body: "Якщо ви бачите це вікно, системні сповіщення браузера на ПК працюють!",
       link: "/settings#settings-app",
     },
     { force: true },
   );
+}
+
+export async function fetchTelegramStatus() {
+  return apiRequest("/api/me/telegram/status");
+}
+
+export async function createTelegramLink() {
+  return apiRequest("/api/me/telegram/link", { method: "POST" });
+}
+
+export async function unlinkTelegram() {
+  const res = await apiRequest("/api/me/telegram", { method: "DELETE" });
+  if (store.session.user) {
+    store.session.user = {
+      ...store.session.user,
+      hasTelegram: false,
+      telegramUsername: null,
+      telegramLinkedAt: null,
+    };
+    emit("session");
+  }
+  return res;
+}
+
+export async function sendTestTelegramNotification() {
+  return apiRequest("/api/me/telegram/test", { method: "POST" });
 }
 
 let loadedForUserId = null;
@@ -299,18 +487,22 @@ export async function fetchNotifications({ silent = false } = {}) {
 
 export async function handleIncomingWsNotification(notif) {
   if (!notif || typeof notif !== "object" || !notif.id) return;
-  if (!isNotificationKindEnabled(notif.kind)) return;
+  const prefs = getNotificationChannelPrefs();
+  const localOn = isNotificationKindChannelEnabled(notif.kind, "local", prefs);
+  const browserOn = isNotificationKindChannelEnabled(notif.kind, "browser", prefs);
 
-  const alreadyExists = store.notifications.items.some((it) => it && it.id === notif.id);
-  store.notifications.items = mergeIncomingNotification(store.notifications.items, notif, MAX_LOCAL_NOTIFICATIONS);
-  if (!alreadyExists && !notif.isRead) {
-    store.notifications.unreadCount = Number(store.notifications.unreadCount || 0) + 1;
+  if (localOn) {
+    const alreadyExists = store.notifications.items.some((it) => it && it.id === notif.id);
+    store.notifications.items = mergeIncomingNotification(store.notifications.items, notif, MAX_LOCAL_NOTIFICATIONS);
+    if (!alreadyExists && !notif.isRead) {
+      store.notifications.unreadCount = Number(store.notifications.unreadCount || 0) + 1;
+    }
+    store.notifications.loaded = true;
+    emit("notifications", notif);
   }
-  store.notifications.loaded = true;
-  emit("notifications", notif);
 
-  const shownOs = await maybeShowBrowserNotification(notif);
-  if (!shownOs && isInAppNotificationToastsEnabled()) {
+  const shownOs = browserOn ? await maybeShowBrowserNotification(notif) : false;
+  if (!shownOs && localOn && isInAppNotificationToastsEnabled()) {
     const meta = getNotificationKindMeta(notif.kind);
     const toastText = notif.body ? `${meta.emoji} ${notif.title} — ${notif.body}` : `${meta.emoji} ${notif.title}`;
     showToast(toastText, "info", 4200);
@@ -363,7 +555,8 @@ export function initNotifications() {
   initialized = true;
 
   const syncWithSession = () => {
-    const uid = store.session.user?.id || null;
+    const user = store.session.user;
+    const uid = user?.id || null;
     if (!uid) {
       if (loadedForUserId !== null || store.notifications.items.length) {
         store.notifications.items = [];
@@ -375,6 +568,9 @@ export function initNotifications() {
       return;
     }
     if (uid !== loadedForUserId) {
+      if (user.notificationPrefs) {
+        syncNotificationPrefsFromServer(user.notificationPrefs);
+      }
       fetchNotifications({ silent: true });
     }
   };

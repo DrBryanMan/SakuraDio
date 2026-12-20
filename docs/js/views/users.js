@@ -5,6 +5,8 @@ import { t } from "../i18n/uk.js";
 import { mediaUrl } from "../core/config.js";
 import { getAllTracksFlat, getBlossomTierMeta, getServerNowMs, store, subscribe } from "../core/store.js";
 import { apiRequest } from "../core/api.js";
+import { mountLeaderboard } from "../components/virtual-list.js";
+import { noteAction } from "../core/diagnostics.js";
 import { getTrackAvailability } from "../core/catalog-logic.js";
 import { formatLastSeenVerb } from "../core/profile-logic.js";
 import { filterAndSortUsers, filterTopStatsItems } from "../core/stats-logic.js";
@@ -80,6 +82,9 @@ export function mountUsersView(container) {
   let topQuery = "";
   let usersData = null;
   let statsData = null;
+  let statsRequest = null;
+  let statsError = "";
+  let usersRequest = null;
   let loading = true;
   let loadError = "";
   let disposed = false;
@@ -110,39 +115,66 @@ export function mountUsersView(container) {
       summaryHost.replaceWith((summaryHost = renderSummaryStrip()));
     }
     renderTabsHeader();
-    if (activeTab === "users") {
-      renderUsersListOnly();
-    } else {
-      if (kindBtns.length === 2) {
-        const trackCntEl = kindBtns[0].querySelector(".count");
-        const animeCntEl = kindBtns[1].querySelector(".count");
-        if (trackCntEl) trackCntEl.textContent = String((statsData?.tracks || []).length);
-        if (animeCntEl) animeCntEl.textContent = String((statsData?.animes || []).length);
+    if (activeTab === "users") renderUsersListOnly();
+  };
+
+  const loadTop = async () => {
+    if (disposed || statsRequest) return;
+    const request = new AbortController();
+    statsRequest = request;
+    statsError = "";
+    if (!statsData) renderTopListOnly();
+    try {
+      const data = await apiRequest("/api/stats", { signal: request.signal });
+      if (!request.signal.aborted) statsData = data || { tracks: [], animes: [] };
+    } catch (err) {
+      if (!request.signal.aborted) statsError = err.message || "Не вдалося завантажити топ";
+    } finally {
+      if (!disposed && statsRequest === request) {
+        statsRequest = null;
+        if (activeTab === "top") {
+          renderTabsHeader();
+          if (statsData && !kindBtns.length) renderTabBody();
+          else {
+            kindBtns.forEach((btn, i) => {
+              const count = btn.querySelector(".count");
+              if (count) count.textContent = String(statsData?.[i ? "animes" : "tracks"]?.length ?? 0);
+            });
+            renderTopListOnly();
+          }
+        }
       }
-      renderTopListOnly();
     }
   };
 
-  const loadAll = async ({ silent = false } = {}) => {
-    const hadData = Boolean(usersData || statsData);
+  const loadActiveData = async ({ silent = false } = {}) => {
+    if (disposed) return;
+    usersRequest?.abort();
+    const request = new AbortController();
+    usersRequest = request;
+    statsRequest?.abort();
+    statsRequest = null;
+    if (activeTab === "top") loadTop();
+    else statsData = null;
+    const hadData = Boolean(usersData);
     if (!silent && !hadData) {
       loading = true;
       loadError = "";
       render();
     }
     try {
-      const [uRes, sRes] = await Promise.all([apiRequest("/api/users"), apiRequest("/api/stats")]);
-      if (disposed) return;
+      const uRes = await apiRequest("/api/users", { signal: request.signal });
+      if (disposed || request.signal.aborted) return;
       usersData = uRes || { items: [], summary: {} };
-      statsData = sRes || { tracks: [], animes: [] };
       loadError = "";
     } catch (err) {
-      if (disposed) return;
+      if (disposed || request.signal.aborted) return;
       if (!usersData && !statsData) {
         loadError = err.message || "Не вдалося завантажити статистику";
       }
     } finally {
-      if (!disposed) {
+      if (!disposed && usersRequest === request) {
+        usersRequest = null;
         loading = false;
         if (silent && summaryHost && bodyHost && listHost && !loadError) {
           updateInPlace();
@@ -190,8 +222,11 @@ export function mountUsersView(container) {
     );
   };
 
+  let releaseList = () => {};
   const renderUsersListOnly = () => {
     if (!listHost) return;
+    releaseList();
+    noteAction("Оновлення списку учасників");
     const allUsers = usersData?.items || [];
     const followingSet = new Set(usersData?.myFollowingIds || []);
     const followerSet = new Set(usersData?.myFollowerIds || []);
@@ -216,113 +251,119 @@ export function mountUsersView(container) {
 
     const canHighlightTier = userSort === "orders" || userSort === "listens";
 
-    listHost.replaceChildren(
-      h(
+    releaseList = mountLeaderboard(listHost, items, (u, idx) => {
+      const metricVal = userSort === "listens" ? Number(u.listensCount || 0) : Number(u.ordersCount || 0);
+      const isRanked = canHighlightTier && metricVal > 0;
+      const initial = (u.username || "?").slice(0, 1).toUpperCase();
+      const avatarEl = u.avatar
+        ? h("div", { class: "persona" }, h("img", {
+            src: mediaUrl(u.avatar), alt: u.username, loading: "lazy", decoding: "async",
+          }))
+        : h("div", { class: "persona" }, initial);
+
+      const openProfile = () => navigate(profileRoute(u.username));
+      const presenceRow = h("div", { class: "leaderboard-sub-row" }, presencePillEl(u));
+      presenceRow.dataset.presenceId = u.id;
+
+      return h(
         "div",
-        { class: "leaderboard-list" },
-        ...items.map((u, idx) => {
-          const metricVal = userSort === "listens" ? Number(u.listensCount || 0) : Number(u.ordersCount || 0);
-          const isRanked = canHighlightTier && metricVal > 0;
-          const initial = (u.username || "?").slice(0, 1).toUpperCase();
-          const avatarEl = u.avatar
-            ? h("div", { class: "persona" }, h("img", { src: mediaUrl(u.avatar), alt: u.username }))
-            : h("div", { class: "persona" }, initial);
-
-          const openProfile = () => navigate(profileRoute(u.username));
-
-          return h(
+        {
+          class: "list-row leaderboard-row",
+          role: "button",
+          tabindex: "0",
+          title: `Відкрити профіль ${u.username}`,
+          onclick: (e) => {
+            if (e.target instanceof Element && e.target.closest("a, button")) return;
+            openProfile();
+          },
+          onkeydown: (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              openProfile();
+            }
+          },
+        },
+        rankBadgeEl(idx, isRanked),
+        avatarEl,
+        h(
+          "div",
+          { class: "row-main" },
+          h(
             "div",
-            {
-              class: "list-row leaderboard-row",
-              role: "button",
-              tabindex: "0",
-              title: `Відкрити профіль ${u.username}`,
-              onclick: (e) => {
-                if (e.target instanceof Element && e.target.closest("a, button")) return;
-                openProfile();
-              },
-              onkeydown: (e) => {
-                if (e.key === "Enter" || e.key === " ") {
+            { class: "leaderboard-name-row" },
+            h(
+              "a",
+              {
+                href: profileRoute(u.username),
+                class: "leaderboard-user-link truncate",
+                onclick: (e) => {
                   e.preventDefault();
                   openProfile();
-                }
+                },
               },
-            },
-            rankBadgeEl(idx, isRanked),
-            avatarEl,
-            h(
-              "div",
-              { class: "row-main" },
-              h(
-                "div",
-                { class: "leaderboard-name-row" },
-                h(
-                  "a",
-                  {
-                    href: profileRoute(u.username),
-                    class: "leaderboard-user-link truncate",
-                    onclick: (e) => {
-                      e.preventDefault();
-                      openProfile();
-                    },
-                  },
-                  u.username,
-                ),
-                u.isAdmin ? h("span", { class: "badge accent" }, icon("shield", "sm"), "Адмін") : null,
-                (() => {
-                  const tm = getBlossomTierMeta(u.premiumTier);
-                  return tierBadge(tm);
-                })(),
-                u.hasHikka
-                  ? h("span", { class: "badge hikka-badge", title: `Hikka: @${u.hikkaUsername || ""}` }, hikkaIcon("sm"), "Hikka")
-                  : null,
-                followingSet.has(u.id)
-                  ? h(
-                      "span",
-                      { class: "badge accent" },
-                      followerSet.has(u.id) ? [icon("mutual", "sm"), " Взаємно"] : [icon("check", "sm"), " Ви підписані"],
-                    )
-                  : null,
-              ),
-              h("div", { class: "leaderboard-sub-row" }, presencePillEl(u)),
+              u.username,
             ),
-            h(
-              "div",
-              { class: "user-metrics" },
-              h(
-                "div",
-                { class: `metric-pill${userSort === "orders" ? " is-primary" : ""}`, title: "Замовлення треків та підтримка голосами в черзі" },
-                h("span", { class: "metric-val num" }, String(u.ordersCount ?? 0)),
-                h("span", { class: "metric-lbl" }, "Голосів"),
-              ),
-              h(
-                "div",
-                { class: "metric-pill", title: "Скільки разів замовлення учасника прозвучали в етері" },
-                h("span", { class: "metric-val num" }, String(u.playedOrdersCount ?? 0)),
-                h("span", { class: "metric-lbl" }, "В етері"),
-              ),
-              h(
-                "div",
-                { class: `metric-pill${userSort === "listens" ? " is-primary" : ""}`, title: "Прослухано замовлених треків із увімкненим плеєром" },
-                h("span", { class: "metric-val num" }, String(u.listensCount ?? 0)),
-                h("span", { class: "metric-lbl" }, "Прослух."),
-              ),
-              h(
-                "div",
-                { class: "metric-pill metric-fav", title: "Треків в обраному" },
-                h("span", { class: "metric-val num" }, String(u.favoritesCount ?? 0)),
-                h("span", { class: "metric-lbl" }, "Обране"),
-              ),
-            ),
-          );
-        }),
-      ),
-    );
+            u.isAdmin ? h("span", { class: "badge accent" }, icon("shield", "sm"), "Адмін") : null,
+            (() => {
+              const tm = getBlossomTierMeta(u.premiumTier);
+              return tierBadge(tm);
+            })(),
+            u.hasHikka
+              ? h("span", { class: "badge hikka-badge", title: `Hikka: @${u.hikkaUsername || ""}` }, hikkaIcon("sm"), "Hikka")
+              : null,
+            followingSet.has(u.id)
+              ? h(
+                  "span",
+                  { class: "badge accent" },
+                  followerSet.has(u.id) ? [icon("mutual", "sm"), " Взаємно"] : [icon("check", "sm"), " Ви підписані"],
+                )
+              : null,
+          ),
+          presenceRow,
+        ),
+        h(
+          "div",
+          { class: "user-metrics" },
+          h(
+            "div",
+            { class: `metric-pill${userSort === "orders" ? " is-primary" : ""}`, title: "Замовлення треків та підтримка голосами в черзі" },
+            h("span", { class: "metric-val num" }, String(u.ordersCount ?? 0)),
+            h("span", { class: "metric-lbl" }, "Голосів"),
+          ),
+          h(
+            "div",
+            { class: "metric-pill", title: "Скільки разів замовлення учасника прозвучали в етері" },
+            h("span", { class: "metric-val num" }, String(u.playedOrdersCount ?? 0)),
+            h("span", { class: "metric-lbl" }, "В етері"),
+          ),
+          h(
+            "div",
+            { class: `metric-pill${userSort === "listens" ? " is-primary" : ""}`, title: "Прослухано замовлених треків із увімкненим плеєром" },
+            h("span", { class: "metric-val num" }, String(u.listensCount ?? 0)),
+            h("span", { class: "metric-lbl" }, "Прослух."),
+          ),
+          h(
+            "div",
+            { class: "metric-pill metric-fav", title: "Треків в обраному" },
+            h("span", { class: "metric-val num" }, String(u.favoritesCount ?? 0)),
+            h("span", { class: "metric-lbl" }, "Обране"),
+          ),
+        ),
+      );
+    });
   };
 
   const renderTopListOnly = () => {
-    if (!listHost) return;
-    const nowMs = getServerNowMs();
+    if (!listHost || activeTab !== "top") return;
+    releaseList();
+    noteAction("Оновлення топу замовлень");
+    if (!statsData) {
+      listHost.replaceChildren(h("div", { class: "empty" },
+        h("p", null, statsError || "Завантаження статистики…"),
+        statsError ? h("button", { type: "button", class: "btn accent", onclick: loadTop }, "Спробувати знову") : null,
+      ));
+      return;
+    }
 
     if (topKind === "tracks") {
       const allTracks = statsData?.tracks || [];
@@ -341,71 +382,65 @@ export function mountUsersView(container) {
 
       const catalogMap = new Map(getAllTracksFlat().map((tr) => [tr.id, tr]));
 
-      listHost.replaceChildren(
-        h(
-          "div",
-          { class: "leaderboard-list" },
-          ...items.map((item, idx) => {
-            const catTrack = item.trackId ? catalogMap.get(item.trackId) : null;
-            const avail = catTrack ? getTrackAvailability(catTrack, store.radio, nowMs) : null;
-            const orderBtn = catTrack
-              ? h(
-                  "button",
-                  {
-                    type: "button",
-                    class: `btn sm ${avail?.canOrder ? "accent" : ""}`,
-                    disabled: !avail?.canOrder,
-                    title: avail?.canOrder ? "Замовити трек" : "Трек зараз недоступний для замовлення",
-                    onclick: (e) => {
-                      e.stopPropagation();
-                      quickOrderTrack(catTrack);
-                    },
-                  },
-                  avail?.canOrder ? icon("add", "sm") : null,
-                  avail?.canOrder ? "Замовити" : avail?.status === "playing" ? "Грає" : "Черга/КД",
-                )
-              : null;
+      releaseList = mountLeaderboard(listHost, items, (item, idx) => {
+        const catTrack = item.trackId ? catalogMap.get(item.trackId) : null;
+        const avail = catTrack ? getTrackAvailability(catTrack, store.radio, getServerNowMs()) : null;
+        const orderBtn = catTrack
+          ? h(
+              "button",
+              {
+                type: "button",
+                class: `btn sm ${avail?.canOrder ? "accent" : ""}`,
+                disabled: !avail?.canOrder,
+                title: avail?.canOrder ? "Замовити трек" : "Трек зараз недоступний для замовлення",
+                onclick: (e) => {
+                  e.stopPropagation();
+                  quickOrderTrack(catTrack);
+                },
+              },
+              avail?.canOrder ? icon("add", "sm") : null,
+              avail?.canOrder ? "Замовити" : avail?.status === "playing" ? "Грає" : "Черга/КД",
+            )
+          : null;
 
-            return h(
+        return h(
+          "div",
+          { class: "list-row leaderboard-row is-static" },
+          rankBadgeEl(idx, idx < 3),
+          createPosterEl(item.animePoster || catTrack?.animePoster, item.animeTitle, "thumb poster"),
+          h(
+            "div",
+            { class: "row-main" },
+            h("strong", { title: item.title }, item.title),
+            h("small", null, renderMetaLinks(catTrack || item)),
+            renderTopRequestersRow(item.requesters),
+          ),
+          h(
+            "div",
+            { class: "user-metrics" },
+            h(
               "div",
-              { class: "list-row leaderboard-row is-static" },
-              rankBadgeEl(idx, idx < 3),
-              createPosterEl(item.animePoster || catTrack?.animePoster, item.animeTitle, "thumb poster"),
-              h(
+              { class: "metric-pill is-primary", title: "Замовлення та підтримки голосами в черзі" },
+              h("span", { class: "metric-val num" }, String(item.totalRequests ?? 0)),
+              h("span", { class: "metric-lbl" }, "Голосів"),
+            ),
+            h(
+              "div",
+              { class: "metric-pill", title: "Прозвучало в етері (без рандому)" },
+              h("span", { class: "metric-val num" }, String(item.totalPlays ?? 0)),
+              h("span", { class: "metric-lbl" }, "В етері"),
+            ),
+          ),
+          catTrack
+            ? h(
                 "div",
-                { class: "row-main" },
-                h("strong", { title: item.title }, item.title),
-                h("small", null, renderMetaLinks(catTrack || item)),
-                renderTopRequestersRow(item.requesters),
-              ),
-              h(
-                "div",
-                { class: "user-metrics" },
-                h(
-                  "div",
-                  { class: "metric-pill is-primary", title: "Замовлення та підтримки голосами в черзі" },
-                  h("span", { class: "metric-val num" }, String(item.totalRequests ?? 0)),
-                  h("span", { class: "metric-lbl" }, "Голосів"),
-                ),
-                h(
-                  "div",
-                  { class: "metric-pill", title: "Прозвучало в етері (без рандому)" },
-                  h("span", { class: "metric-val num" }, String(item.totalPlays ?? 0)),
-                  h("span", { class: "metric-lbl" }, "В етері"),
-                ),
-              ),
-              catTrack
-                ? h(
-                    "div",
-                    { class: "row-actions" },
-                    orderBtn,
-                    createFavoriteButton(catTrack, { size: "sm" }),
-                  )
-                : null,
-            );
-          }),
-        ),
-      );
+                { class: "row-actions" },
+                orderBtn,
+                createFavoriteButton(catTrack, { size: "sm" }),
+              )
+            : null,
+        );
+      });
       return;
     }
 
@@ -423,46 +458,41 @@ export function mountUsersView(container) {
       return;
     }
 
-    listHost.replaceChildren(
+    releaseList = mountLeaderboard(listHost, items, (item, idx) =>
       h(
         "div",
-        { class: "leaderboard-list" },
-        ...items.map((item, idx) =>
+        { class: "list-row leaderboard-row is-static" },
+        rankBadgeEl(idx, idx < 3),
+        createPosterEl(item.animePoster, item.animeTitle, "thumb poster"),
+        h(
+          "div",
+          { class: "row-main" },
+          h("strong", null, renderAnimeLink(item.animeTitle || "Без тайтлу")),
+          renderTopRequestersRow(item.requesters),
+        ),
+        h(
+          "div",
+          { class: "user-metrics" },
           h(
             "div",
-            { class: "list-row leaderboard-row is-static" },
-            rankBadgeEl(idx, idx < 3),
-            createPosterEl(item.animePoster, item.animeTitle, "thumb poster"),
-            h(
-              "div",
-              { class: "row-main" },
-              h("strong", null, renderAnimeLink(item.animeTitle || "Без тайтлу")),
-              renderTopRequestersRow(item.requesters),
-            ),
-            h(
-              "div",
-              { class: "user-metrics" },
-              h(
-                "div",
-                { class: "metric-pill is-primary", title: "Замовлення та підтримки голосами за треки цього аніме" },
-                h("span", { class: "metric-val num" }, String(item.totalRequests ?? 0)),
-                h("span", { class: "metric-lbl" }, "Голосів"),
-              ),
-              h(
-                "div",
-                { class: "metric-pill", title: "Прозвучало в етері (без рандому)" },
-                h("span", { class: "metric-val num" }, String(item.totalPlays ?? 0)),
-                h("span", { class: "metric-lbl" }, "В етері"),
-              ),
-            ),
+            { class: "metric-pill is-primary", title: "Замовлення та підтримки голосами за треки цього аніме" },
+            h("span", { class: "metric-val num" }, String(item.totalRequests ?? 0)),
+            h("span", { class: "metric-lbl" }, "Голосів"),
+          ),
+          h(
+            "div",
+            { class: "metric-pill", title: "Прозвучало в етері (без рандому)" },
+            h("span", { class: "metric-val num" }, String(item.totalPlays ?? 0)),
+            h("span", { class: "metric-lbl" }, "В етері"),
           ),
         ),
-      ),
+      )
     );
   };
 
   const renderTabBody = () => {
     if (!bodyHost) return;
+    releaseList();
     listHost = h("div", { class: "leaderboard-host" });
 
     if (activeTab === "users") {
@@ -540,6 +570,12 @@ export function mountUsersView(container) {
       return;
     }
 
+    if (!statsData) {
+      kindBtns = [];
+      bodyHost.replaceChildren(listHost);
+      renderTopListOnly();
+      return;
+    }
     const kindOpts = [
       { id: "tracks", label: t.users.subTracks, count: (statsData?.tracks || []).length },
       { id: "animes", label: t.users.subAnimes, count: (statsData?.animes || []).length },
@@ -594,7 +630,8 @@ export function mountUsersView(container) {
     if (!tabsHost) return;
     const tabs = [
       { id: "users", label: t.users.tabUsers, count: (usersData?.items || []).length },
-      { id: "top", label: t.users.tabTopOrders, count: (statsData?.tracks || []).length },
+      { id: "top", label: t.users.tabTopOrders, count: statsData?.tracks?.length ??
+        (store.wsStatus === "connected" ? Object.keys(store.radio.stats?.trackRequestCounts || {}).length : null) },
     ];
     tabsHost.replaceChildren(
       ...tabs.map((tb) =>
@@ -608,10 +645,11 @@ export function mountUsersView(container) {
               activeTab = tb.id;
               renderTabsHeader();
               renderTabBody();
+              if (activeTab === "top" && !statsData) loadTop();
             },
           },
           tb.label,
-          h("span", { class: "count" }, String(tb.count)),
+          tb.count === null ? null : h("span", { class: "count" }, String(tb.count)),
         ),
       ),
     );
@@ -641,7 +679,7 @@ export function mountUsersView(container) {
           {
             type: "button",
             class: "btn",
-            onclick: () => loadAll(),
+            onclick: () => loadActiveData(),
           },
           icon("refresh", "sm"),
           "Оновити",
@@ -665,7 +703,7 @@ export function mountUsersView(container) {
           { class: "card empty" },
           icon("error"),
           h("p", null, loadError),
-          h("button", { type: "button", class: "btn accent", onclick: () => loadAll() }, "Спробувати знову"),
+          h("button", { type: "button", class: "btn accent", onclick: () => loadActiveData() }, "Спробувати знову"),
         ),
       );
       return;
@@ -681,7 +719,7 @@ export function mountUsersView(container) {
   };
 
   const debouncedRefresh = debounce(() => {
-    if (!disposed) loadAll({ silent: true });
+    if (!disposed) loadActiveData({ silent: true });
   }, 250);
 
   const unsubs = [
@@ -689,9 +727,12 @@ export function mountUsersView(container) {
       if (!usersData?.items || !msg?.userId) return;
       const target = usersData.items.find((u) => u.id === msg.userId);
       if (target) {
+        const previous = target.presence;
         target.presence = msg.presence || target.presence;
         if (msg.lastSeenAt) target.lastSeenAt = msg.lastSeenAt;
-        if (activeTab === "users") renderUsersListOnly();
+        if (activeTab !== "users") return;
+        if (userSort === "online" && previous !== target.presence) renderUsersListOnly();
+        else listHost?.querySelector(`[data-presence-id="${CSS.escape(target.id)}"]`)?.replaceChildren(presencePillEl(target));
       }
     }),
     subscribe("radio", () => {
@@ -715,10 +756,13 @@ export function mountUsersView(container) {
     }
   }, 1000);
 
-  loadAll();
+  loadActiveData();
 
   return () => {
     disposed = true;
+    releaseList();
+    usersRequest?.abort();
+    statsRequest?.abort();
     clearInterval(cdTimer);
     unsubs.forEach((fn) => fn());
   };

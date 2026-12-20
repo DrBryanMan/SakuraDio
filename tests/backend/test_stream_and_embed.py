@@ -22,7 +22,7 @@ from backend.services.live_stream import (
 
 def test_format_stream_title_variants():
     assert "паузі" in format_stream_title(None, paused=True).lower()
-    assert "SakuraDio" in format_stream_title(None, paused=False)
+    assert "sakuradio." in format_stream_title(None, paused=False)
 
     cur = {
         "title": "Idol",

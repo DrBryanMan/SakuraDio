@@ -1682,7 +1682,7 @@ test("premium tier rank and personal stream access gate Tier 1+ and Tier 3 Lotus
   assert.equal(hasPersonalStreamAccess({ isAdmin: true, isPremium: false, user: null }), true);
 });
 
-test("seasonal visualizers are Tier 0 (free for everyone in default placement) and holiday theme persists cleanly", () => {
+test("seasonal visualizers are Tier 0 (free for everyone in default placement) and holiday theme persists cleanly", (t) => {
   for (const id of ["winterSakura", "garlandLights", "frostAurora"]) {
     assert.equal(getVisualizerStyleTier(id), 0);
     assert.equal(canUseVisualizerStyle(id, 0), true);
@@ -1925,7 +1925,12 @@ test("seasonal visualizers are Tier 0 (free for everyone in default placement) a
       createElement: () => fakeEl,
     };
     try {
-      const expectedProgress = formatHolidayCountdown().progress01.toFixed(4);
+      // On Dec 20 the automatic Christmas countdown overrides the default New Year preset.
+      const now = new Date(2026, 11, 20, 12);
+      t.mock.timers.enable({ apis: ["Date"], now: now.getTime() });
+      const { effectiveConfig } = resolveEffectiveHolidayTimer(now);
+      assert.equal(effectiveConfig.preset, "christmas");
+      const expectedProgress = formatHolidayCountdown(now, effectiveConfig).progress01.toFixed(4);
       const first = createHolidayCountdownEl();
       assert.equal(styleProps.get("--ht-progress"), expectedProgress);
       // Simulate repeated renderTitleBar() call
@@ -2313,27 +2318,65 @@ test("hikka watchlist logic formats modes, statuses, resume copy, and explicit r
 
 test("profile-logic: banner presets tiering, hue resolution, gender verb, social buttons, heatmap months, and favorites filtering", async () => {
   const {
+    COVER_LAYOUT_OPTIONS,
+    PROFILE_BANNER_COLLECTIONS,
     PROFILE_BANNER_PRESETS,
     buildProfileSocialButtons,
     filterFavoritesEnhanced,
+    formatBannerPosition,
     formatHistoryDayLabel,
     formatLastSeenVerb,
     formatListenDuration,
     formatMemberSince,
+    groupBannerPresetsByCollection,
     groupHeatmapByMonths,
+    normalizeCoverLayout,
+    parseBannerPosition,
     pickRandomAvailableTrack,
+    resolveBannerObjectPosition,
     resolveBannerPresetAssetUrl,
     resolveEffectiveProfileHue,
     searchPinnedTrackCandidates,
   } = await import("../../docs/js/core/profile-logic.js");
 
-  assert.equal(PROFILE_BANNER_PRESETS.length, 10);
+  assert.equal(PROFILE_BANNER_PRESETS.length, 18);
   assert.equal(PROFILE_BANNER_PRESETS.filter((p) => p.minTierRank === 1).length, 2);
   assert.equal(PROFILE_BANNER_PRESETS.filter((p) => p.minTierRank === 2).length, 3);
-  assert.equal(PROFILE_BANNER_PRESETS.filter((p) => p.minTierRank === 3).length, 5);
+  assert.equal(PROFILE_BANNER_PRESETS.filter((p) => p.minTierRank === 3).length, 13);
+  for (const preset of PROFILE_BANNER_PRESETS.filter((p) => p.kind === "image")) {
+    assert.match(preset.asset, /\.webp$/);
+  }
   assert.equal(
     resolveBannerPresetAssetUrl(PROFILE_BANNER_PRESETS.find((p) => p.id === "araki-frieren"), "/SakuraDio"),
-    "/SakuraDio/assets/banners/araki-frieren.jpg",
+    "/SakuraDio/assets/banners/araki-frieren.webp",
+  );
+  assert.equal(PROFILE_BANNER_COLLECTIONS.length, 3);
+  const grouped = groupBannerPresetsByCollection();
+  assert.equal(grouped.length, 3);
+  const arakiGroup = grouped.find((g) => g.id === "araki-louvre");
+  assert.ok(arakiGroup);
+  assert.equal(arakiGroup.featured, true);
+  assert.equal(arakiGroup.presets.length, 11);
+
+  assert.equal(COVER_LAYOUT_OPTIONS.length, 3);
+  assert.equal(normalizeCoverLayout("full"), "full");
+  assert.equal(normalizeCoverLayout("classic"), "classic");
+  assert.equal(normalizeCoverLayout("weird"), "tall");
+  assert.equal(formatBannerPosition(120, -4), "100% 0%");
+  assert.deepEqual(parseBannerPosition("center 26%"), { x: 50, y: 26 });
+  assert.deepEqual(parseBannerPosition("right top"), { x: 100, y: 0 });
+  assert.equal(parseBannerPosition("101% 50%"), null);
+  assert.equal(
+    resolveBannerObjectPosition({ coverPreset: "araki-frieren", coverPosition: null }),
+    "50% 26%",
+  );
+  assert.equal(
+    resolveBannerObjectPosition({ coverPreset: "araki-frieren", coverPosition: "72% 14%" }),
+    "72% 14%",
+  );
+  assert.equal(
+    resolveBannerObjectPosition({ cover: "https://example/custom.webp", coverPreset: "araki-frieren", coverPosition: null }),
+    "50% 50%",
   );
 
   assert.equal(resolveEffectiveProfileHue({ isPremium: false, profileAccentHue: 200 }), null);
@@ -2421,6 +2464,28 @@ test("toast deduplication helpers normalize keys, find active duplicates, and fo
   assert.equal(formatToastRepeatCount(100), "×99+");
 });
 
+test("vote preferences are account-specific and fall back when petals run out", async () => {
+  const { resolveBlossomVote, saveVoteMode } = await import("../../docs/js/core/vote-preference.js");
+  const previous = globalThis.localStorage;
+  const values = new Map();
+  globalThis.localStorage = {
+    getItem: (key) => values.get(key),
+    setItem: (key, value) => values.set(key, value),
+  };
+  try {
+    const user = { id: 1, blossomBalance: 1 };
+    assert.equal(resolveBlossomVote(null), false);
+    for (const [mode, expected] of [["regular", false], ["blossom", true], ["ask", null], ["unknown", null]]) {
+      saveVoteMode(user.id, mode);
+      assert.equal(resolveBlossomVote(user), expected);
+      assert.equal(resolveBlossomVote({ ...user, blossomBalance: 0 }), false);
+      assert.equal(resolveBlossomVote({ ...user, id: 2 }), null);
+    }
+  } finally {
+    globalThis.localStorage = previous;
+  }
+});
+
 test("order dialog guards rapid double-click confirmations", async () => {
   const { isOrderConfirmGuarded } = await import("../../docs/js/components/order-dialog.js");
 
@@ -2473,6 +2538,44 @@ test("notification kind preferences default to enabled and respect per-kind disa
   );
 });
 
+test("notification channel preferences normalize legacy flat maps and control local/browser/telegram independently", async () => {
+  const {
+    NOTIFICATION_KIND_OPTIONS,
+    isNotificationKindChannelEnabled,
+    isTelegramNotificationsEnabled,
+    normalizeNotificationChannelPrefs,
+  } = await import("../../docs/js/core/notifications.js");
+
+  const defaults = normalizeNotificationChannelPrefs(null);
+  assert.equal(defaults.localEnabled, true);
+  assert.equal(defaults.telegramEnabled, true);
+  assert.equal(isTelegramNotificationsEnabled(defaults), true);
+  for (const opt of NOTIFICATION_KIND_OPTIONS) {
+    assert.equal(isNotificationKindChannelEnabled(opt.id, "local", defaults), true);
+    assert.equal(isNotificationKindChannelEnabled(opt.id, "browser", defaults), true);
+    assert.equal(isNotificationKindChannelEnabled(opt.id, "telegram", defaults), true);
+  }
+
+  const legacy = normalizeNotificationChannelPrefs({ order_next: false });
+  assert.equal(isNotificationKindChannelEnabled("order_next", "local", legacy), false);
+  assert.equal(isNotificationKindChannelEnabled("order_next", "browser", legacy), false);
+  assert.equal(isNotificationKindChannelEnabled("order_next", "telegram", legacy), false);
+  assert.equal(isNotificationKindChannelEnabled("order_playing", "telegram", legacy), true);
+
+  const custom = normalizeNotificationChannelPrefs({
+    localEnabled: true,
+    telegramEnabled: false,
+    channels: {
+      dedication: { local: false, browser: true, telegram: false },
+    },
+  });
+  assert.equal(isTelegramNotificationsEnabled(custom), false);
+  assert.equal(isNotificationKindChannelEnabled("dedication", "local", custom), false);
+  assert.equal(isNotificationKindChannelEnabled("dedication", "browser", custom), true);
+  assert.equal(isNotificationKindChannelEnabled("dedication", "telegram", custom), false);
+  assert.equal(isNotificationKindChannelEnabled("follow", "telegram", custom), true);
+});
+
 test("notification center helpers deduplicate, cap, count unread, and resolve kind metadata", async () => {
   const {
     countUnreadNotifications,
@@ -2498,8 +2601,20 @@ test("notification center helpers deduplicate, cap, count unread, and resolve ki
   assert.equal(countUnreadNotifications(deduped), 2);
 });
 
+test("diagnostics only retain page categories, never profile names, identifiers or queries", async () => {
+  const { diagnosticPage } = await import("../../docs/js/core/diagnostics.js");
+  assert.equal(diagnosticPage("/u/private-name/history?secret=value"), "profile");
+  assert.equal(diagnosticPage("/playlists/secret#token"), "playlists");
+  assert.equal(diagnosticPage("/catalog?q=anything"), "catalog");
+  assert.equal(diagnosticPage("/custom-path"), "radio");
+});
+
 test("perf mode defaults to lite on weak hardware but never overrides an explicit choice", async () => {
-  const { applyPerfMode, detectLowEndDevice, getPerfMode } = await import("../../docs/js/core/theme.js");
+  const { applyPerfMode, detectLowEndDevice, getPerfMode, getPerfPreference, reduceBlur } = await import("../../docs/js/core/theme.js");
+  assert.equal(reduceBlur({ hardwareConcurrency: 4 }), true);
+  assert.equal(reduceBlur({ deviceMemory: 4 }), true);
+  assert.equal(reduceBlur({ deviceMemory: 8, hardwareConcurrency: 8 }), false);
+  assert.equal(reduceBlur({}), false);
 
   assert.equal(detectLowEndDevice({ hardwareConcurrency: 2 }), true);
   assert.equal(detectLowEndDevice({ hardwareConcurrency: 1, deviceMemory: 8 }), true);
@@ -2539,8 +2654,62 @@ test("perf mode defaults to lite on weak hardware but never overrides an explici
     setNavigator({ hardwareConcurrency: 16, deviceMemory: 16 });
     applyPerfMode("lite");
     assert.equal(getPerfMode(), "lite");
+    applyPerfMode("auto");
+    assert.equal(getPerfPreference(), "auto");
+    assert.equal(getPerfMode(), "standard");
+    assert.equal(storage.has("sakuradio:perf-mode"), false);
   } finally {
     globalThis.localStorage = prevStorage;
     if (navDesc) Object.defineProperty(globalThis, "navigator", navDesc);
   }
 });
+
+test("sleep timer helpers clamp duration, format time, and ease fade-out", async () => {
+  const {
+    clampSleepMinutes,
+    computeSleepFadeMultiplier,
+    formatSleepRemaining,
+    getSleepTimerRemainingMs,
+    isSleepTimerActive,
+  } = await import("../../docs/js/core/sleep-timer-logic.js");
+
+  assert.equal(clampSleepMinutes(15), 15);
+  assert.equal(clampSleepMinutes(240), 240);
+  assert.equal(clampSleepMinutes(0), null);
+  assert.equal(clampSleepMinutes(241), null);
+  assert.equal(clampSleepMinutes("abc"), null);
+  assert.equal(clampSleepMinutes(12.6), 13);
+
+  assert.equal(isSleepTimerActive({ mode: "off" }), false);
+  assert.equal(isSleepTimerActive({ mode: "duration", endsAt: 1000 }), true);
+  assert.equal(isSleepTimerActive({ mode: "end_of_track" }), true);
+
+  assert.equal(getSleepTimerRemainingMs({ mode: "duration", endsAt: 5000 }, 2000), 3000);
+  assert.equal(getSleepTimerRemainingMs({ mode: "duration", endsAt: 1000 }, 2000), 0);
+  assert.equal(getSleepTimerRemainingMs({ mode: "end_of_track", endsAt: 5000 }, 2000), 0);
+
+  assert.equal(computeSleepFadeMultiplier(12_000, 10_000), 1);
+  assert.equal(computeSleepFadeMultiplier(10_000, 10_000), 1);
+  assert.equal(computeSleepFadeMultiplier(5_000, 10_000), 0.25);
+  assert.equal(computeSleepFadeMultiplier(0, 10_000), 0);
+
+  assert.equal(formatSleepRemaining(0), "00:00");
+  assert.equal(formatSleepRemaining(61_000), "01:01");
+  assert.equal(formatSleepRemaining(3_661_000), "1:01:01");
+});
+
+test("chat reactions palette has 18 unique emojis and formats tooltips cleanly", async () => {
+  const { CHAT_REACTION_EMOJIS, formatReactionTooltip } = await import("../../docs/js/core/chat-logic.js");
+
+  assert.equal(CHAT_REACTION_EMOJIS.length, 18);
+  assert.equal(new Set(CHAT_REACTION_EMOJIS).size, 18);
+  assert.equal(
+    formatReactionTooltip({ emoji: "🌸", count: 2, isMine: true, nicks: ["Aoi", "Kuro"] }),
+    "🌸 Aoi, Kuro",
+  );
+  assert.equal(
+    formatReactionTooltip({ emoji: "🔥", count: 5, isMine: false, nicks: ["Aoi", "Kuro"] }),
+    "🔥 Aoi, Kuro та ще 3",
+  );
+});
+

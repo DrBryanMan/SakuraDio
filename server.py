@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SakuraDio entrypoint: ensures .env & .venv, applies DB migrations, and runs Uvicorn."""
+"""sakuradio. entrypoint: ensures .env & .venv, applies DB migrations, and runs Uvicorn."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def _ensure_env_file() -> None:
     if not env_file.exists() and example_file.exists():
         shutil.copyfile(example_file, env_file)
         print(
-            "[SakuraDio] Created .env from .env.example — change ADMIN_PASSWORD before exposing via tunnel!"
+            "[sakuradio.] Created .env from .env.example — change ADMIN_PASSWORD before exposing via tunnel!"
         )
 
 
@@ -36,12 +36,12 @@ def _ensure_venv() -> Path:
     if py.exists():
         return py
 
-    print("[SakuraDio] Creating Python virtual environment (.venv)...")
+    print("[sakuradio.] Creating Python virtual environment (.venv)...")
     venv.EnvBuilder(with_pip=True).create(str(VENV_DIR))
 
     req_file = ROOT / "requirements.txt"
     if req_file.exists():
-        print("[SakuraDio] Installing dependencies from requirements.txt...")
+        print("[sakuradio.] Installing dependencies from requirements.txt...")
         subprocess.run([str(py), "-m", "pip", "install", "--upgrade", "pip"], check=True)
         subprocess.run([str(py), "-m", "pip", "install", "-r", str(req_file)], check=True)
     return py
@@ -66,12 +66,12 @@ def _reexec_in_venv_if_needed(use_venv: bool) -> None:
 
 
 def _apply_migrations() -> None:
-    print("[SakuraDio] Applying database migrations...", flush=True)
+    print("[sakuradio.] Applying database migrations...", flush=True)
     subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=str(ROOT), check=True)
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run SakuraDio server")
+    parser = argparse.ArgumentParser(description="Run sakuradio. server")
     parser.add_argument("-r", "--reload", action="store_true", help="Auto-reload backend on file changes")
     parser.add_argument("--host", default=None, help="Override HOST from .env")
     parser.add_argument("--port", type=int, default=None, help="Override PORT from .env")
@@ -103,7 +103,7 @@ def main() -> None:
     settings.port = port
 
     print(flush=True)
-    print(f"  SakuraDio running at: http://{host}:{port}", flush=True)
+    print(f"  sakuradio. running at: http://{host}:{port}", flush=True)
     print(f"  Tip (Cloudflare Tunnel): cloudflared tunnel --url http://{host}:{port}", flush=True)
     print(flush=True)
 
@@ -120,4 +120,4 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        print("\n[SakuraDio] Stopped.")
+        print("\n[sakuradio.] Stopped.")

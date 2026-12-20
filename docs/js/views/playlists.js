@@ -74,7 +74,7 @@ export function createPlaylistCardEl(pl, { onChanged = null, viewMode = "compact
   const authorEl = pl.ownerUsername
     ? createUserMentionEl(pl.ownerUsername, pl.ownerUsername)
     : pl.isOfficial
-    ? h("span", { class: "pl-official-author" }, "SakuraDio")
+    ? h("span", { class: "pl-official-author" }, "sakuradio.")
     : null;
 
   const canPersonalPlay = hasPersonalStreamAccess() && tracksCount > 0;
@@ -382,7 +382,7 @@ export function mountPlaylistsView(container) {
 
     const defs = [
       { id: "all", label: "Усі" },
-      { id: "official", label: "Від SakuraDio" },
+      { id: "official", label: "Від sakuradio." },
       ...(signedIn ? [{ id: "mine", label: "Мої" }] : []),
       ...(hasUser ? [{ id: "liked", label: "Вподобані" }] : []),
     ];
@@ -422,7 +422,7 @@ export function mountPlaylistsView(container) {
         : scope === "liked"
         ? "Ви ще не вподобали жодного плейлиста"
         : scope === "official"
-        ? "Офіційних добірок від SakuraDio ще немає"
+        ? "Офіційних добірок від sakuradio. ще немає"
         : "Плейлистів ще немає — станьте першим, хто створить добірку!";
 
       listHost.replaceChildren(

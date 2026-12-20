@@ -101,9 +101,32 @@ class Settings:
         default_factory=lambda: _env_int("MAX_IMAGE_SIZE_MB", 10) * 1024 * 1024
     )
     log_level: str = field(default_factory=lambda: os.getenv("LOG_LEVEL", "INFO").strip().upper())
+    log_buffer_size: int = field(
+        default_factory=lambda: max(100, min(5000, _env_int("LOG_BUFFER_SIZE", 1000)))
+    )
+    log_file_enabled: bool = field(default_factory=lambda: _env_bool("LOG_FILE_ENABLED", True))
     backup_telegram_bot_token: str = field(default_factory=lambda: os.getenv("BACKUP_TELEGRAM_BOT_TOKEN", "").strip())
     backup_telegram_chat_id: str = field(default_factory=lambda: os.getenv("BACKUP_TELEGRAM_CHAT_ID", "").strip())
-    live_stream_enabled: bool = field(default_factory=lambda: _env_bool("LIVE_STREAM_ENABLED", True))
+    telegram_bot_token: str = field(default_factory=lambda: os.getenv("TELEGRAM_BOT_TOKEN", "").strip())
+    telegram_bot_username: str = field(
+        default_factory=lambda: os.getenv("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@")
+    )
+    telegram_notifications_enabled: bool = field(
+        default_factory=lambda: _env_bool("TELEGRAM_NOTIFICATIONS_ENABLED", True)
+    )
+    telegram_polling_enabled: bool = field(
+        default_factory=lambda: _env_bool("TELEGRAM_POLLING_ENABLED", True)
+    )
+    error_telegram_enabled: bool = field(default_factory=lambda: _env_bool("ERROR_TELEGRAM_ENABLED", True))
+    error_telegram_bot_token: str = field(default_factory=lambda: os.getenv("ERROR_TELEGRAM_BOT_TOKEN", "").strip())
+    error_telegram_chat_id: str = field(default_factory=lambda: os.getenv("ERROR_TELEGRAM_CHAT_ID", "").strip())
+    error_telegram_min_level: str = field(
+        default_factory=lambda: os.getenv("ERROR_TELEGRAM_MIN_LEVEL", "ERROR").strip().upper() or "ERROR"
+    )
+    error_telegram_cooldown_seconds: int = field(
+        default_factory=lambda: max(0, min(3600, _env_int("ERROR_TELEGRAM_COOLDOWN_SECONDS", 60)))
+    )
+    live_stream_enabled: bool = field(default_factory=lambda: _env_bool("LIVE_STREAM_ENABLED", False))
     ffmpeg_path: str = field(default_factory=lambda: os.getenv("FFMPEG_PATH", "").strip())
     live_stream_bitrate: int = field(
         default_factory=lambda: max(96, min(320, _env_int("LIVE_STREAM_BITRATE", 192)))
@@ -114,6 +137,22 @@ class Settings:
     live_stream_idle_timeout: int = field(
         default_factory=lambda: max(5, min(300, _env_int("LIVE_STREAM_IDLE_TIMEOUT", 30)))
     )
+
+    @property
+    def effective_telegram_bot_token(self) -> str:
+        return self.telegram_bot_token or self.backup_telegram_bot_token
+
+    @property
+    def effective_error_telegram_bot_token(self) -> str:
+        return self.error_telegram_bot_token or self.backup_telegram_bot_token
+
+    @property
+    def effective_error_telegram_chat_id(self) -> str:
+        return self.error_telegram_chat_id or self.backup_telegram_chat_id
+
+    @property
+    def logs_dir(self) -> Path:
+        return self.media_dir.parent / "logs"
 
     @property
     def library_dir(self) -> Path:

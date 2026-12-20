@@ -8,12 +8,21 @@ import { getAllTracksFlat, getBlossomTierMeta, store } from "../core/store.js";
 import { ACCENT_PRESETS } from "../core/theme.js";
 import { navigate, profileRoute } from "../core/router.js";
 import {
-  PROFILE_BANNER_PRESETS,
+  COVER_LAYOUT_OPTIONS,
   formatLastSeenVerb,
+  getBannerPresetById,
   getBlossomRankFromUser,
+  normalizeCoverLayout,
+  resolveBannerObjectPosition,
   searchPinnedTrackCandidates,
 } from "../core/profile-logic.js";
-import { createBannerArtEl, createProfileAvatarEl } from "./profile-banners.js";
+import {
+  attachBannerPreviewDrag,
+  createBannerArtEl,
+  createBannerPositionControl,
+  createProfileAvatarEl,
+  renderBannerPresetPicker,
+} from "./profile-banners.js";
 import { openFluentDialog } from "./dialog.js";
 import { startHikkaOAuthRedirect } from "./auth-dialog.js";
 import { hikkaIcon } from "./hikka-icon.js";
@@ -30,8 +39,9 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
   let activeTab = "appearance"; // appearance | showcase | security
   let chosenSource = user.hasHikka ? user.nickSource || "custom" : "custom";
   let chosenGender = user.gender || "";
-  let chosenCoverLayout = user.coverLayout === "classic" ? "classic" : "tall";
+  let chosenCoverLayout = normalizeCoverLayout(user.coverLayout);
   let chosenCoverPreset = sessionUser.savedCoverPreset ?? user.coverPreset ?? "";
+  let chosenCoverPosition = user.coverPosition || "";
   let clearAvatarFlag = false;
   let clearCoverFlag = false;
   let avatarPreviewSrc = user.avatar || "";
@@ -130,6 +140,7 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
     oninput: () => {
       clearCoverFlag = false;
       coverPreviewSrc = coverUrlInput.value.trim();
+      chosenCoverPosition = "";
       renderLivePreview();
     },
   });
@@ -143,6 +154,7 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
         coverBlobUrl = URL.createObjectURL(f);
         clearCoverFlag = false;
         coverPreviewSrc = coverBlobUrl;
+        chosenCoverPosition = "";
         renderLivePreview();
       }
     },
@@ -184,6 +196,36 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
     placeholder: user.hasPassword ? "Новий пароль (мін. 6 символів)" : "Задати пароль (мін. 6 символів)",
   });
 
+  // Banner focal-point helpers & persistent slider control
+  const getBannerPosState = () => {
+    const activeCover = clearCoverFlag ? "" : coverPreviewSrc || "";
+    const preset = !activeCover && chosenCoverPreset ? getBannerPresetById(chosenCoverPreset) : null;
+    const isActive = Boolean(activeCover) || preset?.kind === "image";
+    const effectivePosition = resolveBannerObjectPosition({
+      cover: activeCover || null,
+      coverPreset: chosenCoverPreset || null,
+      coverPosition: chosenCoverPosition || null,
+    });
+    return { isActive, effectivePosition, hasCustom: Boolean(chosenCoverPosition) };
+  };
+  const syncPreviewPositionOnly = () => {
+    const img = previewHost.querySelector("img.profile-banner-art");
+    if (!img) return;
+    img.style.objectPosition = getBannerPosState().effectivePosition;
+  };
+  const bannerPosCtrl = createBannerPositionControl({
+    getState: getBannerPosState,
+    onChange: (pos) => {
+      chosenCoverPosition = pos;
+      syncPreviewPositionOnly();
+    },
+    onReset: () => {
+      chosenCoverPosition = "";
+      syncPreviewPositionOnly();
+      bannerPosCtrl.sync();
+    },
+  });
+
   // Live Preview Box
   const previewHost = h("div", { class: "profile-edit-preview-host" });
   const renderLivePreview = () => {
@@ -193,19 +235,41 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
       avatar: clearAvatarFlag ? null : avatarPreviewSrc || null,
       gender: chosenGender || null,
     };
+    const activeCover = clearCoverFlag ? null : coverPreviewSrc || null;
     const art = createBannerArtEl({
-      cover: clearCoverFlag ? null : coverPreviewSrc || null,
+      cover: activeCover,
       coverPreset: chosenCoverPreset || null,
+      coverPosition: chosenCoverPosition || null,
     });
+    const coverEl = h("div", { class: "profile-edit-preview-cover" }, art, h("div", { class: "profile-edit-preview-scrim" }));
+    if (getBannerPosState().isActive) {
+      attachBannerPreviewDrag(coverEl, {
+        getPosition: () => getBannerPosState().effectivePosition,
+        onChange: (pos) => {
+          chosenCoverPosition = pos;
+          bannerPosCtrl.sync();
+        },
+        onCommit: (pos) => {
+          chosenCoverPosition = pos;
+          bannerPosCtrl.sync();
+        },
+      });
+    }
     const scopeStyle = chosenHue !== "" && canBlossom1 ? { "--profile-hue": chosenHue } : undefined;
+    const layoutHint =
+      chosenCoverLayout === "full"
+        ? "Пів екрана (на повну висоту)"
+        : chosenCoverLayout === "tall"
+        ? "Високий банер (до опису)"
+        : "Класичний банер";
     previewHost.replaceChildren(
       h(
         "div",
         {
-          class: `profile-edit-preview profile-scope${chosenHue !== "" && canBlossom1 ? " has-profile-hue" : ""}`,
+          class: `profile-edit-preview profile-scope${chosenCoverLayout === "full" ? " is-full" : chosenCoverLayout === "tall" ? " is-tall" : " is-classic"}${chosenHue !== "" && canBlossom1 ? " has-profile-hue" : ""}`,
           style: scopeStyle,
         },
-        h("div", { class: "profile-edit-preview-cover" }, art, h("div", { class: "profile-edit-preview-scrim" })),
+        coverEl,
         h(
           "div",
           { class: "profile-edit-preview-body" },
@@ -214,11 +278,12 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
             "div",
             { class: "profile-edit-preview-meta" },
             h("strong", null, previewUser.username),
-            h("span", null, chosenCoverLayout === "tall" ? "Високий банер (до опису)" : "Класичний банер"),
+            h("span", null, layoutHint),
           ),
         ),
       ),
     );
+    bannerPosCtrl.sync();
   };
   nickInput.addEventListener("input", renderLivePreview);
 
@@ -260,10 +325,7 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
   );
 
   // Banner Layout segmented
-  const layoutOpts = [
-    { id: "tall", label: "Високий (до опису)" },
-    { id: "classic", label: "Класичний" },
-  ];
+  const layoutOpts = COVER_LAYOUT_OPTIONS;
   const layoutBtns = layoutOpts.map((opt) =>
     h(
       "button",
@@ -281,58 +343,29 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
     ),
   );
 
-  // Banner Presets Grid
-  const presetGridHost = h("div", { class: "profile-preset-grid" });
+  // Banner Presets Picker (grouped by collection)
+  const presetGridHost = h("div", { class: "profile-preset-groups" });
   const renderPresetGrid = () => {
-    const defaultBtn = h(
-      "button",
-      {
-        type: "button",
-        class: `profile-preset-chip${!chosenCoverPreset ? " is-selected" : ""}`,
-        onclick: () => {
-          chosenCoverPreset = "";
-          renderPresetGrid();
-          renderLivePreview();
-        },
+    renderBannerPresetPicker(presetGridHost, {
+      selectedPresetId: chosenCoverPreset,
+      blossomRank,
+      onSelect: (presetId) => {
+        if (chosenCoverPreset !== presetId || (presetId && coverPreviewSrc)) {
+          chosenCoverPosition = "";
+        }
+        chosenCoverPreset = presetId;
+        if (presetId) {
+          clearCoverFlag = true;
+          coverPreviewSrc = "";
+          coverUrlInput.value = "";
+        }
+        renderPresetGrid();
+        renderLivePreview();
       },
-      h("span", { class: "profile-preset-thumb is-default" }),
-      h("span", { class: "profile-preset-name" }, "Стандартний"),
-    );
-
-    const presetBtns = PROFILE_BANNER_PRESETS.map((p) => {
-      const unlocked = blossomRank >= p.minTierRank;
-      const selected = chosenCoverPreset === p.id;
-      const art = createBannerArtEl({ coverPreset: p.id });
-      return h(
-        "button",
-        {
-          type: "button",
-          class: `profile-preset-chip${selected ? " is-selected" : ""}${!unlocked ? " is-locked" : ""}`,
-          title: unlocked ? p.label : `Потрібен Blossom ${p.tierName}`,
-          onclick: () => {
-            if (!unlocked) {
-              showToast(`Цей банер доступний із рівня Blossom ${p.tierName}`, "info");
-              return;
-            }
-            chosenCoverPreset = p.id;
-            clearCoverFlag = true;
-            coverPreviewSrc = "";
-            coverUrlInput.value = "";
-            renderPresetGrid();
-            renderLivePreview();
-          },
-        },
-        h(
-          "span",
-          { class: "profile-preset-thumb" },
-          art,
-          !unlocked ? h("span", { class: "profile-preset-lock" }, tierIcon(p.tierId, "sm"), p.tierName) : null,
-        ),
-        h("span", { class: "profile-preset-name" }, p.label),
-      );
+      onLockedClick: (p) => {
+        showToast(`Цей банер доступний із рівня Blossom ${p.tierName}`, "info");
+      },
     });
-
-    presetGridHost.replaceChildren(defaultBtn, ...presetBtns);
   };
   renderPresetGrid();
 
@@ -579,6 +612,7 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
       h("label", null, "Висота банера у шапці"),
       h("div", { class: "segmented", role: "radiogroup", style: { justifySelf: "start" } }, ...layoutBtns),
     ),
+    h("div", { class: "field" }, h("label", null, "Позиціювання банера"), bannerPosCtrl.el),
     h("div", { class: "field" }, h("label", null, "Художні банери (по рівнях Blossom)"), presetGridHost),
     h(
       "div",
@@ -598,6 +632,7 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
               coverPreviewSrc = "";
               coverUrlInput.value = "";
               coverFileInput.value = "";
+              chosenCoverPosition = "";
               renderLivePreview();
             },
           },
@@ -764,6 +799,7 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
         fd.append("gender", chosenGender);
         fd.append("coverLayout", chosenCoverLayout);
         fd.append("coverPreset", chosenCoverPreset);
+        fd.append("coverPosition", chosenCoverPosition);
         fd.append("socialLinks", JSON.stringify(socialLinksObj));
         fd.append("pinnedTrackId", chosenPinnedTrack?.id || "");
         fd.append("showcaseAnimeIds", JSON.stringify(showcaseArr));
@@ -794,6 +830,7 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
           clearCover: clearCoverFlag,
           coverLayout: chosenCoverLayout,
           coverPreset: chosenCoverPreset,
+          coverPosition: chosenCoverPosition,
           bio: bioInput.value,
           gender: chosenGender,
           socialLinks: socialLinksObj,

@@ -29,6 +29,7 @@ from backend.services.users import (
     authenticate_local_user,
     build_hikka_authorize_url,
     exchange_hikka_oauth_code,
+    get_favorite_artist_ids,
     get_favorite_track_ids,
     hikka_oauth_enabled,
     link_hikka_to_user,
@@ -68,6 +69,7 @@ async def _issue_user_session(
     token, csrf_token = create_session_token(role=user.role, user_id=user.id)
     _set_session_cookie(request, response, token)
     fav_ids = await get_favorite_track_ids(session, user.id)
+    fav_artist_ids = await get_favorite_artist_ids(session, user.id)
     my_playlists = await get_my_playlists_summary(session, user.id, is_admin=(user.role == "admin"))
     liked_playlist_ids = await get_liked_playlist_ids(session, user.id)
     presence = radio_engine.get_user_presence(user.id)
@@ -77,6 +79,7 @@ async def _issue_user_session(
         "isPremium": bool(serialize_user_brief(user, include_private=True).get("premiumTier") or user.role == "admin"),
         "user": serialize_user_brief(user, presence=presence, include_private=True),
         "favoriteTrackIds": fav_ids,
+        "favoriteArtistIds": fav_artist_ids,
         "myPlaylists": my_playlists,
         "likedPlaylistIds": liked_playlist_ids,
         "csrfToken": csrf_token,
@@ -140,6 +143,7 @@ async def login(
             "isPremium": True,
             "user": None,
             "favoriteTrackIds": [],
+            "favoriteArtistIds": [],
             "myPlaylists": my_playlists,
             "likedPlaylistIds": [],
             "csrfToken": csrf_token,

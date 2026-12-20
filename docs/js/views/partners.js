@@ -79,7 +79,7 @@ export function mountPartnersView(container) {
     h(
       "p",
       { class: "partner-lg-desc" },
-      "Маєте аніме-сайт, портал, Discord-спільноту чи канал на Twitch/YouTube? Вбудуйте наш легкий плеєр-віджет SakuraDio (iframe або OBS) та напишіть нам у Telegram-канал або в чат — і ми додамо ваш проєкт у розділ партнерів!",
+      "Маєте аніме-сайт, портал, Discord-спільноту чи канал на Twitch/YouTube? Вбудуйте наш легкий плеєр-віджет sakuradio. (iframe або OBS) та напишіть нам у Telegram-канал або в чат — і ми додамо ваш проєкт у розділ партнерів!",
     ),
     h(
       "div",
@@ -138,7 +138,7 @@ export function mountPartnersView(container) {
       h(
         "div",
         { class: "grow" },
-        h("h1", null, "Партнери SakuraDio"),
+        h("h1", null, "Партнери sakuradio."),
         h("p", null, "Друзі, інтеграції та проєкти, які підтримують і вбудовують наше аніме-радіо"),
       ),
       h(

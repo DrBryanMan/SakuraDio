@@ -1,4 +1,4 @@
-"""SakuraDio FastAPI application entrypoint."""
+"""sakuradio. FastAPI application entrypoint."""
 
 from __future__ import annotations
 
@@ -17,22 +17,27 @@ from backend.config import settings
 from backend.db.database import async_session_factory, init_db
 from backend.routers import admin, auth, importers, media, playlists, public, stream, users, ws
 from backend.services.live_stream import live_stream_hub
+from backend.services.logs import install_log_handler, log_service
 from backend.services.radio import radio_engine
 from backend.services.chat import delete_expired_chat_messages
 from backend.services.hikka_watchlist import refresh_expiring_hikka_tokens
 from backend.services.stats import backfill_legacy_order_events
 from backend.services.premium_notifications import send_premium_expiry_reminders
+from backend.services.telegram import telegram_bot_worker
 
 logging.basicConfig(
     level=getattr(logging, settings.log_level, logging.INFO),
     format="%(asctime)s %(levelname)-7s [%(name)s] %(message)s",
 )
+install_log_handler()
 logger = logging.getLogger("sakuradio")
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     settings.ensure_dirs()
+    install_log_handler()
+    await log_service.start_telegram_worker()
     await init_db()
     async with async_session_factory() as session:
         migrated = await backfill_legacy_order_events(session)
@@ -44,13 +49,14 @@ async def lifespan(_app: FastAPI):
             "ADMIN_PASSWORD is still set to default 'changeme'! Set a strong password in .env before tunneling."
         )
     await radio_engine.start()
+    await telegram_bot_worker.start()
     live_stream_hub.bind_radio_engine(radio_engine)
     radio_engine.register_state_listener(live_stream_hub.notify_state_changed)
     radio_engine.set_extra_listeners_counter(lambda: live_stream_hub.listeners_count)
     reminder_task = asyncio.create_task(_premium_reminder_loop())
     chat_cleanup_task = asyncio.create_task(_chat_cleanup_loop())
     hikka_keepalive_task = asyncio.create_task(_hikka_token_keepalive_loop())
-    logger.info("SakuraDio started on http://%s:%s", settings.host, settings.port)
+    logger.info("sakuradio. started on http://%s:%s", settings.host, settings.port)
     try:
         yield
     finally:
@@ -63,9 +69,11 @@ async def lifespan(_app: FastAPI):
             except asyncio.CancelledError:
                 pass
         await live_stream_hub.stop()
+        await telegram_bot_worker.stop()
         await radio_engine.stop()
         await media.close_media_http_client()
-        logger.info("SakuraDio stopped cleanly")
+        logger.info("sakuradio. stopped cleanly")
+        await log_service.stop_telegram_worker()
 
 
 async def _premium_reminder_loop() -> None:
@@ -124,7 +132,7 @@ class _SafeGZipMiddleware(GZipMiddleware):
 
 def create_app() -> FastAPI:
     application = FastAPI(
-        title="SakuraDio API",
+        title="sakuradio. API",
         version="2.0.0",
         lifespan=lifespan,
     )
@@ -154,7 +162,15 @@ def create_app() -> FastAPI:
 
     @application.middleware("http")
     async def add_security_headers(request: Request, call_next):
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception:
+            client_host = request.client.host if request.client else "unknown"
+            logger.exception("Unhandled HTTP error on %s %s (from %s)", request.method, request.url.path, client_host)
+            raise
+        if response.status_code >= 500:
+            client_host = request.client.host if request.client else "unknown"
+            logger.error("HTTP %d on %s %s (from %s)", response.status_code, request.method, request.url.path, client_host)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         if request.url.path.startswith("/assets/fonts/") and response.status_code == 200:
@@ -215,7 +231,7 @@ def create_app() -> FastAPI:
             index_file = static_root / "index.html"
             if index_file.exists():
                 return FileResponse(str(index_file), media_type="text/html; charset=utf-8")
-            return JSONResponse({"service": "SakuraDio API", "status": "ok"})
+            return JSONResponse({"service": "sakuradio. API", "status": "ok"})
 
     return application
 

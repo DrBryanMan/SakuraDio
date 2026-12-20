@@ -6,11 +6,31 @@
 
 import { getTrackAvailability, normalizeQuery } from "./catalog-logic.js";
 
+export const PROFILE_BANNER_COLLECTIONS = Object.freeze([
+  {
+    id: "atmosphere",
+    label: "Атмосфера",
+    description: "Векторні сцени та затишні локації",
+  },
+  {
+    id: "fine-art",
+    label: "Арт-інтерпретації",
+    description: "Фреска та вітраж",
+  },
+  {
+    id: "araki-louvre",
+    label: "Аракі · Лувр",
+    description: "Світ аніме у високій моді Хірохіко Аракі",
+    featured: true,
+  },
+]);
+
 export const PROFILE_BANNER_PRESETS = Object.freeze([
   {
     id: "sakura-tree",
     label: "Сакура (вектор)",
     kind: "vector",
+    collection: "atmosphere",
     minTierRank: 1,
     tierName: "Sakura",
     tierId: "sakura",
@@ -19,6 +39,7 @@ export const PROFILE_BANNER_PRESETS = Object.freeze([
     id: "sumie-ink",
     label: "Японія · Туш Сумі-е",
     kind: "vector",
+    collection: "atmosphere",
     minTierRank: 1,
     tierName: "Sakura",
     tierId: "sakura",
@@ -27,7 +48,8 @@ export const PROFILE_BANNER_PRESETS = Object.freeze([
     id: "sakura-detailed",
     label: "Сакура (детальний арт)",
     kind: "image",
-    asset: "assets/banners/sakura-detailed.jpg",
+    collection: "atmosphere",
+    asset: "assets/banners/sakura-detailed.webp",
     objectPosition: "center 42%",
     minTierRank: 2,
     tierName: "Peony",
@@ -37,7 +59,8 @@ export const PROFILE_BANNER_PRESETS = Object.freeze([
     id: "christmas-cozy",
     label: "Різдвяна ніч",
     kind: "image",
-    asset: "assets/banners/christmas-cozy.jpg",
+    collection: "atmosphere",
+    asset: "assets/banners/christmas-cozy.webp",
     objectPosition: "center 48%",
     minTierRank: 2,
     tierName: "Peony",
@@ -47,7 +70,8 @@ export const PROFILE_BANNER_PRESETS = Object.freeze([
     id: "tokyo-lofi",
     label: "Нічний Токіо (Lo-fi)",
     kind: "image",
-    asset: "assets/banners/tokyo-lofi.jpg",
+    collection: "atmosphere",
+    asset: "assets/banners/tokyo-lofi.webp",
     objectPosition: "center 46%",
     minTierRank: 2,
     tierName: "Peony",
@@ -57,7 +81,8 @@ export const PROFILE_BANNER_PRESETS = Object.freeze([
     id: "fresco-frieren",
     label: "Фреска: Frieren",
     kind: "image",
-    asset: "assets/banners/fresco-frieren.jpg",
+    collection: "fine-art",
+    asset: "assets/banners/fresco-frieren.webp",
     objectPosition: "center 35%",
     minTierRank: 3,
     tierName: "Lotus",
@@ -67,7 +92,8 @@ export const PROFILE_BANNER_PRESETS = Object.freeze([
     id: "stained-glass-frieren",
     label: "Вітраж: Frieren",
     kind: "image",
-    asset: "assets/banners/stained-glass-frieren.jpg",
+    collection: "fine-art",
+    asset: "assets/banners/stained-glass-frieren.webp",
     objectPosition: "center 42%",
     minTierRank: 3,
     tierName: "Lotus",
@@ -75,19 +101,109 @@ export const PROFILE_BANNER_PRESETS = Object.freeze([
   },
   {
     id: "araki-frieren",
-    label: "Аракі × Frieren",
+    label: "Frieren · Фрірен",
     kind: "image",
-    asset: "assets/banners/araki-frieren.jpg",
+    collection: "araki-louvre",
+    asset: "assets/banners/araki-frieren.webp",
     objectPosition: "center 26%",
     minTierRank: 3,
     tierName: "Lotus",
     tierId: "lotus",
   },
   {
-    id: "araki-morioh",
-    label: "Аракі: Моріо",
+    id: "araki-naruto",
+    label: "Naruto · Наруто",
     kind: "image",
-    asset: "assets/banners/araki-morioh.jpg",
+    collection: "araki-louvre",
+    asset: "assets/banners/araki-naruto.webp",
+    objectPosition: "center 20%",
+    minTierRank: 3,
+    tierName: "Lotus",
+    tierId: "lotus",
+  },
+  {
+    id: "araki-luffy",
+    label: "One Piece · Луффі",
+    kind: "image",
+    collection: "araki-louvre",
+    asset: "assets/banners/araki-luffy.webp",
+    objectPosition: "center 22%",
+    minTierRank: 3,
+    tierName: "Lotus",
+    tierId: "lotus",
+  },
+  {
+    id: "araki-ichigo",
+    label: "Bleach · Ічіґо",
+    kind: "image",
+    collection: "araki-louvre",
+    asset: "assets/banners/araki-ichigo.webp",
+    objectPosition: "center 22%",
+    minTierRank: 3,
+    tierName: "Lotus",
+    tierId: "lotus",
+  },
+  {
+    id: "araki-levi",
+    label: "AoT · Леві",
+    kind: "image",
+    collection: "araki-louvre",
+    asset: "assets/banners/araki-levi.webp",
+    objectPosition: "center 14%",
+    minTierRank: 3,
+    tierName: "Lotus",
+    tierId: "lotus",
+  },
+  {
+    id: "araki-gojo",
+    label: "JJK · Ґоджьо",
+    kind: "image",
+    collection: "araki-louvre",
+    asset: "assets/banners/araki-gojo.webp",
+    objectPosition: "center 16%",
+    minTierRank: 3,
+    tierName: "Lotus",
+    tierId: "lotus",
+  },
+  {
+    id: "araki-tanjiro",
+    label: "KnY · Танджіро",
+    kind: "image",
+    collection: "araki-louvre",
+    asset: "assets/banners/araki-tanjiro.webp",
+    objectPosition: "center 18%",
+    minTierRank: 3,
+    tierName: "Lotus",
+    tierId: "lotus",
+  },
+  {
+    id: "araki-asuka",
+    label: "Eva · Аска",
+    kind: "image",
+    collection: "araki-louvre",
+    asset: "assets/banners/araki-asuka.webp",
+    objectPosition: "center 12%",
+    minTierRank: 3,
+    tierName: "Lotus",
+    tierId: "lotus",
+  },
+  {
+    id: "araki-lucy",
+    label: "Edgerunners · Люсі",
+    kind: "image",
+    collection: "araki-louvre",
+    asset: "assets/banners/araki-lucy.webp",
+    objectPosition: "center 12%",
+    minTierRank: 3,
+    tierName: "Lotus",
+    tierId: "lotus",
+  },
+  {
+    id: "araki-morioh",
+    label: "JoJo · Моріо",
+    kind: "image",
+    collection: "araki-louvre",
+    asset: "assets/banners/araki-morioh.webp",
     objectPosition: "center 45%",
     minTierRank: 3,
     tierName: "Lotus",
@@ -95,9 +211,10 @@ export const PROFILE_BANNER_PRESETS = Object.freeze([
   },
   {
     id: "araki-venice",
-    label: "Аракі: Венеція",
+    label: "JoJo · Венеція",
     kind: "image",
-    asset: "assets/banners/araki-venice.jpg",
+    collection: "araki-louvre",
+    asset: "assets/banners/araki-venice.webp",
     objectPosition: "center 45%",
     minTierRank: 3,
     tierName: "Lotus",
@@ -106,6 +223,22 @@ export const PROFILE_BANNER_PRESETS = Object.freeze([
 ]);
 
 const BANNER_PRESET_MAP = new Map(PROFILE_BANNER_PRESETS.map((p) => [p.id, p]));
+
+export function groupBannerPresetsByCollection() {
+  const byId = new Map();
+  for (const preset of PROFILE_BANNER_PRESETS) {
+    const key = preset.collection || "atmosphere";
+    let list = byId.get(key);
+    if (!list) {
+      list = [];
+      byId.set(key, list);
+    }
+    list.push(preset);
+  }
+  return PROFILE_BANNER_COLLECTIONS
+    .map((col) => ({ ...col, presets: byId.get(col.id) || [] }))
+    .filter((col) => col.presets.length > 0);
+}
 
 const UK_MONTHS_GEN = [
   "січня", "лютого", "березня", "квітня", "травня", "червня",
@@ -125,11 +258,71 @@ export function getBannerPresetById(id) {
   return BANNER_PRESET_MAP.get(String(id).trim().toLowerCase()) || null;
 }
 
+export const COVER_LAYOUT_OPTIONS = Object.freeze([
+  { id: "classic", label: "Класичний" },
+  { id: "tall", label: "Високий" },
+  { id: "full", label: "Пів екрана" },
+]);
+
+export function normalizeCoverLayout(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  return s === "classic" || s === "full" ? s : "tall";
+}
+
 export function resolveBannerPresetAssetUrl(preset, basePath = "") {
   if (!preset || preset.kind !== "image" || !preset.asset) return "";
   const cleanBase = String(basePath || "").replace(/\/+$/, "");
   const cleanAsset = String(preset.asset).replace(/^\/+/, "");
   return cleanBase ? `${cleanBase}/${cleanAsset}` : `/${cleanAsset}`;
+}
+
+const POSITION_KEYWORD_MAP = {
+  left: 0,
+  top: 0,
+  center: 50,
+  right: 100,
+  bottom: 100,
+};
+
+function clampBannerCoord(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 50;
+  return Math.max(0, Math.min(100, Math.round(n)));
+}
+
+export function formatBannerPosition(x, y) {
+  return `${clampBannerCoord(x)}% ${clampBannerCoord(y)}%`;
+}
+
+export function parseBannerPosition(raw) {
+  if (raw == null) return null;
+  const s = String(raw).trim().toLowerCase();
+  if (!s || s === "auto" || s === "default") return null;
+  const parts = s.split(/\s+/);
+  if (parts.length === 0 || parts.length > 2) return null;
+  const parseToken = (tok) => {
+    if (tok in POSITION_KEYWORD_MAP) return POSITION_KEYWORD_MAP[tok];
+    const m = /^(\d{1,3}(?:\.\d+)?)%?$/.exec(tok);
+    if (!m) return null;
+    const val = Number(m[1]);
+    if (!Number.isFinite(val) || val < 0 || val > 100) return null;
+    return Math.round(val);
+  };
+  const x = parseToken(parts[0]);
+  const y = parts.length === 2 ? parseToken(parts[1]) : 50;
+  if (x === null || y === null) return null;
+  return { x, y };
+}
+
+export function resolveBannerObjectPosition({ cover = null, coverPreset = null, coverPosition = null } = {}) {
+  const custom = parseBannerPosition(coverPosition);
+  if (custom) return formatBannerPosition(custom.x, custom.y);
+  if (!String(cover || "").trim() && coverPreset) {
+    const preset = getBannerPresetById(coverPreset);
+    const presetPos = parseBannerPosition(preset?.objectPosition);
+    if (presetPos) return formatBannerPosition(presetPos.x, presetPos.y);
+  }
+  return "50% 50%";
 }
 
 export function getBlossomRankFromUser(user) {

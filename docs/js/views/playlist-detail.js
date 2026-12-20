@@ -52,7 +52,12 @@ export function mountPlaylistDetailView(container, playlistId) {
   let loading = true;
   let loadError = "";
   let filterText = "";
-  let viewMode = "list"; // list | anime
+  const viewKey = "sakuradio.playlistView";
+  let viewMode = "cards";
+  try {
+    const saved = localStorage.getItem(viewKey);
+    if (saved === "list" || saved === "anime") viewMode = saved;
+  } catch { /* Storage may be disabled. */ }
   let reordering = false;
   let disposed = false;
 
@@ -213,7 +218,7 @@ export function mountPlaylistDetailView(container, playlistId) {
         }`,
         onclick: (e) => {
           if (!avail.canOrder) return;
-          if (e.target instanceof Element && e.target.closest("a, button")) return;
+          if (e.target instanceof Element && e.target.closest("a, button, .pl-track-actions")) return;
           quickOrderTrack(tr);
         },
       },
@@ -249,70 +254,82 @@ export function mountPlaylistDetailView(container, playlistId) {
       h(
         "div",
         { class: "row-actions catalog-track-actions pl-track-actions" },
-        createPersonalPlayButton(tr, { size: "sm" }),
-        markDesktopAction(createPersonalQueueButton(tr, { size: "sm" })),
         h(
-          "button",
-          {
-            type: "button",
-            class: "btn subtle sm icon-only pl-track-desktop-action",
-            disabled: !avail.canOrder,
-            title: avail.canOrder ? "Замовити з повідомленням" : reasonText,
-            "aria-label": "Замовити з повідомленням",
-            onclick: () => openOrderDialog(tr),
-          },
-          icon("mail", "sm"),
+          "div",
+          { class: "pl-actions-group pl-actions-play", role: "group", "aria-label": "Відтворення" },
+          createPersonalPlayButton(tr, { size: "sm" }),
+          markDesktopAction(createPersonalQueueButton(tr, { size: "sm" })),
         ),
-        createFavoriteButton(tr, { size: "sm" }),
-        markDesktopAction(createPlaylistAddButton(tr, { size: "sm" })),
-        canReorder
-          ? h(
-              "button",
-              {
-                type: "button",
-                class: "btn subtle sm icon-only pl-track-desktop-action",
-                disabled: idx === 0 || reordering,
-                title: "Перемістити вище",
-                "aria-label": "Перемістити вище",
-                onclick: (e) => {
-                  e.stopPropagation();
-                  handleMoveTrack(idx, -1);
-                },
-              },
-              icon("arrowUp", "sm"),
-            )
-          : null,
-        canReorder
-          ? h(
-              "button",
-              {
-                type: "button",
-                class: "btn subtle sm icon-only pl-track-desktop-action",
-                disabled: idx >= totalFiltered - 1 || reordering,
-                title: "Перемістити нижче",
-                "aria-label": "Перемістити нижче",
-                onclick: (e) => {
-                  e.stopPropagation();
-                  handleMoveTrack(idx, 1);
-                },
-              },
-              icon("arrowDown", "sm"),
-            )
-          : null,
+        h(
+          "div",
+          { class: "pl-actions-group pl-actions-user", role: "group", "aria-label": "Особисті дії" },
+          h(
+            "button",
+            {
+              type: "button",
+              class: "btn subtle sm icon-only pl-track-desktop-action",
+              disabled: !avail.canOrder,
+              title: avail.canOrder ? "Замовити з повідомленням" : reasonText,
+              "aria-label": "Замовити з повідомленням",
+              onclick: () => openOrderDialog(tr),
+            },
+            icon("mail", "sm"),
+          ),
+          createFavoriteButton(tr, { size: "sm" }),
+          markDesktopAction(createPlaylistAddButton(tr, { size: "sm" })),
+        ),
         playlist?.canEdit
           ? h(
-              "button",
-              {
-                type: "button",
-                class: "btn subtle sm icon-only pl-track-desktop-action",
-                title: "Прибрати з плейлиста",
-                "aria-label": "Прибрати з плейлиста",
-                onclick: (e) => {
-                  e.stopPropagation();
-                  handleRemoveTrack(tr);
+              "div",
+              { class: "pl-actions-group pl-actions-edit", role: "group", "aria-label": "Керування плейлистом" },
+              canReorder
+                ? h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "btn subtle sm icon-only pl-track-desktop-action",
+                      disabled: idx === 0 || reordering,
+                      title: "Перемістити вище",
+                      "aria-label": "Перемістити вище",
+                      onclick: (e) => {
+                        e.stopPropagation();
+                        handleMoveTrack(idx, -1);
+                      },
+                    },
+                    icon("arrowUp", "sm"),
+                  )
+                : null,
+              canReorder
+                ? h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "btn subtle sm icon-only pl-track-desktop-action",
+                      disabled: idx >= totalFiltered - 1 || reordering,
+                      title: "Перемістити нижче",
+                      "aria-label": "Перемістити нижче",
+                      onclick: (e) => {
+                        e.stopPropagation();
+                        handleMoveTrack(idx, 1);
+                      },
+                    },
+                    icon("arrowDown", "sm"),
+                  )
+                : null,
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: "btn subtle sm icon-only pl-track-desktop-action",
+                  title: "Прибрати з плейлиста",
+                  "aria-label": "Прибрати з плейлиста",
+                  onclick: (e) => {
+                    e.stopPropagation();
+                    handleRemoveTrack(tr);
+                  },
                 },
-              },
-              icon("x", "sm"),
+                icon("x", "sm"),
+              )
             )
           : null,
         h(
@@ -388,7 +405,7 @@ export function mountPlaylistDetailView(container, playlistId) {
     listHost.replaceChildren(
       h(
         "div",
-        { class: "pl-track-list" },
+        { class: `pl-track-list pl-view-${viewMode}` },
         ...filtered.map((tr, idx) => renderTrackRow(tr, idx, filtered.length, nowMs)),
       ),
     );
@@ -429,7 +446,7 @@ export function mountPlaylistDetailView(container, playlistId) {
     const authorNode = playlist.ownerUsername
       ? createUserMentionEl(playlist.ownerUsername, playlist.ownerUsername)
       : playlist.isOfficial
-      ? h("span", { class: "pl-official-author" }, "SakuraDio")
+      ? h("span", { class: "pl-official-author" }, "sakuradio.")
       : null;
 
     const canPersonalStream = hasPersonalStreamAccess();
@@ -612,6 +629,7 @@ export function mountPlaylistDetailView(container, playlistId) {
     );
 
     const viewToggleBtns = [
+      { id: "cards", label: "Картки" },
       { id: "list", label: "Список" },
       { id: "anime", label: "По тайтлах" },
     ].map((opt) =>
@@ -621,9 +639,13 @@ export function mountPlaylistDetailView(container, playlistId) {
           type: "button",
           role: "radio",
           "aria-checked": String(viewMode === opt.id),
-          onclick: () => {
+          onclick: (event) => {
             viewMode = opt.id;
-            render();
+            try {
+              localStorage.setItem(viewKey, viewMode);
+            } catch { /* Keep the selection for this page. */ }
+            viewToggleBtns.forEach((btn) => btn.setAttribute("aria-checked", String(btn === event.currentTarget)));
+            renderTracksOnly();
           },
         },
         opt.label,

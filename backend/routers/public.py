@@ -48,6 +48,7 @@ from backend.services.security import (
 )
 from backend.services.stats import get_full_stats
 from backend.services.users import (
+    get_favorite_artist_ids,
     get_favorite_track_ids,
     hikka_oauth_enabled,
     serialize_user_brief,
@@ -63,7 +64,7 @@ router = APIRouter(prefix="/api", tags=["public"])
 async def health() -> dict:
     return {
         "ok": True,
-        "service": "SakuraDio",
+        "service": "sakuradio.",
         "poolSize": radio_engine.pool_size,
         "listenersCount": radio_engine.listeners_count,
         "catalogVersion": radio_engine.catalog_version,
@@ -80,6 +81,7 @@ async def session_info(
     payload, mode = extract_session(request)
     user_obj = None
     fav_ids: list[str] = []
+    fav_artist_ids: list[str] = []
     my_playlists: list[dict] = []
     liked_playlist_ids: list[str] = []
     is_admin = bool(payload and payload.get("role") == "admin")
@@ -116,6 +118,7 @@ async def session_info(
             presence = radio_engine.get_user_presence(user.id)
             user_obj = serialize_user_brief(user, presence=presence, include_private=True)
             fav_ids = await get_favorite_track_ids(session, user.id)
+            fav_artist_ids = await get_favorite_artist_ids(session, user.id)
             my_playlists = await get_my_playlists_summary(session, user.id, is_admin=is_admin)
             liked_playlist_ids = await get_liked_playlist_ids(session, user.id)
         else:
@@ -139,6 +142,8 @@ async def session_info(
             await session.commit()
             guest_obj = serialize_guest_brief(guest_row)
 
+    from backend.services.telegram import get_cached_bot_username, is_telegram_bot_configured
+
     res: dict = {
         "isAdmin": is_admin,
         "isPremium": is_premium,
@@ -151,9 +156,12 @@ async def session_info(
         "user": user_obj,
         "guest": guest_obj,
         "favoriteTrackIds": fav_ids,
+        "favoriteArtistIds": fav_artist_ids,
         "myPlaylists": my_playlists,
         "likedPlaylistIds": liked_playlist_ids,
         "hikkaOAuthEnabled": hikka_oauth_enabled(),
+        "telegramBotEnabled": is_telegram_bot_configured(),
+        "telegramBotUsername": get_cached_bot_username(),
     }
     if new_bearer:
         res["bearerToken"] = new_bearer
@@ -387,10 +395,65 @@ async def get_chat_messages(
     )
     return {
         "messages": payload["messages"],
+        "pinnedMessage": payload.get("pinnedMessage"),
         "roomUsers": payload["roomUsers"],
         "anonymousCount": payload["anonymousCount"],
         "listenersCount": payload["listenersCount"],
     }
+
+
+@router.post("/chat/messages/{message_id}/reactions")
+async def toggle_chat_reaction_endpoint(
+    message_id: str,
+    request: Request,
+) -> dict:
+    from backend.services.radio import RadioError
+
+    client_id = get_client_id_from_request(request)
+    sess_payload, _ = extract_session(request)
+    user_id = str(sess_payload["uid"]) if sess_payload and sess_payload.get("uid") else None
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    emoji = str((body or {}).get("emoji") or "").strip()
+    nick = str((body or {}).get("nick") or "").strip()
+    try:
+        return await radio_engine.react_chat_message(
+            message_id=message_id,
+            emoji=emoji,
+            client_id=client_id,
+            user_id=user_id,
+            nick=nick,
+        )
+    except RadioError as err:
+        raise HTTPException(status_code=400, detail=err.message) from err
+
+
+@router.post("/chat/messages/{message_id}/pin")
+async def pin_chat_message_endpoint(
+    message_id: str,
+    request: Request,
+) -> dict:
+    from backend.services.radio import RadioError
+
+    sess_payload, _ = extract_session(request)
+    is_admin = bool(sess_payload and sess_payload.get("role") == "admin")
+    if not is_admin:
+        raise HTTPException(status_code=403, detail="Закріплювати повідомлення можуть лише адміністратори")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    pinned = bool((body or {}).get("pinned", True))
+    try:
+        return await radio_engine.pin_chat_message(
+            message_id=message_id,
+            pinned=pinned,
+            is_admin=True,
+        )
+    except RadioError as err:
+        raise HTTPException(status_code=400, detail=err.message) from err
 
 
 @router.get("/chat/mention-users")

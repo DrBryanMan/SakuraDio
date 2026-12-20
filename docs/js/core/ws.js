@@ -125,6 +125,25 @@ export function connectWs() {
       fetchSession();
       return;
     }
+    if (msg.type === "telegram_status") {
+      if (store.session.user && (!msg.userId || msg.userId === store.session.user.id)) {
+        const linked = Boolean(msg.hasTelegram);
+        store.session.user = {
+          ...store.session.user,
+          hasTelegram: linked,
+          telegramUsername: linked ? msg.telegramUsername || null : null,
+          telegramLinkedAt: linked ? msg.telegramLinkedAt || Date.now() : null,
+        };
+        emit("session");
+        showToast(
+          linked
+            ? `Telegram${msg.telegramUsername ? ` (@${msg.telegramUsername})` : ""} успішно прив'язано!`
+            : "Telegram відв'язано від профілю",
+          linked ? "ok" : "info",
+        );
+      }
+      return;
+    }
     if (msg.type === "notification" && msg.notification) {
       handleIncomingWsNotification(msg.notification);
       return;
@@ -154,10 +173,12 @@ export function connectWs() {
     if (msg.type === "chat_history") {
       const incoming = Array.isArray(msg.messages) ? msg.messages : [];
       store.chat.messages = incoming.slice(-MAX_CHAT_MESSAGES_IN_STORE);
+      store.chat.pinnedMessage = msg.pinnedMessage || null;
       store.chat.roomUsers = Array.isArray(msg.roomUsers) ? msg.roomUsers : store.chat.roomUsers;
       store.chat.anonymousCount = Number(msg.anonymousCount || 0);
       store.chat.loaded = true;
       emit("chat");
+      emit("chatPin");
       emit("roomUsers");
       return;
     }
@@ -216,9 +237,53 @@ export function connectWs() {
     if (msg.type === "chat_delete" && msg.id) {
       const prevLen = store.chat.messages.length;
       store.chat.messages = store.chat.messages.filter((m) => m.id !== msg.id);
+      if (store.chat.pinnedMessage?.id === msg.id) {
+        store.chat.pinnedMessage = null;
+        emit("chatPin");
+      }
       if (store.chat.messages.length !== prevLen) {
         emit("chat");
       }
+      return;
+    }
+
+    if (msg.type === "chat_reactions" && msg.id) {
+      const reactions = Array.isArray(msg.reactions) ? msg.reactions : [];
+      const target = store.chat.messages.find((m) => m.id === msg.id);
+      if (target) {
+        target.reactions = reactions;
+      }
+      if (store.chat.pinnedMessage?.id === msg.id) {
+        store.chat.pinnedMessage = { ...store.chat.pinnedMessage, reactions };
+      }
+      emit("chatReactions", { id: msg.id, reactions });
+      return;
+    }
+
+    if (msg.type === "chat_pinned") {
+      const pinned = msg.message || null;
+      store.chat.pinnedMessage = pinned;
+      const pinnedId = pinned?.id || null;
+      const updatedIds = [];
+      for (const m of store.chat.messages) {
+        const nextPinned = Boolean(pinnedId && m.id === pinnedId);
+        if (Boolean(m.isPinned) !== nextPinned) {
+          m.isPinned = nextPinned;
+          updatedIds.push(m.id);
+        }
+      }
+      emit("chatPin", pinned);
+      if (updatedIds.length > 0) {
+        emit("chat", { updatedIds });
+      }
+      return;
+    }
+
+    if (msg.type === "live_reaction" && msg.emoji) {
+      if (msg.liveReactions && typeof msg.liveReactions === "object") {
+        store.radio.liveReactions = msg.liveReactions;
+      }
+      emit("liveReaction", msg);
       return;
     }
 
@@ -251,6 +316,10 @@ export function connectWs() {
             : store.radio.animeCooldownSeconds,
         stats: msg.stats || { recentRequests: [], recentPlays: [], trackRequestCounts: {}, trackPlayCounts: {} },
         catalogVersion: Number(msg.catalogVersion || 0),
+        liveReactions:
+          msg.liveReactions && typeof msg.liveReactions === "object"
+            ? msg.liveReactions
+            : { trackId: msg.current?.id || "", counts: {}, mine: [] },
         listenersCount: Number(msg.listenersCount || 0),
         activePlaylist: msg.activePlaylist || null,
         nightMode: msg.nightMode || null,
@@ -361,4 +430,27 @@ export function wsSendChatMessage({ text, nick = "" }) {
 
 export function wsDeleteChatMessage(id) {
   return sendWsMessage({ type: "chat_delete", id: String(id || "") });
+}
+
+export function wsToggleChatReaction(id, emoji) {
+  return sendWsMessage({
+    type: "chat_react",
+    id: String(id || ""),
+    emoji: String(emoji || ""),
+  });
+}
+
+export function wsPinChatMessage(id, pinned = true) {
+  return sendWsMessage({
+    type: "chat_pin",
+    id: String(id || ""),
+    pinned: Boolean(pinned),
+  });
+}
+
+export function wsSendLiveReaction(emoji) {
+  return sendWsMessage({
+    type: "live_reaction",
+    emoji: String(emoji || ""),
+  });
 }
