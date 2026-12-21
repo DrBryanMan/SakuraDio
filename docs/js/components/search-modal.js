@@ -2,7 +2,15 @@
 
 import { createPosterEl, debounce, h, icon } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
-import { getServerNowMs, store, subscribe } from "../core/store.js";
+import {
+  getCurrentPersonalTrack,
+  getServerNowMs,
+  isPersonalStreamActive,
+  store,
+  subscribe,
+} from "../core/store.js";
+import { playPersonalTrack } from "../core/audio.js";
+import { isTrackPlayableForPersonal } from "../core/personal-player-logic.js";
 import {
   formatCooldownRemaining,
   getTrackAvailability,
@@ -12,7 +20,12 @@ import { createFavoriteButton } from "./auth-dialog.js";
 import { createPlaylistAddButton } from "./playlist-picker.js";
 import { createPreviewButton, stopTrackPreview } from "../core/preview.js";
 import { openOrderDialog, quickOrderTrack } from "./order-dialog.js";
-import { createPersonalTrackActions, renderMetaLinks, tickCooldownBadges } from "./anime-cards.js";
+import {
+  createPersonalQueueButton,
+  createPersonalTrackActions,
+  renderMetaLinks,
+  tickCooldownBadges,
+} from "./anime-cards.js";
 import { createRandomFavoriteButton } from "./random-favorite.js";
 import { showToast } from "./toast.js";
 
@@ -192,7 +205,7 @@ export function openSearchModal() {
         "div",
         { class: "search-footer-keys" },
         h("span", { class: "search-footer-group" }, ...keys, viewMode === "grid" ? " сітка" : " навігація"),
-        h("span", { class: "search-footer-group" }, h("kbd", { class: "search-kbd" }, "Enter"), " замовити"),
+        h("span", { class: "search-footer-group" }, h("kbd", { class: "search-kbd" }, "Enter"), isPersonalStreamActive() ? " відтворити" : " замовити"),
         h("span", { class: "search-footer-group search-footer-esc" }, h("kbd", { class: "search-kbd" }, "Esc"), " закрити"),
       ),
     );
@@ -271,6 +284,38 @@ export function openSearchModal() {
   );
 
   const buildOrderButton = (track, avail, { full = false } = {}) => {
+    if (isPersonalStreamActive()) {
+      const canPlay = isTrackPlayableForPersonal(track);
+      const isCurrentPersonal = canPlay && getCurrentPersonalTrack()?.id === track.id;
+      const statusClass = !canPlay
+        ? ""
+        : isCurrentPersonal
+        ? "search-btn-playing"
+        : "is-orderable";
+      const labelText = !canPlay
+        ? t.availability.unavailable
+        : isCurrentPersonal
+        ? t.availability.playing
+        : "Грати";
+      return h(
+        "button",
+        {
+          type: "button",
+          class: `btn sm search-order-btn ${statusClass}${full ? " is-full" : ""}`.trim(),
+          disabled: !canPlay,
+          title: canPlay ? "Відтворити в особистому потоці" : t.availability.unavailable,
+          onclick: (e) => {
+            e.stopPropagation();
+            if (!canPlay) return;
+            close();
+            playPersonalTrack(track);
+          },
+        },
+        canPlay ? icon("play", "sm") : null,
+        labelText,
+      );
+    }
+
     const labelText = availabilityLabel(avail);
     const isTrackCd = avail.status === "cooldown";
     const isAnimeCd = avail.status === "animeCooldown";
@@ -326,7 +371,7 @@ export function openSearchModal() {
   };
 
   const buildDedicationButton = (track, avail, { subtle = false } = {}) =>
-    avail.canOrder
+    !isPersonalStreamActive() && avail.canOrder
       ? h(
           "button",
           {
@@ -345,10 +390,14 @@ export function openSearchModal() {
       : null;
 
   const renderTrackCard = (track, flatIdx, nowMs) => {
+    const personalMode = isPersonalStreamActive();
     const avail = getTrackAvailability(track, store.radio, nowMs);
+    const canAct = personalMode ? isTrackPlayableForPersonal(track) : avail.canOrder;
     const reqCount = Number(store.radio.stats?.trackRequestCounts?.[track.id] || 0);
-    const isTrackCd = avail.status === "cooldown";
-    const personalBtns = createPersonalTrackActions(track, { size: "sm" });
+    const isTrackCd = !personalMode && avail.status === "cooldown";
+    const personalBtns = personalMode
+      ? [createPersonalQueueButton(track, { size: "sm" })].filter(Boolean)
+      : createPersonalTrackActions(track, { size: "sm" });
     const dedBtn = buildDedicationButton(track, avail);
     const orderBtn = buildOrderButton(track, avail, { full: false });
     const hasMetaTags = Boolean(track.typeLabel || reqCount > 0);
@@ -357,7 +406,7 @@ export function openSearchModal() {
       "article",
       {
         class: `search-card${flatIdx === selectedIdx ? " is-active" : ""}${isTrackCd ? " is-played-cooldown" : ""}${
-          !avail.canOrder ? " is-disabled" : ""
+          !canAct ? " is-disabled" : ""
         }`,
         dataset: { flatIdx: String(flatIdx) },
         onmouseenter: () => {
@@ -417,10 +466,14 @@ export function openSearchModal() {
   };
 
   const renderTrackRow = (track, flatIdx, nowMs) => {
+    const personalMode = isPersonalStreamActive();
     const avail = getTrackAvailability(track, store.radio, nowMs);
+    const canAct = personalMode ? isTrackPlayableForPersonal(track) : avail.canOrder;
     const reqCount = Number(store.radio.stats?.trackRequestCounts?.[track.id] || 0);
-    const isTrackCd = avail.status === "cooldown";
-    const personalBtns = createPersonalTrackActions(track, { size: "sm" });
+    const isTrackCd = !personalMode && avail.status === "cooldown";
+    const personalBtns = personalMode
+      ? [createPersonalQueueButton(track, { size: "sm" })].filter(Boolean)
+      : createPersonalTrackActions(track, { size: "sm" });
     const dedBtn = buildDedicationButton(track, avail, { subtle: true });
     const orderBtn = buildOrderButton(track, avail, { full: false });
 
@@ -428,7 +481,7 @@ export function openSearchModal() {
       "article",
       {
         class: `search-row${flatIdx === selectedIdx ? " is-active" : ""}${isTrackCd ? " is-played-cooldown" : ""}${
-          !avail.canOrder ? " is-disabled" : ""
+          !canAct ? " is-disabled" : ""
         }`,
         dataset: { flatIdx: String(flatIdx) },
         onmouseenter: () => {
@@ -487,7 +540,12 @@ export function openSearchModal() {
     if (typeFilter === "ALL" && !onlyAvailable) return tracks;
     return tracks.filter((tr) => {
       if (typeFilter !== "ALL" && tr.type !== typeFilter) return false;
-      if (onlyAvailable && !getTrackAvailability(tr, store.radio, nowMs).canOrder) return false;
+      if (onlyAvailable) {
+        const ok = isPersonalStreamActive()
+          ? isTrackPlayableForPersonal(tr)
+          : getTrackAvailability(tr, store.radio, nowMs).canOrder;
+        if (!ok) return false;
+      }
       return true;
     });
   };
@@ -625,6 +683,15 @@ export function openSearchModal() {
     } else if (e.key === "Enter" && selectedIdx >= 0 && flatTracks[selectedIdx]) {
       e.preventDefault();
       const target = flatTracks[selectedIdx];
+      if (isPersonalStreamActive()) {
+        if (!isTrackPlayableForPersonal(target)) {
+          showToast(t.availability.unavailable, "info");
+          return;
+        }
+        close();
+        playPersonalTrack(target);
+        return;
+      }
       const avail = getTrackAvailability(target, store.radio, getServerNowMs());
       if (!avail.canOrder) {
         showToast(availabilityErrorText(avail), "info");
@@ -645,7 +712,7 @@ export function openSearchModal() {
       h(
         "div",
         { class: "dialog-head search-modal-head" },
-        h("h1", null, "Замовити трек"),
+        h("h1", null, isPersonalStreamActive() ? "Увімкнути трек" : "Замовити трек"),
         createRandomFavoriteButton(close),
         h(
           "button",
@@ -678,6 +745,11 @@ export function openSearchModal() {
   const unsubCatalog = subscribe("catalog", renderResults);
   const unsubFavs = subscribe("favorites", renderResults);
   const unsubPl = subscribe("playlists", renderResults);
+  const unsubPersonal = subscribe("personal", renderResults);
+  const unsubStream = subscribe("stream", () => {
+    renderFooter();
+    renderResults();
+  });
 
   dialog.addEventListener(
     "close",
@@ -688,6 +760,8 @@ export function openSearchModal() {
       unsubCatalog();
       unsubFavs();
       unsubPl();
+      unsubPersonal();
+      unsubStream();
       openModalRef = null;
       dialog.remove();
     },
