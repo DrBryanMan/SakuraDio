@@ -548,30 +548,43 @@ class LiveStreamHub:
                 )
                 self._decoder_proc = decoder
                 produced_bytes = 0
-                change_task = asyncio.create_task(self._track_changed.wait())
-                try:
+                encoder_alive = True
+
+                async def _pump_decoder_pcm() -> tuple[int, bool]:
+                    nonlocal produced_bytes
                     assert decoder.stdout is not None
+                    chunk_size = len(PCM_SILENCE_CHUNK)
                     while not self._stop_event.is_set() and not self._track_changed.is_set():
-                        read_task = asyncio.create_task(decoder.stdout.read(len(PCM_SILENCE_CHUNK)))
-                        done, _ = await asyncio.wait(
-                            {read_task, change_task},
-                            return_when=asyncio.FIRST_COMPLETED,
-                        )
-                        if change_task in done or self._track_changed.is_set() or self._stop_event.is_set():
-                            read_task.cancel()
-                            with contextlib.suppress(asyncio.CancelledError):
-                                await read_task
-                            break
-                        pcm = read_task.result()
+                        pcm = await decoder.stdout.read(chunk_size)
                         if not pcm:
-                            break
+                            return produced_bytes, True
                         produced_bytes += len(pcm)
                         if not await self._write_pcm(pcm):
+                            return produced_bytes, False
+                    return produced_bytes, True
+
+                pump_task = asyncio.create_task(_pump_decoder_pcm())
+                change_task = asyncio.create_task(self._track_changed.wait())
+                try:
+                    done, _ = await asyncio.wait(
+                        {pump_task, change_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if change_task in done or self._track_changed.is_set() or self._stop_event.is_set():
+                        pump_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await pump_task
+                    elif pump_task in done:
+                        with contextlib.suppress(asyncio.CancelledError):
+                            _, encoder_alive = pump_task.result()
+                        if not encoder_alive:
                             return
                 finally:
-                    change_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await change_task
+                    for task in (pump_task, change_task):
+                        if not task.done():
+                            task.cancel()
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await task
                     await self._terminate_proc(decoder)
                     if self._decoder_proc is decoder:
                         self._decoder_proc = None

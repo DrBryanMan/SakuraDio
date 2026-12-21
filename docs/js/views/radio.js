@@ -29,11 +29,11 @@ import {
   toggleMute,
   togglePersonalShuffle,
 } from "../core/audio.js";
-import { wsRequestTrack, wsUnvote } from "../core/ws.js";
+import { wsRequestTrack, wsToggleVoteSkip, wsUnvote } from "../core/ws.js";
 import { navigate, playlistRoute, profileRoute, routeHref } from "../core/router.js";
 import { PARTNERS_LIST, TELEGRAM_CHANNEL_URL } from "../core/partners-data.js";
 import { hikkaIcon } from "../components/hikka-icon.js";
-import { createFavoriteButton, createUserMentionEl } from "../components/auth-dialog.js";
+import { createFavoriteButton, createUserMentionEl, openAuthDialog } from "../components/auth-dialog.js";
 import { createPlaylistAddButton } from "../components/playlist-picker.js";
 import {
   hasTrackTvVideo,
@@ -604,8 +604,45 @@ export function mountRadioView(container) {
       heroRefs.progressKnobEl.style.left = `${pct.toFixed(2)}%`;
       heroRefs.elapsedEl.textContent = cur ? fmtDuration(store.audio.elapsed) : "0:00";
       heroRefs.durationEl.textContent = cur ? fmtDuration(store.audio.duration) : "0:00";
+      syncVoteSkipCountdown();
     }
     syncVideoClock(false);
+  };
+
+  const syncVoteSkipCountdown = () => {
+    const btn = heroRefs?.voteSkipBtnEl;
+    const vs = store.radio.voteSkip;
+    if (!btn || !vs || !vs._receivedAt) return;
+    if (vs.reason !== "too_early" && vs.reason !== "cooldown" && vs.reason !== "solo_cooldown") return;
+    const baseRem = vs.reason === "solo_cooldown" ? Number(vs.soloCooldownRemaining || 0) : Number(vs.cooldownRemaining || 0);
+    const rem = Math.max(0, Math.ceil(baseRem - (Date.now() - vs._receivedAt) / 1000));
+    const lbl = heroRefs.voteSkipLabelEl;
+    if (rem <= 0) {
+      btn.disabled = false;
+      btn.classList.toggle("icon-only", !vs.isSolo && !(vs.votesCount > 0));
+      if (lbl) {
+        if (vs.isSolo && vs.soloRemaining != null) {
+          lbl.textContent = `${vs.soloRemaining}/${vs.soloMaxPerHour || 3}`;
+        } else {
+          lbl.textContent = vs.votesCount > 0 ? `${vs.votesCount}/${vs.required}` : "";
+        }
+      }
+      btn.title = vs.isSolo && vs.soloRemaining != null
+        ? `Соло-пропуск (залишилось ${vs.soloRemaining} з ${vs.soloMaxPerHour || 3} за годину)`
+        : `Проголосувати за пропуск (${vs.votesCount}/${vs.required} голосів)`;
+      btn.setAttribute("aria-label", btn.title);
+      return;
+    }
+    btn.disabled = true;
+    if (lbl) {
+      if (vs.reason === "too_early") {
+        lbl.textContent = `${rem}с`;
+      } else {
+        const m = Math.floor(rem / 60);
+        const s = String(rem % 60).padStart(2, "0");
+        lbl.textContent = `${m}:${s}`;
+      }
+    }
   };
 
   const handleSupportVote = (item) => {
@@ -1306,6 +1343,19 @@ export function mountRadioView(container) {
               : null,
           ),
         );
+      } else if (cur.pickReason?.label && store.radio.smartMix?.showReason !== false) {
+        heroRefs.dedicationHostEl.hidden = false;
+        heroRefs.dedicationHostEl.replaceChildren(
+          h(
+            "div",
+            {
+              class: `hero-dedication-pill is-smart-mix${cur.pickReason.night ? " is-night" : ""}`,
+              title: "Трек підібрано автоматично на основі вподобань слухачів онлайн",
+            },
+            icon(cur.pickReason.night ? "moon" : "sparkle", "sm"),
+            h("span", null, cur.pickReason.label),
+          ),
+        );
       } else {
         heroRefs.dedicationHostEl.hidden = true;
         heroRefs.dedicationHostEl.replaceChildren();
@@ -1326,6 +1376,89 @@ export function mountRadioView(container) {
         createFavoriteButton(cur, { size: "md", withLabel: false, subtle: false }),
         createPlaylistAddButton(cur, { size: "md", withLabel: false, subtle: false }),
       ];
+      const vs = store.radio.voteSkip;
+      if (
+        !store.radio.broadcastPaused &&
+        vs?.enabled &&
+        !vs.isOrderProtected &&
+        vs.trackId === cur.id &&
+        vs.reason !== "too_late"
+      ) {
+        const isGuest = vs.reason === "auth_required";
+        const isVoted = Boolean(vs.isMine);
+        let vsLabel = "";
+        let vsTitle = "Проголосувати за пропуск треку";
+        let vsDisabled = false;
+        if (isVoted) {
+          vsLabel = vs.required > 0 ? `${vs.votesCount}/${vs.required}` : "Зняти";
+          vsTitle = `Ви проголосували за пропуск (${vs.votesCount}/${vs.required}). Натисніть, щоб скасувати.`;
+        } else if (isGuest) {
+          vsLabel = vs.votesCount > 0 ? `${vs.votesCount}/${vs.required}` : "";
+          vsTitle = "Увійдіть в акаунт, щоб голосувати за пропуск треку";
+        } else if (vs.reason === "too_early") {
+          vsLabel = vs.cooldownRemaining > 0 ? `${vs.cooldownRemaining}с` : "";
+          vsTitle = `Дайте треку пограти ще ${vs.cooldownRemaining} с перед голосуванням за пропуск`;
+          vsDisabled = true;
+        } else if (vs.reason === "cooldown") {
+          const m = Math.floor((vs.cooldownRemaining || 0) / 60);
+          const s = String((vs.cooldownRemaining || 0) % 60).padStart(2, "0");
+          vsLabel = `${m}:${s}`;
+          vsTitle = `Наступне голосування за пропуск доступне через ${m}:${s}`;
+          vsDisabled = true;
+        } else if (vs.reason === "solo_limit") {
+          vsLabel = `0/${vs.soloMaxPerHour || 3}`;
+          vsTitle = `Вичерпано ліміт соло-пропусків (${vs.soloMaxPerHour || 3} на годину)`;
+          vsDisabled = true;
+        } else if (vs.reason === "solo_cooldown") {
+          const m = Math.floor((vs.soloCooldownRemaining || 0) / 60);
+          const s = String((vs.soloCooldownRemaining || 0) % 60).padStart(2, "0");
+          vsLabel = `${m}:${s}`;
+          vsTitle = `Наступний соло-пропуск буде доступний через ${m}:${s}`;
+          vsDisabled = true;
+        } else if (vs.reason === "solo_disabled") {
+          vsTitle = "Для пропуску потрібно щонайменше 2 слухачі онлайн";
+          vsDisabled = true;
+        } else if (vs.reason === "not_listening") {
+          vsTitle = "Увімкніть відтворення етеру, щоб голосувати за пропуск";
+          vsDisabled = true;
+        } else if (vs.isSolo && vs.soloRemaining != null) {
+          vsLabel = `${vs.soloRemaining}/${vs.soloMaxPerHour || 3}`;
+          vsTitle = `Соло-пропуск (залишилось ${vs.soloRemaining} з ${vs.soloMaxPerHour || 3} за годину)`;
+        } else if (vs.required > 0) {
+          vsLabel = vs.votesCount > 0 ? `${vs.votesCount}/${vs.required}` : "";
+          vsTitle = `Проголосувати за пропуск (${vs.votesCount}/${vs.required} голосів)`;
+        }
+        const vsLabelEl = vsLabel ? h("span", { class: "voteskip-label" }, vsLabel) : h("span", { class: "voteskip-label" });
+        const vsBtnEl = h(
+          "button",
+          {
+            type: "button",
+            class: `btn voteskip-btn${isVoted ? " voted" : ""}${vsLabel ? "" : " icon-only"}`,
+            title: vsTitle,
+            "aria-label": vsTitle,
+            "aria-pressed": isVoted ? "true" : "false",
+            disabled: vsDisabled,
+            onclick: () => {
+              if (isGuest) {
+                openAuthDialog({
+                  initialTab: "login",
+                  reason: "Увійдіть в акаунт, щоб голосувати за пропуск треку в авто-етері.",
+                });
+                return;
+              }
+              wsToggleVoteSkip();
+            },
+          },
+          icon("next", "sm"),
+          vsLabelEl,
+        );
+        heroRefs.voteSkipBtnEl = vsBtnEl;
+        heroRefs.voteSkipLabelEl = vsLabelEl;
+        rightBtns.push(vsBtnEl);
+      } else {
+        heroRefs.voteSkipBtnEl = null;
+        heroRefs.voteSkipLabelEl = null;
+      }
       if (store.session.isAdmin) {
         rightBtns.push(
           h(

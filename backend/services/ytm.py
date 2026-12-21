@@ -298,6 +298,18 @@ class BoundedLRUCache:
         with self._lock:
             self._data.pop(key, None)
 
+    def snapshot_valid(self) -> dict[str, Any]:
+        """Return shallow copy of all non-expired entries in LRU order."""
+        now = time.time()
+        with self._lock:
+            out: dict[str, Any] = {}
+            for key, (value, ts) in list(self._data.items()):
+                if self.ttl is not None and (now - ts) >= self.ttl:
+                    self._data.pop(key, None)
+                    continue
+                out[key] = value
+            return out
+
 
 def extract_video_id(raw: str | None) -> str | None:
     """Parse a YouTube/YouTube Music video ID from a URL or bare ID."""
@@ -366,6 +378,48 @@ class YTMService:
         self._album_detail_cache = BoundedLRUCache(maxsize=150, ttl=ALBUM_CACHE_TTL_SEC)
         self._key_locks_guard = threading.Lock()
         self._key_locks: OrderedDict[str, threading.Lock] = OrderedDict()
+        self._prefetch_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._stream_cache_loaded_for: str | None = None
+        self._stream_cache_dirty = False
+        self._stream_cache_last_save = 0.0
+
+    def _stream_cache_path(self):
+        from backend.config import settings
+
+        return settings.media_dir.parent / "ytm_stream_cache.json"
+
+    def _ensure_stream_cache_loaded(self) -> None:
+        path = self._stream_cache_path()
+        path_key = str(path)
+        if self._stream_cache_loaded_for == path_key:
+            return
+        self._stream_cache_loaded_for = path_key
+        from backend.services.radio_settings import load_json_dict
+
+        raw = load_json_dict(path)
+        now = time.time()
+        for vid, entry in raw.items():
+            if not isinstance(entry, dict):
+                continue
+            ts = entry.get("ts")
+            if isinstance(ts, (int, float)) and (now - float(ts)) < STREAM_TTL_SEC and entry.get("url"):
+                self._stream_cache.set(str(vid), entry)
+
+    def flush_stream_cache(self, *, force: bool = True) -> None:
+        if not force and not self._stream_cache_dirty:
+            return
+        now = time.monotonic()
+        if not force and (now - self._stream_cache_last_save) < 10.0:
+            return
+        self._stream_cache_dirty = False
+        self._stream_cache_last_save = now
+        try:
+            from backend.services.radio_settings import write_json_atomic
+
+            payload = self._stream_cache.snapshot_valid()
+            write_json_atomic(self._stream_cache_path(), payload, indent=None)
+        except Exception as exc:
+            logger.debug("Failed to persist ytm_stream_cache.json: %s", exc)
 
     def _get_ytm(self) -> YTMusic:
         if self._ytm_client is None:
@@ -467,6 +521,7 @@ class YTMService:
     def _extract_stream_sync(self, video_id: str, *, force: bool = False) -> dict[str, Any] | None:
         with self._get_key_lock(f"stream:{video_id}"):
             if not force:
+                self._ensure_stream_cache_loaded()
                 cached = self._stream_cache.get(video_id)
                 if cached and (time.time() - cached["ts"] < STREAM_TTL_SEC):
                     return cached
@@ -535,6 +590,8 @@ class YTMService:
                 "ts": time.time(),
             }
             self._stream_cache.set(video_id, entry)
+            self._stream_cache_dirty = True
+            self.flush_stream_cache(force=False)
             return entry
 
     def _search_albums_sync(self, query_str: str, limit: int = 8) -> list[dict[str, Any]]:
@@ -702,6 +759,7 @@ class YTMService:
         return await asyncio.to_thread(self._get_album_tracks_sync, browse_id)
 
     async def extract_stream_info(self, video_id: str, *, force: bool = False) -> dict[str, Any] | None:
+        self._ensure_stream_cache_loaded()
         if not force and (cached := self._stream_cache.get(video_id)) and time.time() - cached['ts'] < STREAM_TTL_SEC:
             return cached
 
@@ -924,6 +982,13 @@ class YTMService:
 
     def invalidate_stream(self, video_id: str) -> None:
         self._stream_cache.delete(video_id)
+        self._stream_cache_dirty = True
+        try:
+            from backend.services.media_cache import ytm_audio_cache
+
+            ytm_audio_cache.invalidate(video_id)
+        except Exception:
+            pass
 
     def _get_song_metadata_sync(self, video_id: str) -> dict[str, Any] | None:
         clean_id = extract_video_id(video_id)
@@ -1080,10 +1145,11 @@ class YTMService:
         }
 
     def schedule_prefetch(self, video_id: str) -> None:
-        """Trigger non-blocking stream extraction warmup."""
+        """Trigger deduplicated non-blocking stream extraction warmup."""
         if not video_id:
             return
-        if self._stream_cache.get(video_id) is not None:
+        self._ensure_stream_cache_loaded()
+        if self._stream_cache.get(video_id) is not None or video_id in self._prefetch_tasks:
             return
 
         async def _run() -> None:
@@ -1093,9 +1159,26 @@ class YTMService:
                 logger.debug("Prefetch for %s ignored error: %s", video_id, exc)
 
         try:
-            asyncio.get_running_loop().create_task(_run())
+            task = asyncio.get_running_loop().create_task(_run())
         except RuntimeError:
-            pass
+            return
+        self._prefetch_tasks[video_id] = task
+
+        def _done(t: asyncio.Task[Any]) -> None:
+            if self._prefetch_tasks.get(video_id) is t:
+                self._prefetch_tasks.pop(video_id, None)
+            if not t.cancelled():
+                t.exception()
+
+        task.add_done_callback(_done)
+
+    async def cancel_prefetches(self) -> None:
+        tasks = list(self._prefetch_tasks.values())
+        self._prefetch_tasks.clear()
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 ytm_service = YTMService()

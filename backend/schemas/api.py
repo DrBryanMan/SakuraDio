@@ -210,6 +210,22 @@ class NightModeSettingsRequest(BaseModel):
     timezone: str | None = Field(default=None, max_length=64)
 
 
+class SmartMixSettingsRequest(BaseModel):
+    mode: str | None = Field(default=None, max_length=24)
+    exploration: float | None = Field(default=None, ge=0.0, le=0.6)
+    showReason: bool | None = None
+
+
+class VoteSkipSettingsRequest(BaseModel):
+    enabled: bool | None = None
+    ratio: float | None = Field(default=None, ge=0.5, le=1.0)
+    minAgeSec: int | None = Field(default=None, ge=0, le=60)
+    cooldownSec: int | None = Field(default=None, ge=0, le=600)
+    allowSolo: bool | None = None
+    soloCooldownSec: int | None = Field(default=None, ge=0, le=1800)
+    soloMaxPerHour: int | None = Field(default=None, ge=1, le=20)
+
+
 class MoodAnalyzeBatchRequest(BaseModel):
     force: bool = False
     limit: int = Field(default=500, ge=1, le=2000)

@@ -95,16 +95,13 @@ export function mediaUrl(pathOrUrl) {
   return apiUrl(pathOrUrl);
 }
 
-export function wsUrl(clientId, bearerToken = "", nick = "") {
+export function wsUrl(clientId, _bearerToken = "", nick = "") {
   const base = resolvedApiBase || window.location.origin;
   const parsed = new URL(base);
   const proto = parsed.protocol === "https:" ? "wss:" : "ws:";
   let url = `${proto}//${parsed.host}/ws?clientId=${encodeURIComponent(clientId)}`;
   if (nick) {
     url += `&nick=${encodeURIComponent(String(nick).trim().slice(0, 30))}`;
-  }
-  if (bearerToken && isCrossOriginBackend()) {
-    url += `&token=${encodeURIComponent(bearerToken)}`;
   }
   return url;
 }

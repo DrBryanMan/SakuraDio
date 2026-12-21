@@ -154,6 +154,7 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
   const hidePresenceCheck = h("input", { type: "checkbox", checked: Boolean(savedPriv.hidePresence), disabled: !canBlossom1 });
   const hideHistoryCheck = h("input", { type: "checkbox", checked: Boolean(savedPriv.hideHistory), disabled: !canBlossom1 });
   const hideFavoritesCheck = h("input", { type: "checkbox", checked: Boolean(savedPriv.hideFavorites), disabled: !canBlossom1 });
+  const includeSmartMixCheck = h("input", { type: "checkbox", checked: !Boolean(savedPriv.smartMixOptOut) });
 
   // Security inputs
   const loginInput = h("input", {
@@ -673,6 +674,7 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
       h("label", { class: "checkbox-row" }, hidePresenceCheck, h("span", null, "Приховати статус «Онлайн / Слухає»")),
       h("label", { class: "checkbox-row" }, hideHistoryCheck, h("span", null, "Приховати історію замовлень від інших")),
       h("label", { class: "checkbox-row" }, hideFavoritesCheck, h("span", null, "Приховати вкладку «Обране» від інших")),
+      h("label", { class: "checkbox-row" }, includeSmartMixCheck, h("span", null, "Враховувати мої смаки у смарт-міксі етеру")),
     ),
     h("div", { class: "field" }, h("label", null, user.hasPassword ? "Логін для входу" : "Логін (для входу за паролем)"), loginInput),
     user.hasPassword
@@ -731,6 +733,7 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
         hidePresence: Boolean(hidePresenceCheck.checked),
         hideHistory: Boolean(hideHistoryCheck.checked),
         hideFavorites: Boolean(hideFavoritesCheck.checked),
+        smartMixOptOut: !Boolean(includeSmartMixCheck.checked),
       };
       const showcaseArr = showcasePicker.getSelectedIds();
 

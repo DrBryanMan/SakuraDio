@@ -1,6 +1,6 @@
 /** WebSocket real-time client with exponential backoff, presence sync, and server clock skew sync. */
 
-import { getAdminBearer, wsUrl } from "./config.js";
+import { getAdminBearer, isCrossOriginBackend, wsUrl } from "./config.js";
 import { fetchCatalog, fetchSession } from "./api.js";
 import {
   applyGuestNickUpdateToMessages,
@@ -117,6 +117,12 @@ export function connectWs() {
     backoffMs = 1000;
     store.wsStatus = "connected";
     emit("wsStatus");
+    const bearer = getAdminBearer();
+    if (bearer && isCrossOriginBackend()) {
+      try {
+        ws.send(JSON.stringify({ type: "auth", token: bearer }));
+      } catch {}
+    }
     wsSendPresence(hearingLive());
   });
 
@@ -340,6 +346,10 @@ export function connectWs() {
         listenersCount: Number(msg.listenersCount || 0),
         activePlaylist: msg.activePlaylist || null,
         nightMode: msg.nightMode || null,
+        smartMix: msg.smartMix || null,
+        voteSkip: msg.voteSkip
+          ? { ...msg.voteSkip, _receivedAt: Date.now() }
+          : null,
       };
       if (store.chat.messages.length > 0) {
         const pruned = pruneFinishedOrderMessages(store.chat.messages, store.radio);
@@ -470,4 +480,8 @@ export function wsSendLiveReaction(emoji) {
     type: "live_reaction",
     emoji: String(emoji || ""),
   });
+}
+
+export function wsToggleVoteSkip() {
+  return sendWsMessage({ type: "voteskip_toggle" });
 }

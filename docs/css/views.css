@@ -1247,6 +1247,16 @@
 .hero-dedication-note {
   color: rgb(255 255 255 / 0.76);
 }
+.hero-dedication-pill.is-smart-mix {
+  border-color: color-mix(in oklch, var(--accent) 34%, rgb(255 255 255 / 0.14));
+  background: rgb(18 18 24 / 0.72);
+  color: rgb(255 255 255 / 0.88);
+  font-size: 12.5px;
+}
+.hero-dedication-pill.is-smart-mix.is-night {
+  border-color: rgb(129 140 248 / 0.42);
+  background: rgb(20 20 34 / 0.78);
+}
 
 /* Video Stage */
 .hero-video-wrap {
@@ -2959,6 +2969,30 @@
 .night-mode-field.is-wide {
   flex: 1 1 240px;
   min-width: 210px;
+}
+.smart-mix-reason-check {
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.voteskip-num-field {
+  width: 120px;
+}
+.voteskip-btn {
+  gap: 5px;
+}
+.voteskip-btn.voted {
+  border-color: color-mix(in oklch, var(--accent) 55%, var(--control-stroke));
+  background: color-mix(in oklch, var(--accent) 18%, transparent);
+  color: var(--accent-text, var(--text-1));
+}
+.voteskip-label {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.voteskip-label:empty {
+  display: none;
 }
 .night-mood-panel {
   display: grid;

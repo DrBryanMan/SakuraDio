@@ -25,6 +25,8 @@ from backend.schemas.api import (
     FileRenameRequest,
     MoodAnalyzeBatchRequest,
     NightModeSettingsRequest,
+    SmartMixSettingsRequest,
+    VoteSkipSettingsRequest,
     ProposalRejectRequest,
     TrackBanRequest,
     TrackBindFileRequest,
@@ -1462,6 +1464,40 @@ async def admin_update_night_mode(body: NightModeSettingsRequest) -> dict:
         timezone_name=body.timezone,
     )
     return {"ok": True, "nightMode": state}
+
+
+@router.get("/admin/smart-mix")
+async def admin_get_smart_mix() -> dict:
+    return {"ok": True, "smartMix": radio_engine.get_smart_mix_config()}
+
+
+@router.put("/admin/smart-mix")
+async def admin_update_smart_mix(body: SmartMixSettingsRequest) -> dict:
+    cfg = await radio_engine.set_smart_mix_settings(
+        mode=body.mode,
+        exploration=body.exploration,
+        show_reason=body.showReason,
+    )
+    return {"ok": True, "smartMix": cfg}
+
+
+@router.get("/admin/voteskip")
+async def admin_get_voteskip() -> dict:
+    return {"ok": True, "voteSkip": radio_engine.get_voteskip_config()}
+
+
+@router.put("/admin/voteskip")
+async def admin_update_voteskip(body: VoteSkipSettingsRequest) -> dict:
+    cfg = await radio_engine.set_voteskip_settings(
+        enabled=body.enabled,
+        ratio=body.ratio,
+        min_age_sec=body.minAgeSec,
+        cooldown_sec=body.cooldownSec,
+        allow_solo=body.allowSolo,
+        solo_cooldown_sec=body.soloCooldownSec,
+        solo_max_per_hour=body.soloMaxPerHour,
+    )
+    return {"ok": True, "voteSkip": cfg}
 
 
 @router.get("/admin/mood/status")

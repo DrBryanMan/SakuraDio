@@ -181,6 +181,26 @@ def reset_bot_username_cache() -> None:
     _cached_bot_token_sig = None
 
 
+_shared_telegram_client: httpx.AsyncClient | None = None
+
+
+def _get_shared_telegram_client() -> httpx.AsyncClient:
+    global _shared_telegram_client
+    if _shared_telegram_client is None or _shared_telegram_client.is_closed:
+        _shared_telegram_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=10.0, read=15.0, write=15.0, pool=10.0),
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
+    return _shared_telegram_client
+
+
+async def close_telegram_http_client() -> None:
+    global _shared_telegram_client
+    if _shared_telegram_client is not None and not _shared_telegram_client.is_closed:
+        await _shared_telegram_client.aclose()
+    _shared_telegram_client = None
+
+
 async def _telegram_api_call(
     method: str,
     *,
@@ -200,11 +220,8 @@ async def _telegram_api_call(
         return await http_client.get(url, params=params, timeout=timeout)
 
     try:
-        if client is not None:
-            resp = await _do(client)
-        else:
-            async with httpx.AsyncClient(timeout=timeout) as temp_client:
-                resp = await _do(temp_client)
+        http_client = client if client is not None else _get_shared_telegram_client()
+        resp = await _do(http_client)
         data: dict[str, Any] | None = None
         try:
             parsed = resp.json()

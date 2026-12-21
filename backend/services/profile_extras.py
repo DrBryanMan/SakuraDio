@@ -246,7 +246,12 @@ def parse_social_links(raw_json: str | None) -> dict[str, str]:
 
 
 def parse_privacy(raw_json: str | None) -> dict[str, bool]:
-    defaults = {"hidePresence": False, "hideHistory": False, "hideFavorites": False}
+    defaults = {
+        "hidePresence": False,
+        "hideHistory": False,
+        "hideFavorites": False,
+        "smartMixOptOut": False,
+    }
     if not raw_json:
         return defaults
     try:
@@ -257,15 +262,22 @@ def parse_privacy(raw_json: str | None) -> dict[str, bool]:
             "hidePresence": bool(data.get("hidePresence")),
             "hideHistory": bool(data.get("hideHistory")),
             "hideFavorites": bool(data.get("hideFavorites")),
+            "smartMixOptOut": bool(data.get("smartMixOptOut")),
         }
     except Exception:
         return defaults
 
 
 def effective_privacy(user: User) -> dict[str, bool]:
+    parsed = parse_privacy(user.privacy_json)
     if user_blossom_rank(user) < 1:
-        return {"hidePresence": False, "hideHistory": False, "hideFavorites": False}
-    return parse_privacy(user.privacy_json)
+        return {
+            "hidePresence": False,
+            "hideHistory": False,
+            "hideFavorites": False,
+            "smartMixOptOut": bool(parsed.get("smartMixOptOut")),
+        }
+    return parsed
 
 
 def validate_privacy(raw: Any, *, user: User) -> dict[str, bool]:
@@ -276,17 +288,26 @@ def validate_privacy(raw: Any, *, user: User) -> dict[str, bool]:
             raise HTTPException(status_code=400, detail="Некоректний формат налаштувань приватності") from exc
     if not isinstance(raw, dict):
         raise HTTPException(status_code=400, detail="Некоректний формат налаштувань приватності")
-    out = {
+    existing = parse_privacy(user.privacy_json)
+    smart_mix_opt_out = (
+        bool(raw.get("smartMixOptOut"))
+        if "smartMixOptOut" in raw
+        else bool(existing.get("smartMixOptOut"))
+    )
+    blossom_flags = {
         "hidePresence": bool(raw.get("hidePresence")),
         "hideHistory": bool(raw.get("hideHistory")),
         "hideFavorites": bool(raw.get("hideFavorites")),
     }
-    if any(out.values()) and user_blossom_rank(user) < 1:
+    if any(blossom_flags.values()) and user_blossom_rank(user) < 1:
         raise HTTPException(
             status_code=403,
             detail="Налаштування приватності профілю доступні з рівня Blossom Sakura",
         )
-    return out
+    return {
+        **blossom_flags,
+        "smartMixOptOut": smart_mix_opt_out,
+    }
 
 
 def parse_showcase_anime_ids(raw_json: str | None) -> list[str]:

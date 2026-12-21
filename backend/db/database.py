@@ -22,6 +22,8 @@ def _configure_sqlite_pragma(dbapi_connection, _connection_record) -> None:
         cursor.execute("PRAGMA journal_mode=WAL")
         cursor.execute("PRAGMA synchronous=NORMAL")
         cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.execute("PRAGMA temp_store=MEMORY")
+        cursor.execute("PRAGMA cache_size=-16000")
     finally:
         cursor.close()
 
@@ -50,6 +52,20 @@ async def init_db(target_engine: AsyncEngine | None = None) -> None:
     eng = target_engine or engine
     async with eng.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+
+
+async def optimize_db(target_engine: AsyncEngine | None = None) -> None:
+    """Run SQLite `PRAGMA optimize` on graceful shutdown to keep query planner stats fresh."""
+    from sqlalchemy import text
+
+    eng = target_engine or engine
+    if not str(eng.url).startswith("sqlite"):
+        return
+    try:
+        async with eng.begin() as conn:
+            await conn.execute(text("PRAGMA optimize"))
+    except Exception:
+        pass
 
 
 async def get_session() -> AsyncIterator[AsyncSession]:

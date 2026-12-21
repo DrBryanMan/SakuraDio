@@ -269,6 +269,7 @@ export function mountProfileEditView(container) {
     let hidePresence = Boolean(savedPriv.hidePresence);
     let hideHistory = Boolean(savedPriv.hideHistory);
     let hideFavorites = Boolean(savedPriv.hideFavorites);
+    let includeInSmartMix = !Boolean(savedPriv.smartMixOptOut);
 
     // Security inputs
     const loginInput = h("input", {
@@ -713,6 +714,7 @@ export function mountProfileEditView(container) {
           hidePresence: Boolean(hidePresence),
           hideHistory: Boolean(hideHistory),
           hideFavorites: Boolean(hideFavorites),
+          smartMixOptOut: !Boolean(includeInSmartMix),
         };
         const showcaseArr = showcasePicker.getSelectedIds();
 
@@ -1137,6 +1139,12 @@ export function mountProfileEditView(container) {
               disabled: !canBlossom1,
               badge: !canBlossom1 ? h("span", { class: "badge" }, tierIcon("sakura", "sm"), "Blossom Sakura") : null,
               onToggle: (v) => { hideFavorites = v; },
+            }),
+            makeSwitchRow({
+              title: "Враховувати мої смаки у смарт-міксі",
+              desc: "Авто-DJ враховуватиме ваші вподобання, артистів і замовлення, коли ви слухаєте етер (без згадки нікнейму)",
+              checked: includeInSmartMix,
+              onToggle: (v) => { includeInSmartMix = v; },
             }),
           ),
           h(

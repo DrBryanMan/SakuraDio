@@ -63,12 +63,30 @@ router = APIRouter(prefix="/api", tags=["public"])
 
 
 @router.get("/health")
-async def health() -> dict:
+async def health(session: AsyncSession = Depends(get_session)) -> dict:
+    from sqlalchemy import text
     from backend.services.resilience import circuits
+    from backend.services.telegram import telegram_bot_worker
+
     state = circuits["YTM"].status()["state"]
+    db_ok = True
+    try:
+        await session.execute(text("SELECT 1"))
+    except Exception:
+        db_ok = False
+    tg_task = getattr(telegram_bot_worker, "_polling_task", None) or getattr(
+        telegram_bot_worker, "_sender_task", None
+    )
+    tg_ok = bool(
+        not getattr(telegram_bot_worker, "_running", False)
+        or (tg_task is not None and not tg_task.done())
+    )
     return {
-        "ok": True,
+        "ok": db_ok,
         "service": "sakuradio.",
+        "dbOk": db_ok,
+        "radioRunning": bool(getattr(radio_engine, "_started", False)),
+        "telegramWorkerOk": tg_ok,
         "poolSize": radio_engine.pool_size,
         "listenersCount": radio_engine.listeners_count,
         "catalogVersion": radio_engine.catalog_version,

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import select, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import select, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import column_property, Mapped, mapped_column, relationship
 
 from backend.db.database import Base
@@ -388,7 +388,10 @@ class RequestLog(Base):
 
 class ListenLog(Base):
     __tablename__ = "listen_logs"
-    __table_args__ = (UniqueConstraint("play_log_id", "user_id", name="uq_listen_logs_play_user"),)
+    __table_args__ = (
+        UniqueConstraint("play_log_id", "user_id", name="uq_listen_logs_play_user"),
+        Index("ix_listen_logs_user_listened_at", "user_id", "listened_at"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     play_log_id: Mapped[int] = mapped_column(
@@ -496,6 +499,9 @@ class UserFollow(Base):
 
 class ProfileWallPost(Base):
     __tablename__ = "profile_wall_posts"
+    __table_args__ = (
+        Index("ix_profile_wall_posts_profile_created_at", "profile_user_id", "created_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     profile_user_id: Mapped[str] = mapped_column(
@@ -858,6 +864,9 @@ class UserAchievement(Base):
 
 class UserNotification(Base):
     __tablename__ = "user_notifications"
+    __table_args__ = (
+        Index("ix_user_notifications_user_read_created_at", "user_id", "is_read", "created_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     user_id: Mapped[str] = mapped_column(

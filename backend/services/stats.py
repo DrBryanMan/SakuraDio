@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.db.models import Anime, ListenLog, PlayLog, RequestLog, User, utcnow
+from backend.db.models import Anime, ListenLog, PlayLog, RequestLog, Track, User, utcnow
 
 MAX_RECENT_REQUESTS = 10
 MAX_RECENT_PLAYS = 12
@@ -27,11 +27,47 @@ QUEUE_ACTION_EVENTS = ("order", "vote")
 _stats_cache = WeakKeyDictionary()
 _stats_locks = WeakKeyDictionary()
 STATS_TTL_SECONDS = 5.0
+_STATS_MODELS = (PlayLog, RequestLog, ListenLog, Anime, Track, User)
+_STATS_TABLES = frozenset(m.__tablename__ for m in _STATS_MODELS)
+
+
+@event.listens_for(Session, "before_flush")
+def _mark_stats_dirty_on_flush(session, _flush_context, _instances):
+    if session.info.get("stats_dirty"):
+        return
+    for obj in (*session.new, *session.dirty, *session.deleted):
+        if isinstance(obj, _STATS_MODELS):
+            session.info["stats_dirty"] = True
+            return
+
+
+@event.listens_for(Session, "do_orm_execute")
+def _mark_stats_dirty_on_bulk(orm_execute_state):
+    if not (orm_execute_state.is_delete or orm_execute_state.is_update):
+        return
+    if orm_execute_state.session.info.get("stats_dirty"):
+        return
+    mapper = getattr(orm_execute_state, "all_mappers", None)
+    if mapper:
+        for m in mapper:
+            tbl = getattr(m, "local_table", None)
+            if tbl is not None and tbl.name in _STATS_TABLES:
+                orm_execute_state.session.info["stats_dirty"] = True
+                return
+    stmt_table = getattr(getattr(orm_execute_state.statement, "table", None), "name", None)
+    if stmt_table in _STATS_TABLES:
+        orm_execute_state.session.info["stats_dirty"] = True
+
+
+@event.listens_for(Session, "after_rollback")
+def _clear_stats_dirty_on_rollback(session):
+    session.info.pop("stats_dirty", None)
 
 
 @event.listens_for(Session, "after_commit")
 def _invalidate_stats(session):
-    if not session.in_nested_transaction() and session.bind is not None:
+    is_dirty = bool(session.info.pop("stats_dirty", False))
+    if is_dirty and not session.in_nested_transaction() and session.bind is not None:
         _stats_cache.pop(session.bind.engine, None)
 
 
@@ -219,6 +255,21 @@ async def reset_all_stats(session: AsyncSession) -> dict[str, int]:
         "deletedListens": int(res_listens.rowcount or 0),
         "deletedRequests": int(res_requests.rowcount or 0),
         "deletedPlays": int(res_plays.rowcount or 0),
+    }
+
+
+async def prune_old_history(session: AsyncSession, *, retention_days: int) -> dict[str, int]:
+    """Delete PlayLog and RequestLog rows older than `retention_days` (0 disables pruning)."""
+    days = int(retention_days or 0)
+    if days <= 0:
+        return {"deletedPlays": 0, "deletedRequests": 0}
+    cutoff = utcnow() - timedelta(days=days)
+    res_requests = await session.execute(delete(RequestLog).where(RequestLog.requested_at < cutoff))
+    res_plays = await session.execute(delete(PlayLog).where(PlayLog.played_at < cutoff))
+    await session.flush()
+    return {
+        "deletedPlays": int(res_plays.rowcount or 0),
+        "deletedRequests": int(res_requests.rowcount or 0),
     }
 
 

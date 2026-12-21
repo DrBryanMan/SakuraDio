@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import queue as queue_mod
 import re
 import threading
 import time
@@ -137,6 +138,10 @@ class LogService:
         self._next_id = 1
         self._started_at = time.time()
         self._file_loaded = False
+        self._disk_queue: queue_mod.Queue[dict[str, Any] | None] = queue_mod.Queue(maxsize=2000)
+        self._disk_thread: threading.Thread | None = None
+        self._disk_thread_lock = threading.Lock()
+        self._disk_stop = threading.Event()
 
         # Telegram alert state
         self._tg_loop: asyncio.AbstractEventLoop | None = None
@@ -166,6 +171,31 @@ class LogService:
     def _backup_log_file_path(self) -> Path:
         return settings.logs_dir / "app.jsonl.1"
 
+    @staticmethod
+    def _read_tail_lines(path: Path, count: int, *, chunk_size: int = 16 * 1024) -> list[str]:
+        """Read the last `count` lines of a UTF-8 file from EOF without loading the entire file."""
+        target = max(1, count)
+        try:
+            with path.open("rb") as fh:
+                fh.seek(0, 2)
+                pos = fh.tell()
+                if pos <= 0:
+                    return []
+                chunks: list[bytes] = []
+                newlines = 0
+                while pos > 0 and newlines <= target:
+                    read_len = min(chunk_size, pos)
+                    pos -= read_len
+                    fh.seek(pos)
+                    data = fh.read(read_len)
+                    chunks.append(data)
+                    newlines += data.count(b"\n")
+                raw = b"".join(reversed(chunks))
+        except OSError:
+            return []
+        lines = raw.decode("utf-8", errors="ignore").splitlines()
+        return lines[-target:]
+
     def load_from_disk(self, limit: int = 300) -> int:
         if not settings.log_file_enabled:
             return 0
@@ -176,12 +206,9 @@ class LogService:
             path = self._log_file_path
             if not path.is_file():
                 return 0
+            raw_lines = self._read_tail_lines(path, max(1, min(limit, self._max_entries)))
             loaded: list[dict[str, Any]] = []
-            try:
-                raw_lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
-            except OSError:
-                return 0
-            for raw in raw_lines[-max(1, min(limit, self._max_entries)) :]:
+            for raw in raw_lines:
                 raw = raw.strip()
                 if not raw:
                     continue
@@ -205,9 +232,7 @@ class LogService:
             self._entries.extend(loaded)
             return len(loaded)
 
-    def _append_to_disk_locked(self, entry: dict[str, Any]) -> None:
-        if not settings.log_file_enabled:
-            return
+    def _write_disk_entry(self, entry: dict[str, Any]) -> None:
         try:
             path = self._log_file_path
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -221,6 +246,64 @@ class LogService:
                 fh.write(line)
         except OSError:
             pass
+
+    def _disk_writer_loop(self) -> None:
+        while True:
+            try:
+                item = self._disk_queue.get(timeout=0.5)
+            except queue_mod.Empty:
+                if self._disk_stop.is_set():
+                    break
+                continue
+            try:
+                if item is None:
+                    break
+                if settings.log_file_enabled:
+                    self._write_disk_entry(item)
+            finally:
+                self._disk_queue.task_done()
+
+    def _ensure_disk_writer_started(self) -> None:
+        if not settings.log_file_enabled:
+            return
+        with self._disk_thread_lock:
+            if self._disk_thread is not None and self._disk_thread.is_alive():
+                return
+            self._disk_stop.clear()
+            t = threading.Thread(target=self._disk_writer_loop, name="sakuradio-log-writer", daemon=True)
+            t.start()
+            self._disk_thread = t
+
+    def _enqueue_disk_entry(self, entry: dict[str, Any]) -> None:
+        if not settings.log_file_enabled:
+            return
+        self._ensure_disk_writer_started()
+        try:
+            self._disk_queue.put_nowait(entry)
+        except queue_mod.Full:
+            # Drop oldest/newest silently rather than stalling request threads
+            pass
+
+    def flush_disk_writer(self, timeout: float = 2.0) -> None:
+        deadline = time.monotonic() + max(0.1, timeout)
+        while not self._disk_queue.empty() and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    def stop_disk_writer(self, timeout: float = 2.0) -> None:
+        with self._disk_thread_lock:
+            t = self._disk_thread
+            if t is None or not t.is_alive():
+                self._disk_thread = None
+                return
+            self._disk_stop.set()
+            try:
+                self._disk_queue.put_nowait(None)
+            except queue_mod.Full:
+                pass
+        t.join(timeout=timeout)
+        with self._disk_thread_lock:
+            if self._disk_thread is t and not t.is_alive():
+                self._disk_thread = None
 
     def record(
         self,
@@ -257,8 +340,8 @@ class LogService:
             }
             self._next_id += 1
             self._entries.append(entry)
-            self._append_to_disk_locked(entry)
 
+        self._enqueue_disk_entry(entry)
         if notify_telegram:
             self._maybe_enqueue_telegram(entry)
         return entry
@@ -508,6 +591,7 @@ class LogService:
         return "\n".join(lines) + ("\n" if lines else "")
 
     def clear(self) -> int:
+        self.flush_disk_writer(timeout=1.0)
         with self._lock:
             removed = len(self._entries)
             self._entries.clear()

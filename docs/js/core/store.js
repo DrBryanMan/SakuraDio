@@ -46,6 +46,8 @@ export const store = {
     queue: [],
     activePlaylist: null,
     nightMode: null,
+    smartMix: null,
+    voteSkip: null,
     cooldownTrackIds: [],
     cooldowns: {},
     cooldownSeconds: 600,

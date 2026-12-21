@@ -79,13 +79,32 @@ def normalize_levels_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     return {"maxLevel": max_level, "titles": titles}
 
 
+_levels_cache: tuple[str, int, int, dict[str, Any]] | None = None
+
+
 def load_levels_config() -> dict[str, Any]:
+    global _levels_cache
     path = _config_path()
-    if not path.exists():
+    path_key = str(path)
+    try:
+        st = path.stat()
+    except OSError:
+        _levels_cache = None
         return normalize_levels_config(None)
+    cached = _levels_cache
+    if cached is not None and cached[0] == path_key and cached[1] == st.st_mtime_ns and cached[2] == st.st_size:
+        return {
+            "maxLevel": cached[3]["maxLevel"],
+            "titles": [dict(t) for t in cached[3]["titles"]],
+        }
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return normalize_levels_config(data)
+        cfg = normalize_levels_config(data)
+        _levels_cache = (path_key, st.st_mtime_ns, st.st_size, cfg)
+        return {
+            "maxLevel": cfg["maxLevel"],
+            "titles": [dict(t) for t in cfg["titles"]],
+        }
     except Exception as exc:
         logger.debug("Failed to read levels_config.json: %s", exc)
         return normalize_levels_config(None)
@@ -125,9 +144,16 @@ def save_levels_config(max_level: int, titles: list[dict[str, Any]]) -> dict[str
         "maxLevel": max_level,
         "titles": [{"minLevel": ml, "title": parsed[ml]} for ml in sorted(parsed.keys())],
     }
+    from backend.services.radio_settings import write_json_atomic
+
+    global _levels_cache
     path = _config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_json_atomic(path, cfg)
+    try:
+        st = path.stat()
+        _levels_cache = (str(path), st.st_mtime_ns, st.st_size, cfg)
+    except OSError:
+        _levels_cache = None
     return cfg
 
 

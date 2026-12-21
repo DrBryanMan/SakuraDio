@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import asyncio
+import random
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -14,16 +15,18 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.config import settings
-from backend.db.database import async_session_factory, init_db
+from backend.db.database import async_session_factory, init_db, optimize_db
 from backend.routers import admin, auth, importers, media, playlists, public, stream, users, ws
 from backend.services.live_stream import live_stream_hub
 from backend.services.logs import install_log_handler, log_service
+from backend.services.media_cache import ytm_audio_cache
 from backend.services.radio import radio_engine
 from backend.services.chat import delete_expired_chat_messages
 from backend.services.hikka_watchlist import refresh_expiring_hikka_tokens
-from backend.services.stats import backfill_legacy_order_events
+from backend.services.stats import backfill_legacy_order_events, prune_old_history
 from backend.services.premium_notifications import send_premium_expiry_reminders
-from backend.services.telegram import telegram_bot_worker
+from backend.services.telegram import close_telegram_http_client, telegram_bot_worker
+from backend.services.ytm import ytm_service
 
 logging.basicConfig(
     level=getattr(logging, settings.log_level, logging.INFO),
@@ -47,6 +50,11 @@ async def lifespan(_app: FastAPI):
     if settings.admin_password == "changeme":
         logger.warning(
             "ADMIN_PASSWORD is still set to default 'changeme'! Set a strong password in .env before tunneling."
+        )
+    if settings.cors_origins == ["*"]:
+        logger.warning(
+            "CORS_ORIGINS is set to '*'; combined with allow_credentials=True this permits credentialed "
+            "cross-origin reads from any origin. Set an explicit allowlist in production."
         )
     await radio_engine.start()
     await telegram_bot_worker.start()
@@ -73,37 +81,76 @@ async def lifespan(_app: FastAPI):
                 pass
         await live_stream_hub.stop()
         await telegram_bot_worker.stop()
+        await close_telegram_http_client()
         await radio_engine.stop()
+        await ytm_service.cancel_prefetches()
+        ytm_service.flush_stream_cache(force=True)
+        await ytm_audio_cache.close()
         await media.close_media_http_client()
+        await optimize_db()
         logger.info("sakuradio. stopped cleanly")
         await log_service.stop_telegram_worker()
+        log_service.stop_disk_writer()
+
+
+async def _sleep_with_jitter(base_seconds: float, *, max_jitter: float = 30.0) -> None:
+    jitter = random.uniform(0.0, min(max_jitter, base_seconds * 0.1))
+    await asyncio.sleep(base_seconds + jitter)
 
 
 async def _premium_reminder_loop() -> None:
+    await asyncio.sleep(random.uniform(1.0, 5.0))
+    backoff = 60.0
     while True:
         try:
             await send_premium_expiry_reminders()
+            backoff = 60.0
+            await _sleep_with_jitter(3600)
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
-            logger.warning("Premium reminder job failed: %s", exc)
-        await asyncio.sleep(3600)
+            logger.warning("Premium reminder job failed: %s (retry in %.0fs)", exc, backoff)
+            await _sleep_with_jitter(backoff, max_jitter=15.0)
+            backoff = min(3600.0, backoff * 2)
 
 
 async def _chat_cleanup_loop() -> None:
+    await asyncio.sleep(random.uniform(2.0, 6.0))
+    backoff = 60.0
     while True:
         try:
             async with async_session_factory() as session:
                 deleted_ids = await delete_expired_chat_messages(session, retention_days=settings.chat_retention_days)
+                pruned = (
+                    await prune_old_history(session, retention_days=settings.history_retention_days)
+                    if settings.history_retention_days > 0
+                    else {"deletedPlays": 0, "deletedRequests": 0}
+                )
                 await session.commit()
             for message_id in deleted_ids:
                 await radio_engine.broadcast_chat_delete(message_id)
             if deleted_ids:
                 logger.info("Deleted %d expired chat messages", len(deleted_ids))
+            if pruned["deletedPlays"] or pruned["deletedRequests"]:
+                logger.info(
+                    "Pruned old history: plays=%d requests=%d (retention=%dd)",
+                    pruned["deletedPlays"],
+                    pruned["deletedRequests"],
+                    settings.history_retention_days,
+                )
+            backoff = 60.0
+            await _sleep_with_jitter(3600)
+        except asyncio.CancelledError:
+            raise
         except Exception:
-            logger.exception("Chat history cleanup failed")
-        await asyncio.sleep(3600)
+            logger.exception("Chat/history cleanup failed (retry in %.0fs)", backoff)
+            await _sleep_with_jitter(backoff, max_jitter=15.0)
+            backoff = min(3600.0, backoff * 2)
 
 
 async def _hikka_token_keepalive_loop() -> None:
+    await asyncio.sleep(random.uniform(1.0, 4.0))
+    backoff = 30.0
     while True:
         try:
             async with async_session_factory() as session:
@@ -116,9 +163,14 @@ async def _hikka_token_keepalive_loop() -> None:
                         stats["revoked"],
                         stats["errors"],
                     )
+            backoff = 30.0
+            await _sleep_with_jitter(600)
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
-            logger.warning("Hikka token keepalive job failed: %s", exc)
-        await asyncio.sleep(600)
+            logger.warning("Hikka token keepalive job failed: %s (retry in %.0fs)", exc, backoff)
+            await _sleep_with_jitter(backoff, max_jitter=10.0)
+            backoff = min(600.0, backoff * 2)
 
 
 class _SafeGZipMiddleware(GZipMiddleware):

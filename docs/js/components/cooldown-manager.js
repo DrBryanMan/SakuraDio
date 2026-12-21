@@ -746,6 +746,219 @@ export function createAdminCooldownsCard() {
     ),
   );
 
+  // Smart Mix controls (admin-managed room-aware auto-DJ)
+  let smartMixDirty = false;
+  const smartMixEnabledCheck = h("input", { type: "checkbox" });
+  const smartMixShowReasonCheck = h("input", { type: "checkbox", checked: true });
+  const smartMixExplorationSel = h(
+    "select",
+    { class: "select" },
+    h("option", { value: "0.15" }, "Більше знайомих (15% відкриттів)"),
+    h("option", { value: "0.3" }, "Збалансовано (30% відкриттів)"),
+    h("option", { value: "0.45" }, "Більше відкриттів (45%)"),
+    h("option", { value: "0.6" }, "Максимум відкриттів (60%)"),
+  );
+  const smartMixStatusBadge = h("span", { class: "badge" }, "Вимкнено");
+  for (const ctrl of [smartMixEnabledCheck, smartMixShowReasonCheck, smartMixExplorationSel]) {
+    ctrl.addEventListener("change", () => {
+      smartMixDirty = true;
+    });
+  }
+  const smartMixSaveBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn accent sm",
+      onclick: async () => {
+        smartMixSaveBtn.disabled = true;
+        try {
+          await apiRequest("/api/admin/smart-mix", {
+            method: "PUT",
+            body: {
+              mode: smartMixEnabledCheck.checked ? "smart_mix" : "random",
+              exploration: Number(smartMixExplorationSel.value),
+              showReason: smartMixShowReasonCheck.checked,
+            },
+          });
+          smartMixDirty = false;
+          showToast("Налаштування Смарт-міксу збережено!", "ok");
+        } catch (err) {
+          showToast(err.message || "Не вдалося зберегти Смарт-мікс", "err");
+        } finally {
+          smartMixSaveBtn.disabled = false;
+        }
+      },
+    },
+    "Зберегти",
+  );
+  const syncSmartMixControls = () => {
+    const sm = store.radio.smartMix;
+    if (!sm) return;
+    if (!smartMixDirty) {
+      smartMixEnabledCheck.checked = sm.mode === "smart_mix" || Boolean(sm.enabled);
+      smartMixShowReasonCheck.checked = sm.showReason !== false;
+      const exp = Number(sm.exploration ?? 0.3);
+      const nearest = ["0.15", "0.3", "0.45", "0.6"].reduce((best, cur) =>
+        Math.abs(Number(cur) - exp) < Math.abs(Number(best) - exp) ? cur : best,
+      );
+      smartMixExplorationSel.value = nearest;
+    }
+    if (sm.mode === "smart_mix" || sm.enabled) {
+      smartMixStatusBadge.className = "badge success";
+      smartMixStatusBadge.replaceChildren(icon("sparkle", "sm"), `Активно (${Math.round(Number(sm.exploration ?? 0.3) * 100)}% відкриттів)`);
+    } else {
+      smartMixStatusBadge.className = "badge";
+      smartMixStatusBadge.textContent = "Випадковий автопідбір";
+    }
+  };
+  const smartMixSection = h(
+    "div",
+    { class: "night-mode-admin-box smart-mix-admin-box" },
+    h(
+      "div",
+      { class: "night-mode-admin-head" },
+      h(
+        "div",
+        { class: "night-mode-admin-title" },
+        h("strong", { class: "t-body-strong" }, icon("sparkle", "sm"), " Смарт-мікс кімнати"),
+        smartMixStatusBadge,
+      ),
+      h(
+        "div",
+        { class: "row-actions" },
+        h("label", { class: "check-row" }, smartMixEnabledCheck, "Увімкнути"),
+        smartMixSaveBtn,
+      ),
+    ),
+    h(
+      "div",
+      { class: "night-mode-fields-grid" },
+      h("label", { class: "night-mode-field is-wide" }, h("span", { class: "t-caption text-3" }, "Баланс знайомих і нових треків"), smartMixExplorationSel),
+      h(
+        "label",
+        { class: "check-row smart-mix-reason-check" },
+        smartMixShowReasonCheck,
+        "Показувати пояснення вибору в плеєрі",
+      ),
+    ),
+    h(
+      "p",
+      { class: "t-caption text-3", style: { margin: "0" } },
+      "Враховує вподобання, артистів і недавні замовлення активних слухачів (1 слухач = 1 голос). Працює лише коли черга й активний плейлист порожні; поважає налаштування приватності.",
+    ),
+  );
+
+  // Voteskip controls (community skip for auto-played tracks; manual orders are strictly protected)
+  let voteSkipDirty = false;
+  const vsEnabledCheck = h("input", { type: "checkbox", checked: true });
+  const vsAllowSoloCheck = h("input", { type: "checkbox", checked: true });
+  const vsRatioSel = h(
+    "select",
+    { class: "select" },
+    h("option", { value: "0.5" }, "50% слухачів"),
+    h("option", { value: "0.6" }, "60% слухачів"),
+    h("option", { value: "0.7" }, "70% слухачів"),
+    h("option", { value: "0.75" }, "75% слухачів"),
+    h("option", { value: "0.8" }, "80% слухачів"),
+    h("option", { value: "1" }, "100% слухачів"),
+  );
+  const vsCooldownInput = h("input", { type: "number", class: "textbox", min: 0, max: 600, step: 15, value: "120" });
+  const vsSoloCooldownInput = h("input", { type: "number", class: "textbox", min: 0, max: 1800, step: 30, value: "300" });
+  const vsSoloMaxInput = h("input", { type: "number", class: "textbox", min: 1, max: 20, step: 1, value: "3" });
+  const vsStatusBadge = h("span", { class: "badge" }, "Увімкнено");
+  for (const ctrl of [vsEnabledCheck, vsAllowSoloCheck, vsRatioSel, vsCooldownInput, vsSoloCooldownInput, vsSoloMaxInput]) {
+    ctrl.addEventListener("change", () => {
+      voteSkipDirty = true;
+    });
+  }
+  const vsSaveBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn accent sm",
+      onclick: async () => {
+        vsSaveBtn.disabled = true;
+        try {
+          await apiRequest("/api/admin/voteskip", {
+            method: "PUT",
+            body: {
+              enabled: vsEnabledCheck.checked,
+              ratio: Number(vsRatioSel.value),
+              cooldownSec: Math.max(0, Math.min(600, Math.round(Number(vsCooldownInput.value || 120)))),
+              allowSolo: vsAllowSoloCheck.checked,
+              soloCooldownSec: Math.max(0, Math.min(1800, Math.round(Number(vsSoloCooldownInput.value || 300)))),
+              soloMaxPerHour: Math.max(1, Math.min(20, Math.round(Number(vsSoloMaxInput.value || 3)))),
+            },
+          });
+          voteSkipDirty = false;
+          showToast("Налаштування Voteskip збережено!", "ok");
+        } catch (err) {
+          showToast(err.message || "Не вдалося зберегти Voteskip", "err");
+        } finally {
+          vsSaveBtn.disabled = false;
+        }
+      },
+    },
+    "Зберегти",
+  );
+  const syncVoteSkipControls = () => {
+    const vs = store.radio.voteSkip;
+    if (!vs) return;
+    if (!voteSkipDirty) {
+      vsEnabledCheck.checked = Boolean(vs.enabled);
+      vsAllowSoloCheck.checked = Boolean(vs.allowSolo);
+      const r = Number(vs.ratio ?? 0.6);
+      const nearest = ["0.5", "0.6", "0.7", "0.75", "0.8", "1"].reduce((best, cur) =>
+        Math.abs(Number(cur) - r) < Math.abs(Number(best) - r) ? cur : best,
+      );
+      vsRatioSel.value = nearest;
+      vsCooldownInput.value = String(vs.cooldownSec ?? 120);
+      vsSoloCooldownInput.value = String(vs.soloCooldownSec ?? 300);
+      vsSoloMaxInput.value = String(vs.soloMaxPerHour ?? 3);
+    }
+    if (vs.enabled) {
+      vsStatusBadge.className = "badge success";
+      vsStatusBadge.replaceChildren(icon("next", "sm"), `Активно · ${Math.round(Number(vs.ratio ?? 0.6) * 100)}%`);
+    } else {
+      vsStatusBadge.className = "badge";
+      vsStatusBadge.textContent = "Вимкнено";
+    }
+  };
+  const voteSkipSection = h(
+    "div",
+    { class: "night-mode-admin-box voteskip-admin-box" },
+    h(
+      "div",
+      { class: "night-mode-admin-head" },
+      h(
+        "div",
+        { class: "night-mode-admin-title" },
+        h("strong", { class: "t-body-strong" }, icon("next", "sm"), " Голосування за пропуск (Voteskip)"),
+        vsStatusBadge,
+      ),
+      h(
+        "div",
+        { class: "row-actions" },
+        h("label", { class: "check-row" }, vsEnabledCheck, "Увімкнути"),
+        vsSaveBtn,
+      ),
+    ),
+    h(
+      "div",
+      { class: "night-mode-fields-grid" },
+      h("label", { class: "night-mode-field" }, h("span", { class: "t-caption text-3" }, "Поріг кворуму"), vsRatioSel),
+      h("label", { class: "night-mode-field voteskip-num-field" }, h("span", { class: "t-caption text-3" }, "Кулдаун (сек)"), vsCooldownInput),
+      h("label", { class: "night-mode-field voteskip-num-field" }, h("span", { class: "t-caption text-3" }, "Соло-кулдаун (сек)"), vsSoloCooldownInput),
+      h("label", { class: "night-mode-field voteskip-num-field" }, h("span", { class: "t-caption text-3" }, "Соло-ліміт/год"), vsSoloMaxInput),
+      h("label", { class: "check-row smart-mix-reason-check" }, vsAllowSoloCheck, "Дозволити соло-скіп (1/1)"),
+    ),
+    h(
+      "p",
+      { class: "t-caption text-3", style: { margin: "0" } },
+      "Лише для зареєстрованих слухачів і лише для авто-етеру (ручні замовлення завжди захищено). Після скіпу трек отримує подвійний кулдаун.",
+    ),
+  );
+
   // Collapsible active cooldown sections (collapsed by default to keep page compact)
   let animeCdOpen = false;
   let trackCdOpen = false;
@@ -886,6 +1099,8 @@ export function createAdminCooldownsCard() {
       ...animePresetBtns.map((x) => x.btn),
     ),
     nightModeSection,
+    smartMixSection,
+    voteSkipSection,
     // Active anime cooldowns (collapsible, collapsed by default)
     h("div", { class: "cooldown-active-head" }, animeCdToggleBtn, animeClearAllBtn),
     animeListHost,
@@ -898,6 +1113,8 @@ export function createAdminCooldownsCard() {
     subscribe("radio", () => {
       syncBroadcastPlaylistControls();
       syncNightModeControls();
+      syncSmartMixControls();
+      syncVoteSkipControls();
       renderLists(false);
     }),
     subscribe("catalog", () => {
@@ -931,6 +1148,8 @@ export function createAdminCooldownsCard() {
 
   syncBroadcastPlaylistControls();
   syncNightModeControls();
+  syncSmartMixControls();
+  syncVoteSkipControls();
   loadPlaylistsForBroadcast();
   refreshMoodStatus();
   renderLists(true);
@@ -939,6 +1158,8 @@ export function createAdminCooldownsCard() {
     el,
     refresh: () => {
       syncNightModeControls();
+      syncSmartMixControls();
+      syncVoteSkipControls();
       loadPlaylistsForBroadcast();
       refreshMoodStatus();
       renderLists(true);

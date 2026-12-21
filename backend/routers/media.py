@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import stat
 from pathlib import Path
 from typing import AsyncIterator
 
@@ -16,6 +17,7 @@ from backend.config import settings
 from backend.db.database import get_session
 from backend.db.models import AudioFile, MediaImage
 from backend.services.catalog import audio_file_disk_path, load_track_with_relations
+from backend.services.media_cache import ytm_audio_cache
 from backend.services.preview import is_allowed_preview_url, resolve_external_preview_url
 from backend.services.security import ensure_within_dir, extract_admin_session, require_admin
 from backend.services.theme_sources import sanitize_tv_audio_filename, sanitize_tv_video_filename
@@ -78,10 +80,14 @@ def _parse_range_header(range_header: str, file_size: int) -> tuple[int, int] | 
 
 
 def _stream_local_audio(request: Request, file_path: Path, content_type: str) -> StreamingResponse:
-    if not file_path.exists() or not file_path.is_file():
+    try:
+        st = file_path.stat()
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail="Аудіофайл відсутній на диску") from exc
+    if not stat.S_ISREG(st.st_mode):
         raise HTTPException(status_code=404, detail="Аудіофайл відсутній на диску")
 
-    file_size = file_path.stat().st_size
+    file_size = st.st_size
     range_header = request.headers.get("range")
     headers = {
         "Accept-Ranges": "bytes",
@@ -134,6 +140,11 @@ def _stream_local_audio(request: Request, file_path: Path, content_type: str) ->
 
 async def _proxy_ytm_stream(request: Request, video_id: str, *, kind: str = "audio") -> StreamingResponse:
     is_video = kind == "video"
+    if not is_video:
+        cached = ytm_audio_cache.get_cached(video_id)
+        if cached is not None:
+            return _stream_local_audio(request, cached[0], cached[1])
+
     extract_fn = ytm_service.extract_video_stream_info if is_video else ytm_service.extract_stream_info
     default_ct = "video/mp4" if is_video else "audio/mp4"
     label = "відеопотік" if is_video else "аудіопотік"
@@ -155,6 +166,8 @@ async def _proxy_ytm_stream(request: Request, video_id: str, *, kind: str = "aud
             resp = await client.send(req, stream=True)
             if resp.status_code in {401, 403} and attempt == 0:
                 await resp.aclose()
+                if not is_video:
+                    ytm_audio_cache.invalidate(video_id)
                 stream_info = await extract_fn(video_id, force=True)
                 if stream_info:
                     continue
@@ -172,6 +185,9 @@ async def _proxy_ytm_stream(request: Request, video_id: str, *, kind: str = "aud
 
     if upstream_resp is None:
         raise HTTPException(status_code=502, detail=f"Не вдалося відкрити {label}")
+
+    if not is_video:
+        ytm_audio_cache.schedule_fill(video_id, stream_info, client)
 
     resp_headers: dict[str, str] = {
         "Accept-Ranges": "bytes",

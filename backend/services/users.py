@@ -355,7 +355,7 @@ def serialize_user_brief(
         "showcaseAnimeIds": parse_showcase_anime_ids(user.showcase_anime_ids_json),
         "profileAccentHue": visible_hue,
         "wallEnabled": bool(user.wall_enabled),
-        "privacy": eff_priv,
+        "privacy": eff_priv if can_see_private else {k: v for k, v in eff_priv.items() if k != "smartMixOptOut"},
         "hikkaUsername": user.hikka_username,
         "hasHikka": bool(user.hikka_reference),
         "hasPassword": bool(user.password_hash),
@@ -751,6 +751,9 @@ async def update_user_profile(
     if privacy is not ...:
         cleaned_priv = validate_privacy(privacy, user=user)
         user.privacy_json = json.dumps(cleaned_priv, ensure_ascii=False)
+        from backend.services.smart_mix import smart_mix_cache
+
+        smart_mix_cache.invalidate_profiles(user.id)
 
     sync_admin_role_from_env(user)
     await session.flush()
@@ -798,6 +801,10 @@ async def add_favorite_track(session: AsyncSession, user_id: str, track_id: str)
     from sqlalchemy.dialects.sqlite import insert
     added = await session.scalar(insert(UserFavorite).values(user_id=user_id, track_id=track_id)
                                  .on_conflict_do_nothing().returning(UserFavorite.track_id))
+    if added:
+        from backend.services.smart_mix import smart_mix_cache
+
+        smart_mix_cache.invalidate_profiles(user_id)
     return serialize_track(track), bool(added)
 
 
@@ -806,6 +813,9 @@ async def remove_favorite_track(session: AsyncSession, user_id: str, track_id: s
     if existing is not None:
         await session.delete(existing)
         await session.flush()
+        from backend.services.smart_mix import smart_mix_cache
+
+        smart_mix_cache.invalidate_profiles(user_id)
         return True
     return False
 
@@ -878,6 +888,9 @@ async def add_favorite_artist(session: AsyncSession, user_id: str, artist_id: st
     if existing is None:
         session.add(UserFavoriteArtist(user_id=user_id, artist_id=artist_id))
         await session.flush()
+        from backend.services.smart_mix import smart_mix_cache
+
+        smart_mix_cache.invalidate_profiles(user_id)
     return serialize_artist(artist)
 
 
@@ -886,6 +899,9 @@ async def remove_favorite_artist(session: AsyncSession, user_id: str, artist_id:
     if existing is not None:
         await session.delete(existing)
         await session.flush()
+        from backend.services.smart_mix import smart_mix_cache
+
+        smart_mix_cache.invalidate_profiles(user_id)
         return True
     return False
 

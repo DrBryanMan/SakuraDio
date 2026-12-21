@@ -16,7 +16,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from weakref import WeakKeyDictionary
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import WebSocket
 from sqlalchemy import delete, or_, select
@@ -69,11 +68,39 @@ from backend.services.guests import (
     resolve_or_create_guest,
     serialize_guest_brief,
 )
+from backend.services.holiday_timer import (
+    MAX_HOLIDAY_TARGET_MS,
+    MIN_HOLIDAY_TARGET_MS,
+    VALID_HOLIDAY_TIMER_ANNUAL_PRESETS,
+    VALID_HOLIDAY_TIMER_PRESETS,
+    VALID_HOLIDAY_TIMER_STYLES,
+    parse_auto_presets,
+)
 from backend.services.listening import ListeningClock
+from backend.services.night_mode import (
+    DEEP_NIGHT_JOKES,
+    VALID_NIGHT_POLICIES,
+    compute_night_mode_state,
+)
 from backend.services.playback import build_pool, inspect_source, probe_track
 from backend.services.playlists import load_playlist_broadcast_info
+from backend.services.radio_settings import load_json_dict, write_json_atomic
 from backend.services.rewards import refund_tracks
-from backend.services.security import rate_limiter
+from backend.services.security import decode_session_token, rate_limiter
+from backend.services.voteskip import (
+    compute_voteskip_required,
+    evaluate_voteskip_global_block,
+    format_voteskip_error,
+    is_order_track,
+    prune_solo_history,
+)
+from backend.services.smart_mix import (
+    DEFAULT_SMART_MIX_EXPLORATION,
+    VALID_AUTO_MIX_MODES,
+    pick_smart_candidate,
+    score_candidates,
+    smart_mix_cache,
+)
 from backend.services.stats import (
     get_state_stats_summary,
     record_play,
@@ -93,98 +120,7 @@ WS_SEND_TIMEOUT = 2.0
 
 MAX_ACTIVE_VOTES_PER_IP = 4  # Allows friends on same Wi-Fi/NAT while blocking tab-spam
 
-VALID_NIGHT_POLICIES = ("block_energetic", "block_intense")
-VALID_HOLIDAY_TIMER_STYLES = ("bridge", "classic", "divergence")
-VALID_HOLIDAY_TIMER_ANNUAL_PRESETS = (
-    "new_year",
-    "christmas",
-    "st_nicholas",
-    "spring_sakura",
-    "halloween",
-)
-VALID_HOLIDAY_TIMER_PRESETS = (*VALID_HOLIDAY_TIMER_ANNUAL_PRESETS, "custom")
-MIN_HOLIDAY_TARGET_MS = 946_684_800_000   # 2000-01-01 UTC
-MAX_HOLIDAY_TARGET_MS = 4_102_444_800_000 # 2100-01-01 UTC
 _UNSET: Any = object()
-DEEP_NIGHT_JOKES: tuple[str, ...] = (
-    "🌙 Тссс… люди вже сплять! Цей трек розбудить половину чату — давай щось спокійніше до {until} 😴",
-    "🛌 Гей, ти розбудиш усіх сусідів по етеру! Вночі хардкор під замком — обери щось м'якше 🌙",
-    "🔇 Занадто гучно для нічного етеру! Слухачі вже вкрилися пледиком — збережи цей бенгер на ранок ✨",
-    "🦉 Навіть нічні сови попросили прикрутити гучність. До {until} граємо лише спокійні треки 🌙",
-    "🌸 Тссс! Сакура вже спить, а цей трек підніме на ноги весь Токіо. Обери щось затишніше до ранку 🌙",
-    "⚔️ Шонен-бійка серед ночі?! Люди сплять — розбудиш! Повертайся з цим треком після {until} 😴",
-    "🎸 Гітари вже відпочивають у чохлах. Вночі в етері лише спокійні вайби, щоб нікого не розбудити 🌙",
-    "🍵 Зараз час для теплого чаю і тихих ендінгів, а не для слему під вікнами. Спробуй щось спокійніше! ✨",
-)
-
-
-def _resolve_timezone(tz_name: str) -> Any:
-    try:
-        return ZoneInfo(tz_name)
-    except (ZoneInfoNotFoundError, KeyError, ValueError):
-        return timezone(timedelta(hours=2))
-
-
-def compute_night_mode_state(
-    now_utc: datetime | None = None,
-    *,
-    enabled: bool = False,
-    start_hour: int = 23,
-    end_hour: int = 7,
-    transition_minutes: int = 60,
-    policy: str = "block_energetic",
-    timezone_name: str = "Europe/Kyiv",
-) -> dict[str, Any]:
-    """Compute current 3-phase Night Mode state (day | transition_start | deep_night | transition_end)."""
-    s_hour = int(start_hour) % 24
-    e_hour = int(end_hour) % 24
-    trans_min = max(0, min(180, int(transition_minutes)))
-    norm_policy = policy if policy in VALID_NIGHT_POLICIES else "block_energetic"
-    restricted = ["energetic", "intense"] if norm_policy == "block_energetic" else ["intense"]
-
-    tz = _resolve_timezone(timezone_name or "Europe/Kyiv")
-    dt_utc = now_utc if now_utc is not None else datetime.now(timezone.utc)
-    if dt_utc.tzinfo is None:
-        dt_utc = dt_utc.replace(tzinfo=timezone.utc)
-    local_dt = dt_utc.astimezone(tz)
-    now_min = local_dt.hour * 60 + local_dt.minute
-    start_min = s_hour * 60
-    window_min = ((e_hour - s_hour) % 24) * 60
-    if window_min == 0:
-        window_min = 1440  # Full 24h when start == end
-
-    eff_trans = min(trans_min, window_min // 2)
-    deep_end_total_min = (start_min + window_min - eff_trans) % 1440
-    deep_until_str = f"{deep_end_total_min // 60:02d}:{deep_end_total_min % 60:02d}"
-    night_end_str = f"{e_hour:02d}:00"
-
-    phase = "day"
-    is_night = False
-    if enabled:
-        elapsed = (now_min - start_min) % 1440
-        if elapsed < window_min:
-            is_night = True
-            if eff_trans > 0 and elapsed < eff_trans:
-                phase = "transition_start"
-            elif eff_trans > 0 and (window_min - elapsed) <= eff_trans:
-                phase = "transition_end"
-            else:
-                phase = "deep_night"
-
-    return {
-        "enabled": bool(enabled),
-        "phase": phase,
-        "isNight": is_night,
-        "startHour": s_hour,
-        "endHour": e_hour,
-        "transitionMinutes": trans_min,
-        "policy": norm_policy,
-        "restrictedMoods": restricted,
-        "timezone": timezone_name or "Europe/Kyiv",
-        "localTime": f"{local_dt.hour:02d}:{local_dt.minute:02d}",
-        "deepNightUntil": deep_until_str,
-        "nightEnd": night_end_str,
-    }
 
 
 class RadioError(Exception):
@@ -239,6 +175,8 @@ class _StateSnapshot:
     by_client: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
     by_user: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
     reactions_by_emoji: dict[str, frozenset[str]] = field(default_factory=dict)
+    voteskip_voters: frozenset[str] = field(default_factory=frozenset)
+    voteskip_personalizer: Callable[[str | None], dict[str, Any]] | None = None
 
     def for_listener(self, client_id: str | None, user_id: str | None) -> dict[str, Any]:
         positions = set(self.by_client.get(client_id, ())) if client_id else set()
@@ -252,8 +190,6 @@ class _StateSnapshot:
                     voters = self.reactions_by_emoji.get(em)
                     if voters and r_key in voters:
                         mine_reactions.append(em)
-        if not positions and not mine_reactions:
-            return self.payload
         out = self.payload
         if positions:
             queue = self.payload["queue"].copy()
@@ -266,6 +202,16 @@ class _StateSnapshot:
             out = {
                 **out,
                 "liveReactions": {**out["liveReactions"], "mine": mine_reactions},
+            }
+        if self.voteskip_personalizer is not None and "voteSkip" in out:
+            vs_patch = self.voteskip_personalizer(user_id)
+            out = {
+                **out,
+                "voteSkip": {
+                    **out["voteSkip"],
+                    "isMine": bool(user_id and user_id in self.voteskip_voters),
+                    **vs_patch,
+                },
             }
         return out
 
@@ -294,47 +240,95 @@ class RadioEngine:
         self._recent_connections = deque(maxlen=2048)
         self.reconnect_times = deque(maxlen=2048)
         self.current: dict[str, Any] | None = None
-        self.cooldown_seconds: int = self._load_persisted_int("cooldownSeconds", settings.cooldown_seconds)
-        self.anime_cooldown_seconds: int = self._load_persisted_int(
-            "animeCooldownSeconds", settings.anime_cooldown_seconds
+        persisted = load_json_dict(self._settings_file_path())
+        self.cooldown_seconds: int = self._load_persisted_int(
+            "cooldownSeconds", settings.cooldown_seconds, data=persisted
         )
-        self.active_playlist_id: str | None = self._load_persisted_str("activePlaylistId")
-        persisted_mode = self._load_persisted_str("activePlaylistMode")
+        self.anime_cooldown_seconds: int = self._load_persisted_int(
+            "animeCooldownSeconds", settings.anime_cooldown_seconds, data=persisted
+        )
+        self.active_playlist_id: str | None = self._load_persisted_str("activePlaylistId", data=persisted)
+        persisted_mode = self._load_persisted_str("activePlaylistMode", data=persisted)
         self.active_playlist_mode: str = "sequential" if persisted_mode == "sequential" else "shuffle"
-        self.beta_free_blossom: bool = self._load_persisted_bool("betaFreeBlossom", True)
-        self.holiday_timer_enabled: bool = self._load_persisted_bool("holidayTimerEnabled", True)
-        persisted_timer_style = self._load_persisted_str("holidayTimerStyle")
+        self.beta_free_blossom: bool = self._load_persisted_bool("betaFreeBlossom", True, data=persisted)
+        self.holiday_timer_enabled: bool = self._load_persisted_bool("holidayTimerEnabled", True, data=persisted)
+        persisted_timer_style = self._load_persisted_str("holidayTimerStyle", data=persisted)
         self.holiday_timer_style: str = (
             persisted_timer_style
             if persisted_timer_style in VALID_HOLIDAY_TIMER_STYLES
             else "bridge"
         )
-        self.holiday_timer_target_at: int | None = self._load_persisted_epoch_ms("holidayTimerTargetAt")
-        self.holiday_timer_started_at: int | None = self._load_persisted_epoch_ms("holidayTimerStartedAt")
-        persisted_timer_preset = self._load_persisted_str("holidayTimerPreset")
+        self.holiday_timer_target_at: int | None = self._load_persisted_epoch_ms(
+            "holidayTimerTargetAt", data=persisted
+        )
+        self.holiday_timer_started_at: int | None = self._load_persisted_epoch_ms(
+            "holidayTimerStartedAt", data=persisted
+        )
+        persisted_timer_preset = self._load_persisted_str("holidayTimerPreset", data=persisted)
         self.holiday_timer_preset: str = (
             persisted_timer_preset
             if persisted_timer_preset in VALID_HOLIDAY_TIMER_PRESETS
             else ("custom" if self.holiday_timer_target_at is not None else "new_year")
         )
-        self.holiday_timer_label: str | None = self._load_persisted_str("holidayTimerLabel")
-        self.holiday_timer_celebration: str | None = self._load_persisted_str("holidayTimerCelebration")
-        self.holiday_timer_auto_schedule: bool = self._load_persisted_bool("holidayTimerAutoSchedule", True)
+        self.holiday_timer_label: str | None = self._load_persisted_str("holidayTimerLabel", data=persisted)
+        self.holiday_timer_celebration: str | None = self._load_persisted_str(
+            "holidayTimerCelebration", data=persisted
+        )
+        self.holiday_timer_auto_schedule: bool = self._load_persisted_bool(
+            "holidayTimerAutoSchedule", True, data=persisted
+        )
         self.holiday_timer_auto_lead_days: int = max(
-            1, min(30, self._load_persisted_int("holidayTimerAutoLeadDays", 7))
+            1, min(30, self._load_persisted_int("holidayTimerAutoLeadDays", 7, data=persisted))
         )
-        self.holiday_timer_auto_presets: list[str] = self._load_persisted_auto_presets()
-        self.night_mode_enabled: bool = self._load_persisted_bool("nightModeEnabled", False)
-        self.night_mode_start_hour: int = self._load_persisted_int("nightModeStartHour", 23) % 24
-        self.night_mode_end_hour: int = self._load_persisted_int("nightModeEndHour", 7) % 24
+        self.holiday_timer_auto_presets: list[str] = parse_auto_presets(
+            persisted.get("holidayTimerAutoPresets")
+        )
+        self.night_mode_enabled: bool = self._load_persisted_bool("nightModeEnabled", False, data=persisted)
+        self.night_mode_start_hour: int = self._load_persisted_int("nightModeStartHour", 23, data=persisted) % 24
+        self.night_mode_end_hour: int = self._load_persisted_int("nightModeEndHour", 7, data=persisted) % 24
         self.night_mode_transition_minutes: int = min(
-            180, self._load_persisted_int("nightModeTransitionMinutes", 60)
+            180, self._load_persisted_int("nightModeTransitionMinutes", 60, data=persisted)
         )
-        persisted_policy = self._load_persisted_str("nightModePolicy")
+        persisted_policy = self._load_persisted_str("nightModePolicy", data=persisted)
         self.night_mode_policy: str = (
             persisted_policy if persisted_policy in VALID_NIGHT_POLICIES else "block_energetic"
         )
-        self.night_mode_timezone: str = self._load_persisted_str("nightModeTimezone") or "Europe/Kyiv"
+        self.night_mode_timezone: str = (
+            self._load_persisted_str("nightModeTimezone", data=persisted) or "Europe/Kyiv"
+        )
+        persisted_mix_mode = self._load_persisted_str("autoMixMode", data=persisted)
+        self.auto_mix_mode: str = (
+            persisted_mix_mode if persisted_mix_mode in VALID_AUTO_MIX_MODES else "random"
+        )
+        self.smart_mix_exploration: float = self._load_persisted_float(
+            "smartMixExploration", DEFAULT_SMART_MIX_EXPLORATION, min_val=0.0, max_val=0.6, data=persisted
+        )
+        self.smart_mix_show_reason: bool = self._load_persisted_bool("smartMixShowReason", True, data=persisted)
+        # Voteskip settings & in-memory state (no DB migration required)
+        self.voteskip_enabled: bool = self._load_persisted_bool("voteskipEnabled", True, data=persisted)
+        self.voteskip_ratio: float = self._load_persisted_float(
+            "voteskipRatio", 0.60, min_val=0.5, max_val=1.0, data=persisted
+        )
+        self.voteskip_min_age_sec: int = max(
+            0, min(60, self._load_persisted_int("voteskipMinAgeSec", 15, data=persisted))
+        )
+        self.voteskip_min_remaining_sec: int = max(
+            0, min(60, self._load_persisted_int("voteskipMinRemainingSec", 10, data=persisted))
+        )
+        self.voteskip_cooldown_sec: int = max(
+            0, min(600, self._load_persisted_int("voteskipCooldownSec", 120, data=persisted))
+        )
+        self.voteskip_allow_solo: bool = self._load_persisted_bool("voteskipAllowSolo", True, data=persisted)
+        self.voteskip_solo_cooldown_sec: int = max(
+            0, min(1800, self._load_persisted_int("voteskipSoloCooldownSec", 300, data=persisted))
+        )
+        self.voteskip_solo_max_per_hour: int = max(
+            1, min(20, self._load_persisted_int("voteskipSoloMaxPerHour", 3, data=persisted))
+        )
+        self._voteskip_track_key: tuple[str, int] | None = None
+        self._voteskip_voters: set[str] = set()
+        self._voteskip_cooldown_until: float = 0.0
+        self._voteskip_solo_history: dict[str, deque[float]] = {}
         self._active_playlist_info: dict[str, Any] | None = None
         self._playlist_cursor_track_id: str | None = None
         self._cooldowns: dict[str, dict[str, Any]] = {}  # track_id -> {played_at, expires_at, custom}
@@ -343,6 +337,7 @@ class RadioEngine:
         self._prefetch_task: asyncio.Task[Any] | None = None
         self._upcoming_track_id: str | None = None
         self._upcoming_preview: dict[str, Any] | None = None
+        self._upcoming_pick_reason: dict[str, Any] | None = None
         self._started = False
         self.broadcast_paused: bool = False
         self._clients: dict[WebSocket, dict[str, Any]] = {}
@@ -423,83 +418,68 @@ class RadioEngine:
     def _settings_file_path(self) -> Path:
         return settings.media_dir.parent / "radio_settings.json"
 
-    def _load_persisted_int(self, key: str, default_val: int) -> int:
+    def _read_settings_dict(self, data: dict[str, Any] | None) -> dict[str, Any]:
+        return data if data is not None else load_json_dict(self._settings_file_path())
+
+    def _load_persisted_int(
+        self, key: str, default_val: int, *, data: dict[str, Any] | None = None
+    ) -> int:
         fallback = max(0, min(86400, int(default_val)))
-        path = self._settings_file_path()
-        try:
-            if path.exists():
-                data = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(data, dict) and isinstance(data.get(key), (int, float)):
-                    return max(0, min(86400, int(data[key])))
-        except Exception as exc:
-            logger.debug("Failed to load radio_settings.json: %s", exc)
+        src = self._read_settings_dict(data)
+        val = src.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return max(0, min(86400, int(val)))
         return fallback
 
-    def _load_persisted_str(self, key: str) -> str | None:
-        path = self._settings_file_path()
-        try:
-            if path.exists():
-                data = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(data, dict) and isinstance(data.get(key), str):
-                    val = data[key].strip()
-                    return val or None
-        except Exception as exc:
-            logger.debug("Failed to load radio_settings.json (%s): %s", key, exc)
+    def _load_persisted_str(self, key: str, *, data: dict[str, Any] | None = None) -> str | None:
+        src = self._read_settings_dict(data)
+        val = src.get(key)
+        if isinstance(val, str):
+            return val.strip() or None
         return None
 
-    def _load_persisted_epoch_ms(self, key: str) -> int | None:
-        path = self._settings_file_path()
-        try:
-            if path.exists():
-                data = json.loads(path.read_text(encoding="utf-8"))
-                val = data.get(key) if isinstance(data, dict) else None
-                if isinstance(val, (int, float)) and not isinstance(val, bool):
-                    ms = int(val)
-                    if MIN_HOLIDAY_TARGET_MS <= ms <= MAX_HOLIDAY_TARGET_MS:
-                        return ms
-        except Exception as exc:
-            logger.debug("Failed to load radio_settings.json (%s): %s", key, exc)
+    def _load_persisted_epoch_ms(self, key: str, *, data: dict[str, Any] | None = None) -> int | None:
+        src = self._read_settings_dict(data)
+        val = src.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            ms = int(val)
+            if MIN_HOLIDAY_TARGET_MS <= ms <= MAX_HOLIDAY_TARGET_MS:
+                return ms
         return None
 
-    def _load_persisted_auto_presets(self) -> list[str]:
-        path = self._settings_file_path()
-        try:
-            if path.exists():
-                data = json.loads(path.read_text(encoding="utf-8"))
-                raw = data.get("holidayTimerAutoPresets") if isinstance(data, dict) else None
-                if isinstance(raw, list):
-                    seen: list[str] = []
-                    for item in raw:
-                        if item in VALID_HOLIDAY_TIMER_ANNUAL_PRESETS and item not in seen:
-                            seen.append(item)
-                    return seen
-        except Exception as exc:
-            logger.debug("Failed to load radio_settings.json (holidayTimerAutoPresets): %s", exc)
-        return list(VALID_HOLIDAY_TIMER_ANNUAL_PRESETS)
+    def _load_persisted_auto_presets(self, *, data: dict[str, Any] | None = None) -> list[str]:
+        src = self._read_settings_dict(data)
+        return parse_auto_presets(src.get("holidayTimerAutoPresets"))
 
-    def _load_persisted_bool(self, key: str, default_val: bool) -> bool:
-        path = self._settings_file_path()
-        try:
-            if path.exists():
-                data = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(data, dict) and isinstance(data.get(key), bool):
-                    return data[key]
-        except Exception as exc:
-            logger.debug("Failed to load radio_settings.json (%s): %s", key, exc)
+    def _load_persisted_bool(
+        self, key: str, default_val: bool, *, data: dict[str, Any] | None = None
+    ) -> bool:
+        src = self._read_settings_dict(data)
+        val = src.get(key)
+        if isinstance(val, bool):
+            return val
         return default_val
+
+    def _load_persisted_float(
+        self,
+        key: str,
+        default_val: float,
+        *,
+        min_val: float = 0.0,
+        max_val: float = 1.0,
+        data: dict[str, Any] | None = None,
+    ) -> float:
+        fallback = max(min_val, min(max_val, float(default_val)))
+        src = self._read_settings_dict(data)
+        val = src.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return max(min_val, min(max_val, float(val)))
+        return fallback
 
     def _save_persisted_settings(self) -> None:
         path = self._settings_file_path()
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            data: dict[str, Any] = {}
-            if path.exists():
-                try:
-                    loaded = json.loads(path.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
-                        data = loaded
-                except Exception:
-                    data = {}
+            data = load_json_dict(path)
             data["cooldownSeconds"] = self.cooldown_seconds
             data["animeCooldownSeconds"] = self.anime_cooldown_seconds
             data["activePlaylistId"] = self.active_playlist_id
@@ -521,7 +501,18 @@ class RadioEngine:
             data["nightModeTransitionMinutes"] = self.night_mode_transition_minutes
             data["nightModePolicy"] = self.night_mode_policy
             data["nightModeTimezone"] = self.night_mode_timezone
-            path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            data["autoMixMode"] = self.auto_mix_mode
+            data["smartMixExploration"] = round(self.smart_mix_exploration, 3)
+            data["smartMixShowReason"] = self.smart_mix_show_reason
+            data["voteskipEnabled"] = self.voteskip_enabled
+            data["voteskipRatio"] = round(self.voteskip_ratio, 2)
+            data["voteskipMinAgeSec"] = self.voteskip_min_age_sec
+            data["voteskipMinRemainingSec"] = self.voteskip_min_remaining_sec
+            data["voteskipCooldownSec"] = self.voteskip_cooldown_sec
+            data["voteskipAllowSolo"] = self.voteskip_allow_solo
+            data["voteskipSoloCooldownSec"] = self.voteskip_solo_cooldown_sec
+            data["voteskipSoloMaxPerHour"] = self.voteskip_solo_max_per_hour
+            write_json_atomic(path, data)
         except Exception as exc:
             logger.warning("Failed to persist radio_settings.json: %s", exc)
 
@@ -647,8 +638,293 @@ class RadioEngine:
             self._save_persisted_settings()
             self._upcoming_track_id = None
             self._upcoming_preview = None
+            self._upcoming_pick_reason = None
         await self.broadcast_state()
         return self.get_night_mode_state()
+
+    def get_smart_mix_config(self) -> dict[str, Any]:
+        return {
+            "mode": self.auto_mix_mode,
+            "enabled": self.auto_mix_mode == "smart_mix",
+            "exploration": round(self.smart_mix_exploration, 2),
+            "showReason": self.smart_mix_show_reason,
+        }
+
+    async def set_smart_mix_settings(
+        self,
+        *,
+        mode: str | None = None,
+        exploration: float | None = None,
+        show_reason: bool | None = None,
+    ) -> dict[str, Any]:
+        async with self._lock:
+            if mode is not None and mode in VALID_AUTO_MIX_MODES:
+                self.auto_mix_mode = mode
+            if exploration is not None:
+                self.smart_mix_exploration = max(0.0, min(0.6, float(exploration)))
+            if show_reason is not None:
+                self.smart_mix_show_reason = bool(show_reason)
+            self._save_persisted_settings()
+            self._clear_upcoming()
+        await self.broadcast_state()
+        return self.get_smart_mix_config()
+
+    def get_voteskip_config(self) -> dict[str, Any]:
+        return {
+            "enabled": self.voteskip_enabled,
+            "ratio": round(self.voteskip_ratio, 2),
+            "minAgeSec": self.voteskip_min_age_sec,
+            "minRemainingSec": self.voteskip_min_remaining_sec,
+            "cooldownSec": self.voteskip_cooldown_sec,
+            "allowSolo": self.voteskip_allow_solo,
+            "soloCooldownSec": self.voteskip_solo_cooldown_sec,
+            "soloMaxPerHour": self.voteskip_solo_max_per_hour,
+        }
+
+    async def set_voteskip_settings(
+        self,
+        *,
+        enabled: bool | None = None,
+        ratio: float | None = None,
+        min_age_sec: int | None = None,
+        cooldown_sec: int | None = None,
+        allow_solo: bool | None = None,
+        solo_cooldown_sec: int | None = None,
+        solo_max_per_hour: int | None = None,
+    ) -> dict[str, Any]:
+        async with self._lock:
+            if enabled is not None:
+                self.voteskip_enabled = bool(enabled)
+                if not self.voteskip_enabled:
+                    self._voteskip_voters.clear()
+            if ratio is not None:
+                self.voteskip_ratio = max(0.5, min(1.0, float(ratio)))
+            if min_age_sec is not None:
+                self.voteskip_min_age_sec = max(0, min(60, int(min_age_sec)))
+            if cooldown_sec is not None:
+                self.voteskip_cooldown_sec = max(0, min(600, int(cooldown_sec)))
+            if allow_solo is not None:
+                self.voteskip_allow_solo = bool(allow_solo)
+            if solo_cooldown_sec is not None:
+                self.voteskip_solo_cooldown_sec = max(0, min(1800, int(solo_cooldown_sec)))
+            if solo_max_per_hour is not None:
+                self.voteskip_solo_max_per_hour = max(1, min(20, int(solo_max_per_hour)))
+            self._save_persisted_settings()
+        await self.broadcast_state()
+        return self.get_voteskip_config()
+
+    def _sync_voteskip_track(self) -> tuple[str, int] | None:
+        cur = self.current
+        if self.broadcast_paused or not cur or not cur.get("id"):
+            self._voteskip_track_key = None
+            self._voteskip_voters.clear()
+            return None
+        key = (str(cur["id"]), int(cur.get("startedAt") or 0))
+        if key != self._voteskip_track_key:
+            self._voteskip_track_key = key
+            self._voteskip_voters.clear()
+        return key
+
+    def _eligible_voteskip_user_ids(self) -> set[str]:
+        return {
+            str(meta["userId"])
+            for meta in self._clients.values()
+            if meta.get("listening") and meta.get("userId")
+        }
+
+    def _prune_solo_history(self, user_id: str, now_sec: float) -> deque[float]:
+        return prune_solo_history(self._voteskip_solo_history, user_id, now_sec)
+
+    def _voteskip_required_for(self, eligible_count: int) -> int:
+        return compute_voteskip_required(
+            eligible_count,
+            ratio=self.voteskip_ratio,
+            allow_solo=self.voteskip_allow_solo,
+        )
+
+    @staticmethod
+    def _is_current_track_order(cur: dict[str, Any] | None) -> bool:
+        return is_order_track(cur)
+
+    def _voteskip_global_block(
+        self,
+        *,
+        cur: dict[str, Any] | None,
+        eligible_count: int,
+        now_sec: float,
+    ) -> tuple[str | None, int, int]:
+        """Return (block_reason, cooldown_remaining_sec, required_votes)."""
+        return evaluate_voteskip_global_block(
+            enabled=self.voteskip_enabled,
+            broadcast_paused=self.broadcast_paused,
+            cur=cur,
+            eligible_count=eligible_count,
+            now_sec=now_sec,
+            cooldown_until=self._voteskip_cooldown_until,
+            min_age_sec=self.voteskip_min_age_sec,
+            min_remaining_sec=self.voteskip_min_remaining_sec,
+            ratio=self.voteskip_ratio,
+            allow_solo=self.voteskip_allow_solo,
+        )
+
+    def _build_voteskip_base_and_personalizer(
+        self,
+        now_sec: float,
+    ) -> tuple[dict[str, Any], frozenset[str], Callable[[str | None], dict[str, Any]]]:
+        self._sync_voteskip_track()
+        cur = self.current
+        eligible_uids = self._eligible_voteskip_user_ids()
+        # Drop stale voters no longer listening online
+        if self._voteskip_voters:
+            self._voteskip_voters.intersection_update(eligible_uids)
+        eligible_count = len(eligible_uids)
+        is_order = self._is_current_track_order(cur)
+        block_reason, cd_rem, required = self._voteskip_global_block(
+            cur=cur,
+            eligible_count=eligible_count,
+            now_sec=now_sec,
+        )
+        is_solo = eligible_count == 1
+        track_id = str(cur.get("id") or "") if cur else ""
+        voters_frozen = frozenset(self._voteskip_voters)
+        base_payload: dict[str, Any] = {
+            **self.get_voteskip_config(),
+            "trackId": track_id,
+            "votesCount": len(voters_frozen),
+            "required": required,
+            "eligible": eligible_count,
+            "isOrderProtected": is_order,
+            "isSolo": is_solo,
+            "cooldownRemaining": cd_rem,
+            "isMine": False,
+            "canVote": False,
+            "reason": block_reason,
+            "soloRemaining": None,
+            "soloCooldownRemaining": 0,
+        }
+        eligible_frozen = frozenset(eligible_uids)
+        solo_max = self.voteskip_solo_max_per_hour
+        solo_cd_sec = self.voteskip_solo_cooldown_sec
+        solo_allow = self.voteskip_allow_solo
+
+        # Precompute solo stats only for currently eligible solo listener if needed
+        solo_snapshot: dict[str, tuple[int, int]] = {}
+        if is_solo and solo_allow and eligible_frozen:
+            solo_uid = next(iter(eligible_frozen))
+            hist = self._prune_solo_history(solo_uid, now_sec)
+            used = len(hist)
+            rem_attempts = max(0, solo_max - used)
+            solo_cd_rem = 0
+            if hist and solo_cd_sec > 0:
+                solo_cd_rem = max(0, int(math.ceil((hist[-1] + solo_cd_sec) - now_sec)))
+            solo_snapshot[solo_uid] = (rem_attempts, solo_cd_rem)
+
+        def _personalize(user_id: str | None) -> dict[str, Any]:
+            if not user_id:
+                return {"canVote": False, "reason": "auth_required"}
+            if user_id not in eligible_frozen:
+                return {"canVote": False, "reason": "not_listening"}
+            if is_solo:
+                rem_attempts, solo_cd_rem = solo_snapshot.get(user_id, (solo_max, 0))
+                if rem_attempts <= 0:
+                    return {
+                        "canVote": False,
+                        "reason": "solo_limit",
+                        "soloRemaining": 0,
+                        "soloCooldownRemaining": solo_cd_rem,
+                    }
+                if solo_cd_rem > 0:
+                    return {
+                        "canVote": False,
+                        "reason": "solo_cooldown",
+                        "soloRemaining": rem_attempts,
+                        "soloCooldownRemaining": solo_cd_rem,
+                    }
+                return {
+                    "canVote": True,
+                    "reason": None,
+                    "soloRemaining": rem_attempts,
+                    "soloCooldownRemaining": 0,
+                }
+            return {"canVote": True, "reason": None}
+
+        return base_payload, voters_frozen, (None if block_reason is not None else _personalize)
+
+    async def toggle_voteskip(self, *, user_id: str | None) -> dict[str, Any]:
+        """Toggle the current registered listener's voteskip vote and skip if quorum reached."""
+        if not user_id:
+            raise RadioError("Увійдіть в акаунт, щоб голосувати за пропуск треку")
+        skipped = False
+        is_solo_skip = False
+        voted = False
+        skip_event_msg = ""
+        async with self._lock:
+            now_sec = time.time()
+            self._sync_voteskip_track()
+            cur = self.current
+            eligible_uids = self._eligible_voteskip_user_ids()
+            self._voteskip_voters.intersection_update(eligible_uids)
+            eligible_count = len(eligible_uids)
+            block_reason, cd_rem, required = self._voteskip_global_block(
+                cur=cur,
+                eligible_count=eligible_count,
+                now_sec=now_sec,
+            )
+            if block_reason is not None:
+                err_msg = format_voteskip_error(block_reason, cd_rem)
+                if err_msg:
+                    raise RadioError(err_msg)
+            if user_id not in eligible_uids:
+                raise RadioError("Увімкніть відтворення етеру, щоб голосувати за пропуск")
+
+            if user_id in self._voteskip_voters:
+                self._voteskip_voters.discard(user_id)
+                voted = False
+            else:
+                is_solo = eligible_count == 1
+                if is_solo:
+                    hist = self._prune_solo_history(user_id, now_sec)
+                    if len(hist) >= self.voteskip_solo_max_per_hour:
+                        raise RadioError(
+                            f"Вичерпано ліміт соло-пропусків ({self.voteskip_solo_max_per_hour} на годину)"
+                        )
+                    if hist and self.voteskip_solo_cooldown_sec > 0:
+                        solo_cd_rem = int(math.ceil((hist[-1] + self.voteskip_solo_cooldown_sec) - now_sec))
+                        if solo_cd_rem > 0:
+                            mins, secs = divmod(solo_cd_rem, 60)
+                            raise RadioError(f"Наступний соло-пропуск буде доступний через {mins}:{secs:02d}")
+                self._voteskip_voters.add(user_id)
+                voted = True
+                if len(self._voteskip_voters) >= required:
+                    skipped = True
+                    is_solo_skip = is_solo
+                    if is_solo:
+                        hist = self._prune_solo_history(user_id, now_sec)
+                        hist.append(now_sec)
+                        self._voteskip_solo_history[user_id] = hist
+                        skip_event_msg = "Соло-пропуск: перемикаємось на наступний трек"
+                    else:
+                        if self.voteskip_cooldown_sec > 0:
+                            self._voteskip_cooldown_until = now_sec + self.voteskip_cooldown_sec
+                        skip_event_msg = "Слухачі проголосували за пропуск — перемикаємось далі"
+                    skipped_tid = str(cur["id"]) if cur and cur.get("id") else ""
+                    if skipped_tid:
+                        skip_cd = max(self.cooldown_seconds * 2, 1800)
+                        prev = self._cooldowns.get(skipped_tid) or {}
+                        self._cooldowns[skipped_tid] = {
+                            "played_at": float(prev.get("played_at") or now_sec),
+                            "expires_at": max(float(prev.get("expires_at") or 0.0), now_sec + skip_cd),
+                            "custom": False,
+                        }
+                    self._voteskip_voters.clear()
+                    self._voteskip_track_key = None
+
+        if skipped:
+            await self.broadcast_event(skip_event_msg)
+            await self.play_next()
+            return {"skipped": True, "voted": True, "solo": is_solo_skip}
+        await self.broadcast_state()
+        return {"skipped": False, "voted": voted, "solo": False}
 
     async def set_active_playlist(
         self,
@@ -1217,6 +1493,7 @@ class RadioEngine:
     def _clear_upcoming(self) -> None:
         self._upcoming_track_id = None
         self._upcoming_preview = None
+        self._upcoming_pick_reason = None
 
     @staticmethod
     def _build_upcoming_preview(serialized: dict[str, Any], *, from_queue: bool) -> dict[str, Any]:
@@ -1238,14 +1515,17 @@ class RadioEngine:
         *,
         advance_cursor: bool,
         check=None,
+        reason_out: dict[str, Any] | None = None,
     ) -> tuple[Track | None, bool]:
-        """Pick next playable track from active broadcast playlist or random catalog pool."""
+        """Pick next playable track from active broadcast playlist, Smart Mix, or random catalog pool."""
         pool_by_id = {t.id: t for t in pool}
         current_id = self.current["id"] if self.current else None
         recent_ids = set(self.get_cooldown_track_ids())
         recent_anime_ids = set(self.get_anime_cooldown_map().keys())
         catalog_mutated = False
         chosen_track: Track | None = None
+        if reason_out is not None:
+            reason_out.clear()
 
         playlist_ordered_ids: list[str] = []
         if self.active_playlist_id:
@@ -1270,6 +1550,28 @@ class RadioEngine:
                 self._playlist_cursor_track_id = None
                 self._save_persisted_settings()
 
+        smart_meta_index = None
+        smart_profile = None
+        night_is_active = False
+        if not playlist_ordered_ids:
+            night_state = self.get_night_mode_state()
+            night_is_active = bool(night_state["isNight"])
+            if self.auto_mix_mode == "smart_mix":
+                listening_uids = {
+                    str(meta["userId"])
+                    for meta in self._clients.values()
+                    if meta.get("listening") and meta.get("userId")
+                }
+                if listening_uids:
+                    try:
+                        smart_meta_index, smart_profile = await smart_mix_cache.get_room_profile(
+                            session, listening_uids, self.catalog_version
+                        )
+                    except Exception:
+                        logger.exception("Smart Mix profile load failed; falling back to random")
+                        smart_meta_index = None
+                        smart_profile = None
+
         if check:
             await session.close()
         if playlist_ordered_ids and self.active_playlist_mode == "sequential":
@@ -1291,20 +1593,31 @@ class RadioEngine:
                     break
         else:
             source_ids = playlist_ordered_ids if playlist_ordered_ids else list(pool_by_id.keys())
-            if not playlist_ordered_ids:
-                night_state = self.get_night_mode_state()
-                if night_state["isNight"]:
-                    calm_ids = [tid for tid in source_ids if pool_by_id[tid].mood == "calm"]
-                    if len(calm_ids) >= 3:
-                        source_ids = calm_ids
-                    else:
-                        soft_ids = [
-                            tid
-                            for tid in source_ids
-                            if pool_by_id[tid].mood in {"calm", "balanced"}
-                        ]
-                        if soft_ids:
-                            source_ids = soft_ids
+            if not playlist_ordered_ids and night_is_active:
+                calm_ids = [tid for tid in source_ids if pool_by_id[tid].mood == "calm"]
+                if len(calm_ids) >= 3:
+                    source_ids = calm_ids
+                else:
+                    soft_ids = [
+                        tid
+                        for tid in source_ids
+                        if pool_by_id[tid].mood in {"calm", "balanced"}
+                    ]
+                    if soft_ids:
+                        source_ids = soft_ids
+            scored_smart = None
+            if (
+                not playlist_ordered_ids
+                and smart_meta_index is not None
+                and smart_profile is not None
+                and not smart_profile.is_empty
+            ):
+                scored_smart = score_candidates(
+                    source_ids,
+                    smart_meta_index,
+                    smart_profile,
+                    night_is_active=night_is_active,
+                )
             tried: set[str] = set()
             for _ in range(min(8, len(source_ids))):
                 remaining = [tid for tid in source_ids if tid not in tried]
@@ -1313,7 +1626,23 @@ class RadioEngine:
                     for tid in remaining
                     if tid not in recent_ids and pool_by_id[tid].anime_id not in recent_anime_ids
                 ]
-                if fresh_anime_pool:
+                chosen_reason: dict[str, Any] | None = None
+                if scored_smart:
+                    allowed_ids = set(fresh_anime_pool) if fresh_anime_pool else {
+                        tid for tid in remaining if tid not in recent_ids
+                    }
+                    if not allowed_ids:
+                        allowed_ids = {tid for tid in remaining if tid != current_id} or set(remaining)
+                    eligible_scored = [c for c in scored_smart if c.track_id in allowed_ids]
+                    smart_pick = pick_smart_candidate(
+                        eligible_scored,
+                        listener_count=smart_profile.listener_count,
+                        exploration=self.smart_mix_exploration,
+                        night_is_active=night_is_active,
+                    )
+                    candidate_id = smart_pick.track_id if smart_pick else None
+                    chosen_reason = smart_pick.reason if smart_pick else None
+                elif fresh_anime_pool:
                     candidate_id = select_random_track_id(fresh_anime_pool, set(), current_id)
                 else:
                     candidate_id = select_random_track_id(remaining, recent_ids, current_id)
@@ -1326,6 +1655,8 @@ class RadioEngine:
                     catalog_mutated = True
                 if ok:
                     chosen_track = candidate
+                    if reason_out is not None and chosen_reason and self.smart_mix_show_reason:
+                        reason_out["value"] = chosen_reason
                     if advance_cursor and playlist_ordered_ids:
                         self._playlist_cursor_track_id = candidate.id
                     break
@@ -1349,12 +1680,14 @@ class RadioEngine:
 
         return chosen_track, catalog_mutated
 
-    async def _prepare_transition(self, *, prefetch=False):
+    async def _prepare_transition(self, *, prefetch=False, pick_reason_out: dict[str, Any] | None = None):
         async with self._session_factory() as session:
             queue = await self._load_sorted_queue(session)
             pool = await self._load_playable_pool(session)
         attempts = {}
         selected = None
+        if pick_reason_out is not None:
+            pick_reason_out.clear()
 
         async def check(candidate):
             tid = candidate.id
@@ -1372,11 +1705,18 @@ class RadioEngine:
                 if self._upcoming_track_id and not prefetch:
                     upcoming = next((t for t in pool if t.id == self._upcoming_track_id), None)
                     if upcoming and (await check(upcoming))[0]:
+                        if pick_reason_out is not None and self._upcoming_pick_reason:
+                            pick_reason_out["value"] = self._upcoming_pick_reason
                         return attempts, upcoming.id
                 if pool:
                     async with self._session_factory() as session:
                         selected, _ = await self._pick_auto_next_track(
-                            session, pool, advance_cursor=False, check=check)
+                            session,
+                            pool,
+                            advance_cursor=False,
+                            check=check,
+                            reason_out=pick_reason_out,
+                        )
         except TimeoutError:
             logger.warning("Playback selection timed out")
         return attempts, selected.id if selected else None
@@ -1385,7 +1725,8 @@ class RadioEngine:
         current = self.current
         if not current or self.broadcast_paused:
             return
-        attempts, tid = await self._prepare_transition(prefetch=True)
+        reason_out: dict[str, Any] = {}
+        attempts, tid = await self._prepare_transition(prefetch=True, pick_reason_out=reason_out)
         if not tid or isinstance(tid, tuple):
             return
         async with self._lock, self._session_factory() as session:
@@ -1401,6 +1742,7 @@ class RadioEngine:
                 self.invalidate_catalog(rebuild_pool=probe.missing)
             await session.commit()
             self._upcoming_track_id = tid
+            self._upcoming_pick_reason = reason_out.get("value")
             self._upcoming_preview = self._build_upcoming_preview(probe.serialize(track), from_queue=False)
         await self.broadcast_state()
 
@@ -1428,24 +1770,43 @@ class RadioEngine:
             # A vote may change the winner during extraction. Re-read the queue under
             # the mutation lock and retry only if the new winner was not probed.
             for _ in range(3):
-                config = (self.active_playlist_id, self.active_playlist_mode, self.catalog_version)
-                attempts, selected = await self._prepare_transition()
+                config = (
+                    self.active_playlist_id,
+                    self.active_playlist_mode,
+                    self.catalog_version,
+                    self.auto_mix_mode,
+                )
+                reason_out: dict[str, Any] = {}
+                attempts, selected = await self._prepare_transition(pick_reason_out=reason_out)
                 if self.current is not previous:
                     return
-                if await self._commit_transition(attempts, selected, config) is not False:
+                if (
+                    await self._commit_transition(
+                        attempts,
+                        selected,
+                        config,
+                        pick_reason=reason_out.get("value"),
+                    )
+                    is not False
+                ):
                     self.metrics["changes"].append(time.monotonic() - started)
                     self.failures += sum(1 for p in attempts.values() if not p or not p.source)
                     return
             if self._started and not self.broadcast_paused:
                 self._schedule_retry_timer(1)
 
-    async def _commit_transition(self, attempts, selected, config):
+    async def _commit_transition(self, attempts, selected, config, *, pick_reason: dict[str, Any] | None = None):
         broadcast_needed = False
         deleted_order_msg_ids = []
         async with self._lock:
             if self.broadcast_paused:
                 return
-            if config != (self.active_playlist_id, self.active_playlist_mode, self.catalog_version):
+            if config != (
+                self.active_playlist_id,
+                self.active_playlist_mode,
+                self.catalog_version,
+                self.auto_mix_mode,
+            ):
                 return False
             async with self._session_factory() as session:
                 pool = await self._load_playable_pool(session)
@@ -1526,6 +1887,7 @@ class RadioEngine:
                         "requestedByAvatar": requested_by_avatar,
                         "target": target,
                         "message": message,
+                        "pickReason": pick_reason if chosen_queue_item is None else None,
                         "streamRevision": now_ms,
                     }
                     if self.cooldown_seconds > 0:
@@ -2278,6 +2640,8 @@ class RadioEngine:
         if self.current is not None:
             elapsed = max(0.0, (now_ms - int(self.current["startedAt"])) / 1000.0)
             current_out = {k: v for k, v in self.current.items() if k not in ("playLogId", "meterId")}
+            if not self.smart_mix_show_reason:
+                current_out.pop("pickReason", None)
             current_out["elapsed"] = round(elapsed, 2)
 
         async with self._session_factory() as session:
@@ -2327,6 +2691,9 @@ class RadioEngine:
 
         cooldown_map = self.get_cooldown_map(now_ms / 1000.0)
         anime_cooldown_map = self.get_anime_cooldown_map(now_ms / 1000.0)
+        voteskip_base, voteskip_voters, voteskip_personalizer = self._build_voteskip_base_and_personalizer(
+            now_ms / 1000.0
+        )
         upcoming_out: dict[str, Any] | None = None
         if not self.broadcast_paused and current_out is not None:
             if queue_out:
@@ -2354,8 +2721,12 @@ class RadioEngine:
             "listenersCount": self.listeners_count,
             "activePlaylist": self._active_playlist_info,
             "nightMode": self.get_night_mode_state(),
+            "smartMix": self.get_smart_mix_config(),
+            "voteSkip": voteskip_base,
             "liveReactions": self.build_live_reactions_payload(),
         }
+        snapshot.voteskip_voters = voteskip_voters
+        snapshot.voteskip_personalizer = voteskip_personalizer
         raw_reactions: dict[str, set[str]] = getattr(self, "_live_track_reactions", {})
         if raw_reactions:
             snapshot.reactions_by_emoji = {
@@ -3149,12 +3520,67 @@ class RadioEngine:
         if user_id:
             await self.broadcast_presence(user_id)
 
+    async def authenticate_ws(self, ws: WebSocket, token: str) -> bool:
+        """Upgrade an already-open WebSocket connection using a first-frame session token."""
+        meta = self._clients.get(ws)
+        if not meta or not token:
+            return False
+        payload = decode_session_token(str(token).strip())
+        if not payload:
+            await self._send_ws(ws, {"type": "error", "message": "Недійсний токен сесії"})
+            return False
+
+        user_id = str(payload["uid"]) if payload.get("uid") else None
+        is_admin = bool(payload.get("role") == "admin")
+        username: str | None = None
+        avatar: str | None = None
+        role = "admin" if is_admin else "guest"
+
+        if user_id:
+            async with self._session_factory() as session:
+                user_row = await session.get(User, user_id)
+                if user_row is None:
+                    await self._send_ws(ws, {"type": "error", "message": "Користувача не знайдено"})
+                    return False
+                username = user_row.username
+                avatar = user_row.avatar
+                role = user_row.role or "user"
+                is_admin = bool(is_admin or role == "admin")
+
+        old_uid = meta.get("userId")
+        if user_id:
+            meta["userId"] = user_id
+            meta["guestId"] = None
+            meta["username"] = username
+            meta["nick"] = username or meta.get("nick") or ""
+            meta["avatar"] = avatar
+            meta["avatarHue"] = None
+        meta["isAdmin"] = is_admin
+        meta["role"] = role
+        self._hearing.sync(self._clients.values(), self.current)
+
+        history = await self.get_chat_history_payload(
+            client_id=meta["clientId"],
+            user_id=meta.get("userId"),
+            guest_id=meta.get("guestId"),
+        )
+        await self._send_ws(ws, history)
+        await self.broadcast_state()
+        await self.broadcast_room_users()
+        if user_id:
+            await self.broadcast_presence(user_id)
+        if old_uid and old_uid != user_id:
+            await self.broadcast_presence(old_uid)
+        return True
+
     async def unregister_ws(self, ws: WebSocket) -> None:
         meta = self._clients.pop(ws, None)
         self._hearing.sync(self._clients.values(), self.current)
         if meta is None and ws not in self._evicted_users:
             return
         uid = meta.get("userId") if meta is not None else self._evicted_users.pop(ws)
+        if uid and uid not in self._eligible_voteskip_user_ids():
+            self._voteskip_voters.discard(str(uid))
         if uid and self.get_user_presence(uid) == "offline":
             try:
                 async with self._session_factory() as session:
@@ -3316,6 +3742,9 @@ class RadioEngine:
 
         msg_type = str(raw.get("type") or "").strip()
         try:
+            if msg_type == "auth":
+                await self.authenticate_ws(ws, str(raw.get("token") or ""))
+                return
             if msg_type == "resync":
                 history = await self.get_chat_history_payload(client_id=client_id, user_id=user_id,
                                                               guest_id=meta.get("guestId"))
@@ -3368,9 +3797,12 @@ class RadioEngine:
                                 await session.commit()
                         except Exception as exc:
                             logger.debug("Failed to record mid-track listen: %s", exc)
+                    if user_id and not new_listening and user_id not in self._eligible_voteskip_user_ids():
+                        self._voteskip_voters.discard(str(user_id))
                     await self.broadcast_room_users()
                     if user_id:
                         await self.broadcast_presence(user_id)
+                        await self.broadcast_state()
             elif msg_type == "chat_identify":
                 if not user_id:
                     try:
@@ -3418,6 +3850,10 @@ class RadioEngine:
                     emoji=str(raw.get("emoji") or ""),
                     nick=str(meta.get("nick") or ""),
                 )
+            elif msg_type == "voteskip_toggle":
+                if not rate_limiter.check(f"ws:voteskip:{client_id}", 1, 1.2):
+                    raise RadioError("Занадто часто. Зачекайте секунду.")
+                await self.toggle_voteskip(user_id=user_id)
             elif msg_type == "ping":
                 await self._send_ws(ws, {"type": "pong", "serverTime": int(time.time() * 1000)})
             else:

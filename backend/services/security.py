@@ -6,10 +6,11 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import re
 import secrets
 import time
-from collections import defaultdict, deque
+from collections import deque
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
@@ -18,6 +19,7 @@ from fastapi import HTTPException, Request, WebSocket, status
 
 from backend.config import settings
 
+logger = logging.getLogger(__name__)
 SESSION_COOKIE_NAME = "sakuradio_session"
 CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 SAFE_FILENAME_RE = re.compile(r"[^\w.\-\u0400-\u04FF ()\[\]]+", re.UNICODE)
@@ -209,6 +211,7 @@ def extract_session(conn: Request | WebSocket) -> tuple[dict[str, Any] | None, s
     if query_token:
         payload = decode_session_token(query_token.strip())
         if payload:
+            logger.debug("Deprecated WebSocket query-parameter token auth used; prefer cookie or auth frame")
             return payload, "bearer"
 
     return None, "none"
@@ -378,25 +381,47 @@ def clean_optional_str(raw: str | None, max_len: int) -> str | None:
 
 
 class SlidingWindowRateLimiter:
-    """In-memory sliding window rate limiter keyed by clientId or IP."""
+    """In-memory sliding window rate limiter keyed by clientId or IP with periodic TTL sweeps."""
 
     def __init__(self) -> None:
-        self._buckets: dict[str, deque[float]] = defaultdict(deque)
+        self._buckets: dict[str, tuple[deque[float], float]] = {}
+        self._last_sweep: float = 0.0
+
+    def _sweep(self, now: float) -> None:
+        self._last_sweep = now
+        stale_keys = [
+            k
+            for k, (q, win) in self._buckets.items()
+            if not q or (now - q[-1]) >= win
+        ]
+        for k in stale_keys:
+            self._buckets.pop(k, None)
 
     def check(self, key: str, limit: int, window_seconds: float) -> bool:
         now = time.monotonic()
-        bucket = self._buckets[key]
+        if (now - self._last_sweep) >= 60.0 or len(self._buckets) > 1000:
+            self._sweep(now)
+
+        entry = self._buckets.get(key)
+        if entry is None:
+            if limit <= 0:
+                return False
+            self._buckets[key] = (deque([now]), window_seconds)
+            return True
+
+        bucket, prev_window = entry
+        eff_window = max(prev_window, window_seconds) if window_seconds != prev_window else window_seconds
         cutoff = now - window_seconds
         while bucket and bucket[0] < cutoff:
             bucket.popleft()
         if len(bucket) >= limit:
+            if not bucket:
+                self._buckets.pop(key, None)
+            else:
+                self._buckets[key] = (bucket, eff_window)
             return False
         bucket.append(now)
-        # Opportunistic cleanup to keep memory bounded
-        if len(self._buckets) > 4000:
-            stale_keys = [k for k, q in self._buckets.items() if not q or q[-1] < cutoff]
-            for k in stale_keys[:1000]:
-                self._buckets.pop(k, None)
+        self._buckets[key] = (bucket, eff_window)
         return True
 
     def enforce(self, key: str, limit: int, window_seconds: float, message: str | None = None) -> None:
@@ -408,6 +433,7 @@ class SlidingWindowRateLimiter:
 
     def reset(self) -> None:
         self._buckets.clear()
+        self._last_sweep = 0.0
 
 
 rate_limiter = SlidingWindowRateLimiter()
