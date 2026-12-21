@@ -226,7 +226,7 @@ class LiveStreamHub:
         cur = self._radio_engine.current
         if paused or not cur or not cur.get("id"):
             return (True, None, None)
-        return (False, str(cur["id"]), int(cur.get("startedAt") or 0))
+        return (False, str(cur["id"]), int(cur.get("streamRevision") or cur.get("startedAt") or 0))
 
     def notify_state_changed(self) -> None:
         """Called by RadioEngine on state broadcast; only interrupts decoder when track/pause actually changes."""
@@ -415,19 +415,30 @@ class LiveStreamHub:
             if not track or getattr(track, "is_banned", False):
                 return None
 
-            if track.audio_file_id and track.audio_file:
+            current = getattr(self._radio_engine, "current", None) or {}
+            selected = current if current.get("id") == track_id else {}
+            if track.audio_file_id and track.audio_file and selected.get("audioSource") in (None, "local"):
                 path = audio_file_disk_path(track.audio_file)
                 if path.exists():
                     return str(path), {}
 
             video_id = track.ytm_video_id or extract_video_id(track.link_youtube_music)
+            if selected.get("audioSource") == "anisongdb":
+                video_id = None
+            elif selected.get("ytmVideoId"):
+                video_id = selected["ytmVideoId"]
+            await session.close()
             tried_ytm = False
-            if video_id and track.ytm_status != "not_found":
+            if video_id and (track.ytm_status != "not_found" or selected.get("ytmVideoId")):
                 tried_ytm = True
                 info = await ytm_service.extract_stream_info(video_id)
                 if info and info.get("url"):
                     return str(info["url"]), dict(info.get("headers") or {})
 
+            if tried_ytm and selected.get("ytmVideoId") and hasattr(self._radio_engine, "failover"):
+                await self._radio_engine.failover(current, video_id)
+                if self._radio_engine.current is not current:
+                    return None
             if track.tv_audio:
                 return (
                     f"{AMQ_CDN_PRIMARY}/{track.tv_audio}",

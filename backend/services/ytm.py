@@ -13,10 +13,12 @@ from collections import OrderedDict
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+import httpx
 import yt_dlp
 from ytmusicapi import YTMusic
 
 from backend.services.audio_meta import normalize_playable_duration
+from backend.services.resilience import protected, shared
 from backend.services.theme_sources import person_names_match
 
 logger = logging.getLogger(__name__)
@@ -684,9 +686,14 @@ class YTMService:
         *,
         raise_on_error: bool = False,
     ) -> list[dict[str, Any]]:
-        return await asyncio.to_thread(
-            self._search_sync, query_str, search_filter, limit, raise_on_error=raise_on_error
-        )
+        try:
+            return await protected("YTM", lambda: asyncio.to_thread(
+                self._search_sync, query_str, search_filter, limit, raise_on_error=True),
+                is_ok=lambda _: True)
+        except (httpx.ConnectError, YTMTransientError) as exc:
+            if raise_on_error:
+                raise YTMTransientError(str(exc)) from exc
+            return []
 
     async def search_albums(self, query_str: str, limit: int = 8) -> list[dict[str, Any]]:
         return await asyncio.to_thread(self._search_albums_sync, query_str, limit)
@@ -695,7 +702,17 @@ class YTMService:
         return await asyncio.to_thread(self._get_album_tracks_sync, browse_id)
 
     async def extract_stream_info(self, video_id: str, *, force: bool = False) -> dict[str, Any] | None:
-        return await asyncio.to_thread(self._extract_stream_sync, video_id, force=force)
+        if not force and (cached := self._stream_cache.get(video_id)) and time.time() - cached['ts'] < STREAM_TTL_SEC:
+            return cached
+
+        async def fetch():
+            try:
+                return await protected("YTM", lambda: asyncio.to_thread(
+                    self._extract_stream_sync, video_id, force=force))
+            except httpx.ConnectError:
+                return None
+
+        return await shared((self, video_id, force), fetch)
 
     async def extract_video_stream_info(self, video_id: str, *, force: bool = False) -> dict[str, Any] | None:
         entry = await self.extract_stream_info(video_id, force=force)
@@ -996,9 +1013,9 @@ class YTMService:
 
         if candidate is None and queries:
             try:
-                raw_fb = await asyncio.to_thread(
+                raw_fb = await protected("YTM", lambda: asyncio.to_thread(
                     self._ytdlp_search_first_sync, queries[0], raise_on_error=True
-                )
+                ), is_ok=lambda _: True)
                 if raw_fb is not None and raw_fb.get("id") not in excluded:
                     picked, sc = pick_best_ytm_candidate(
                         [raw_fb],
@@ -1009,7 +1026,7 @@ class YTMService:
                     if picked is not None:
                         candidate = picked
                         best_score = sc
-            except YTMTransientError:
+            except (YTMTransientError, httpx.ConnectError):
                 had_transient_error = True
 
         if candidate is None and had_transient_error:

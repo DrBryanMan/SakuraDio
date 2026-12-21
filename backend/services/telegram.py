@@ -27,6 +27,7 @@ _TELEGRAM_QUEUE_SIZE = 200
 _LINK_PREFIX = "link_"
 
 NOTIFICATION_KIND_EMOJI: dict[str, str] = {
+    "discovery": "🌱",
     "order_playing": "🎵",
     "order_next": "⏳",
     "dedication": "💌",
@@ -39,6 +40,7 @@ NOTIFICATION_KIND_EMOJI: dict[str, str] = {
 
 NOTIFICATION_CHANNELS: tuple[str, ...] = ("local", "browser", "telegram")
 ORDERED_NOTIFICATION_KINDS: tuple[str, ...] = (
+    "discovery",
     "order_playing",
     "order_next",
     "dedication",

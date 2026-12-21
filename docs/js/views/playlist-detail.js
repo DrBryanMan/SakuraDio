@@ -488,17 +488,18 @@ export function mountPlaylistDetailView(container, playlistId) {
       }
     };
 
-    const heroOverflowSpecs = [
-      playlist.isPublic
-        ? {
-            icon: "share",
-            label: "Скопіювати посилання",
-            title: "Скопіювати посилання",
-            btnClass: "btn subtle icon-only",
-            iconOnly: true,
-            onClick: () => copyPlaylistLink(playlist.id),
-          }
-        : null,
+    const shareLinkSpec = playlist.isPublic
+      ? {
+          icon: "share",
+          label: "Скопіювати посилання",
+          title: "Скопіювати посилання",
+          btnClass: "btn subtle icon-only",
+          iconOnly: true,
+          onClick: () => copyPlaylistLink(playlist.id),
+        }
+      : null;
+
+    const manageSpecs = [
       canClone && playlist.isPublic
         ? {
             icon: "copy",
@@ -566,6 +567,8 @@ export function mountPlaylistDetailView(container, playlistId) {
           }
         : null,
     ].filter(Boolean);
+
+    const heroOverflowSpecs = [shareLinkSpec, ...manageSpecs].filter(Boolean);
 
     const useHeroOverflowSheet = heroOverflowSpecs.length >= 2;
     const renderOverflowSpecBtn = (spec, extraClass = "") =>
@@ -715,81 +718,87 @@ export function mountPlaylistDetailView(container, playlistId) {
             { class: "pl-hero-actions" },
             h(
               "div",
-              { class: "pl-hero-actions-primary" },
-              canPersonalStream
-                ? h(
-                    "button",
-                    {
-                      type: "button",
-                      class: "btn accent pl-hero-play-btn",
-                      disabled: !tracks.length,
-                      title: "Слухати плейлист в особистому потоці без черг (Blossom Lotus)",
-                      onclick: () => playPersonalPlaylist(playlist, { shuffle: false }),
-                    },
-                    icon("headphones", "sm"),
-                    "Слухати плейлист",
-                  )
-                : orderRandomBtn,
-              canPersonalStream
-                ? h(
-                    "button",
-                    {
-                      type: "button",
-                      class: "btn pl-hero-shuffle-btn",
-                      disabled: !tracks.length,
-                      title: "Запустити плейлист у перемішаному порядку в особистому потоці",
-                      "aria-label": "Перемішати плейлист",
-                      onclick: () => playPersonalPlaylist(playlist, { shuffle: true }),
-                    },
-                    icon("shuffle", "sm"),
-                    h("span", { class: "pl-hero-btn-label" }, "Перемішати"),
-                  )
-                : null,
+              { class: "pl-hero-actions-row" },
+              h(
+                "div",
+                { class: "pl-hero-actions-primary" },
+                canPersonalStream
+                  ? h(
+                      "button",
+                      {
+                        type: "button",
+                        class: "btn accent pl-hero-play-btn",
+                        disabled: !tracks.length,
+                        title: "Слухати плейлист в особистому потоці без черг (Blossom Lotus)",
+                        onclick: () => playPersonalPlaylist(playlist, { shuffle: false }),
+                      },
+                      icon("headphones", "sm"),
+                      "Слухати плейлист",
+                    )
+                  : orderRandomBtn,
+                canPersonalStream
+                  ? h(
+                      "button",
+                      {
+                        type: "button",
+                        class: "btn pl-hero-shuffle-btn",
+                        disabled: !tracks.length,
+                        title: "Запустити плейлист у перемішаному порядку в особистому потоці",
+                        "aria-label": "Перемішати плейлист",
+                        onclick: () => playPersonalPlaylist(playlist, { shuffle: true }),
+                      },
+                      icon("shuffle", "sm"),
+                      h("span", { class: "pl-hero-btn-label" }, "Перемішати"),
+                    )
+                  : null,
+              ),
+              h(
+                "div",
+                { class: "pl-hero-actions-secondary" },
+                canPersonalStream ? orderRandomBtn : null,
+                likeBtn,
+                playlist.isPublic
+                  ? h(
+                      "button",
+                      {
+                        type: "button",
+                        class: "btn pl-hero-chat-btn",
+                        title: "Надіслати картку плейлиста в чат кімнати",
+                        "aria-label": "Надіслати плейлист у чат",
+                        onclick: () => openSharePlaylistToChatDialog(playlist),
+                      },
+                      icon("chat", "sm"),
+                      h("span", { class: "pl-hero-btn-label" }, "У чат"),
+                    )
+                  : null,
+                shareLinkSpec ? renderOverflowSpecBtn(shareLinkSpec, useHeroOverflowSheet ? "pl-hero-desktop-only" : "") : null,
+                useHeroOverflowSheet
+                  ? h(
+                      "button",
+                      {
+                        type: "button",
+                        class: "btn icon-only pl-hero-more-btn",
+                        title: "Ще дії з плейлистом",
+                        "aria-label": "Ще дії з плейлистом",
+                        onclick: () =>
+                          openActionSheetDialog({
+                            title: playlist.title,
+                            subtitle: "Дії з плейлистом",
+                            items: heroOverflowSpecs,
+                          }),
+                      },
+                      icon("more", "sm"),
+                    )
+                  : null,
+              ),
             ),
-            h(
-              "div",
-              { class: "pl-hero-actions-secondary" },
-              canPersonalStream ? orderRandomBtn : null,
-              likeBtn,
-              playlist.isPublic
-                ? h(
-                    "button",
-                    {
-                      type: "button",
-                      class: "btn pl-hero-chat-btn",
-                      title: "Надіслати картку плейлиста в чат кімнати",
-                      "aria-label": "Надіслати плейлист у чат",
-                      onclick: () => openSharePlaylistToChatDialog(playlist),
-                    },
-                    icon("chat", "sm"),
-                    h("span", { class: "pl-hero-btn-label" }, "У чат"),
-                  )
-                : null,
-              !useHeroOverflowSheet && heroOverflowSpecs.length === 1
-                ? renderOverflowSpecBtn(heroOverflowSpecs[0])
-                : null,
-              useHeroOverflowSheet
-                ? h(
-                    "button",
-                    {
-                      type: "button",
-                      class: "btn icon-only pl-hero-more-btn",
-                      title: "Ще дії з плейлистом",
-                      "aria-label": "Ще дії з плейлистом",
-                      onclick: () =>
-                        openActionSheetDialog({
-                          title: playlist.title,
-                          subtitle: "Дії з плейлистом",
-                          items: heroOverflowSpecs,
-                        }),
-                    },
-                    icon("more", "sm"),
-                  )
-                : null,
-            ),
-            ...(useHeroOverflowSheet
-              ? heroOverflowSpecs.map((spec) => renderOverflowSpecBtn(spec, "pl-hero-desktop-only"))
-              : []),
+            manageSpecs.length
+              ? h(
+                  "div",
+                  { class: `pl-hero-actions-row is-manage${useHeroOverflowSheet ? " pl-hero-desktop-only" : ""}` },
+                  ...manageSpecs.map((spec) => renderOverflowSpecBtn(spec)),
+                )
+              : null,
           ),
         ),
       ),

@@ -3,10 +3,11 @@
 import { debounce, h, icon } from "../core/dom.js";
 import { fetchPlaylistDetailApi, fetchPlaylistsApi, togglePlaylistLikeApi } from "../core/api.js";
 import { playPersonalPlaylist } from "../core/audio.js";
-import { formatTotalDuration } from "../core/playlist-logic.js";
-import { hasPersonalStreamAccess, isPlaylistLiked, store, subscribe } from "../core/store.js";
+import { formatTotalDuration, pickRandomAvailablePlaylistTrack } from "../core/playlist-logic.js";
+import { getServerNowMs, hasPersonalStreamAccess, isPlaylistLiked, store, subscribe } from "../core/store.js";
 import { navigate, playlistRoute, routeHref } from "../core/router.js";
 import { createUserMentionEl, openAuthDialog } from "../components/auth-dialog.js";
+import { quickOrderTrack } from "../components/order-dialog.js";
 import {
   createPlaylistCoverEl,
   openPlaylistFormDialog,
@@ -109,6 +110,46 @@ export function createPlaylistCardEl(pl, { onChanged = null, viewMode = "compact
       )
     : null;
 
+  const triggerRandomOrder = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await fetchPlaylistDetailApi(pl.id);
+      const tracks = res?.item?.tracks || [];
+      if (!tracks.length) {
+        showToast("У цьому плейлисті ще немає треків", "info");
+        return;
+      }
+      const { track } = pickRandomAvailablePlaylistTrack(tracks, store.radio, getServerNowMs());
+      if (!track) {
+        showToast("Зараз немає доступних для замовлення треків у цьому плейлисті (кулдаун, черга або у вас вже є голос)", "info", 4200);
+        return;
+      }
+      quickOrderTrack(track);
+    } catch (err) {
+      showToast(err.message || "Не вдалося замовити трек із плейлиста", "err");
+    } finally {
+      if (btn.isConnected) btn.disabled = false;
+    }
+  };
+
+  const randomOrderBtn =
+    tracksCount > 0
+      ? h(
+          "button",
+          {
+            type: "button",
+            class: "btn subtle sm icon-only pl-random-order-btn",
+            title: "Замовити випадковий трек із плейлиста",
+            "aria-label": `Замовити випадковий трек із «${pl.title}»`,
+            onclick: triggerRandomOrder,
+          },
+          icon("musicPlus", "sm"),
+        )
+      : null;
+
   const openPlaylist = (e) => {
     e.preventDefault();
     navigate(playlistRoute(pl.id));
@@ -189,6 +230,7 @@ export function createPlaylistCardEl(pl, { onChanged = null, viewMode = "compact
         "div",
         { class: "pl-card-list-actions" },
         personalPlayBtn,
+        randomOrderBtn,
         likeBtn,
         h("span", { class: "pl-card-chev", "aria-hidden": "true" }, icon("chevronRight", "sm")),
       ),
@@ -244,7 +286,7 @@ export function createPlaylistCardEl(pl, { onChanged = null, viewMode = "compact
           "div",
           { class: "pl-card-foot" },
           authorEl ? h("span", { class: "pl-card-author truncate" }, authorEl) : h("span"),
-          likeBtn,
+          h("div", { class: "row-actions" }, randomOrderBtn, likeBtn),
         ),
       ),
     );
@@ -286,7 +328,7 @@ export function createPlaylistCardEl(pl, { onChanged = null, viewMode = "compact
           authorEl ? h("span", { class: "pl-card-dot", "aria-hidden": "true" }, " · ") : null,
           h("span", { class: "pl-card-stats num" }, statsText),
         ),
-        h("div", { class: "row-actions" }, personalPlayBtn, likeBtn),
+        h("div", { class: "row-actions" }, personalPlayBtn, randomOrderBtn, likeBtn),
       ),
     ),
   );

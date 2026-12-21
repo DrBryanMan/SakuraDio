@@ -777,6 +777,21 @@ async function loadAndPlayPersonalTrack(track, { startAt = 0, autoplay = true, f
 }
 
 const LS_ACTIVE_STREAM = "sakuradio:active-stream";
+const LS_PERSONAL_AUTO_REMOVE = "sakuradio:personal-auto-remove";
+
+function loadSavedAutoRemovePlayed() {
+  try {
+    return localStorage.getItem(LS_PERSONAL_AUTO_REMOVE) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveAutoRemovePlayed(enabled) {
+  try {
+    localStorage.setItem(LS_PERSONAL_AUTO_REMOVE, enabled ? "1" : "0");
+  } catch {}
+}
 
 function loadSavedStreamId() {
   try {
@@ -970,7 +985,42 @@ export async function togglePersonalPlayPause() {
 
 export function personalNext({ manual = true } = {}) {
   if (!isPersonalStreamActive()) return;
-  const nextIdx = resolveNextPersonalIndex(store.personal.tracks, store.personal.currentIndex, {
+  const oldTracks = store.personal.tracks || [];
+  const oldIdx = store.personal.currentIndex;
+
+  if (!manual && store.personal.autoRemovePlayed && store.personal.repeat !== "one" && oldIdx >= 0 && oldIdx < oldTracks.length) {
+    const rawNextIdx = resolveNextPersonalIndex(oldTracks, oldIdx, {
+      shuffle: store.personal.shuffle,
+      repeat: store.personal.repeat,
+      manual: false,
+    });
+    const nextTrackId = rawNextIdx >= 0 && rawNextIdx !== oldIdx ? oldTracks[rawNextIdx]?.id : null;
+    const { tracks } = removePersonalTrackAt(oldTracks, oldIdx, oldIdx);
+    store.personal.tracks = tracks;
+    if (!tracks.length || !nextTrackId) {
+      store.personal.currentIndex = tracks.length ? 0 : -1;
+      if (!tracks.length) store.personal.source = null;
+      loadGeneration += 1;
+      clearPendingLoad();
+      resetDeck(deckA);
+      resetDeck(deckB);
+      store.personal.playing = false;
+      store.personal.loading = false;
+      store.audio.listening = false;
+      store.audio.loading = false;
+      syncPersonalProgressFromDeck();
+      emit("personal");
+      emit("audio");
+      emit("progress");
+      return;
+    }
+    const newIdx = Math.max(0, tracks.findIndex((tr) => tr.id === nextTrackId));
+    store.personal.currentIndex = newIdx;
+    loadAndPlayPersonalTrack(tracks[newIdx]);
+    return;
+  }
+
+  const nextIdx = resolveNextPersonalIndex(oldTracks, oldIdx, {
     shuffle: store.personal.shuffle,
     repeat: store.personal.repeat,
     manual,
@@ -985,7 +1035,7 @@ export function personalNext({ manual = true } = {}) {
     return;
   }
   store.personal.currentIndex = nextIdx;
-  loadAndPlayPersonalTrack(store.personal.tracks[nextIdx]);
+  loadAndPlayPersonalTrack(oldTracks[nextIdx]);
 }
 
 export function personalPrev() {
@@ -1178,6 +1228,13 @@ export function cyclePersonalRepeat() {
   emit("personal");
 }
 
+export function togglePersonalAutoRemove() {
+  store.personal.autoRemovePlayed = !store.personal.autoRemovePlayed;
+  saveAutoRemovePlayed(store.personal.autoRemovePlayed);
+  emit("personal");
+  return store.personal.autoRemovePlayed;
+}
+
 export function startListening() {
   if (isPersonalStreamActive()) {
     togglePersonalPlayPause();
@@ -1292,6 +1349,7 @@ export function initAudioPlayer() {
   };
 
   subscribe("session", syncSavedStreamWithSession);
+  store.personal.autoRemovePlayed = loadSavedAutoRemovePlayed();
   syncSavedStreamWithSession();
 
   subscribe("radio", () => {

@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import json
+from pydantic import BaseModel, Field
 import math
 import sys
 import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from backend.db.database import get_session
-from backend.db.models import Anime, IgnoredAnime, IgnoredTrack, Track, TrackArtist
+from backend.services.import_jobs import describe, enqueue
+from backend.db.models import ImportJob, Anime, IgnoredAnime, IgnoredTrack, Track, TrackArtist
 from backend.schemas.api import (
     IgnoreAnimeBatchRequest,
     IgnoreAnimeRequest,
@@ -1329,6 +1332,8 @@ async def admin_ost_overview(
             page_raws = [lite["raw"] for lite in filtered[start : start + pageSize]]
 
         enriched = await enrich_hikka_raw_items(page_raws)
+        if onlyWithOst:
+            enriched = [it for it in enriched if int(it.get("themesCount") or 0) > 0]
     except Exception as exc:
         logger.warning("OST overview upstream fetch failed: %s", exc)
         raise HTTPException(
@@ -1608,3 +1613,65 @@ async def admin_unignore_track(
     if catalog_mutated:
         await radio_engine.on_catalog_changed(f"track unbanned {entry_id}")
     return {"ok": True, "kind": kind}
+
+
+class BackgroundBatch(BaseModel):
+    entries: list[dict] = Field(min_length=1, max_length=1000)
+    enrichHikka: bool = True
+
+
+class BackgroundMal(BaseModel):
+    malIds: list[int] = Field(min_length=1, max_length=1000)
+    importThemes: bool = True
+
+
+@router.post("/admin/imports", status_code=202)
+async def start_import(body: BackgroundBatch | BackgroundMal, session: AsyncSession = Depends(get_session)):
+    if isinstance(body, BackgroundMal):
+        ids = list(dict.fromkeys(mid for mid in body.malIds if mid > 0))
+        if not ids:
+            raise HTTPException(422, "Не вказані MAL ID")
+        return await enqueue(session, "mal", dict(items=ids, enrich=body.importThemes))
+    return await enqueue(session, "themes", dict(items=body.entries, enrich=body.enrichHikka))
+
+
+@router.get("/admin/imports")
+async def imports_list(session: AsyncSession = Depends(get_session)):
+    rows = await session.scalars(select(ImportJob).order_by(
+        ImportJob.state.in_(("queued", "running", "paused")).desc(), ImportJob.created_at.desc()).limit(50))
+    return [describe(job) for job in rows]
+
+
+@router.get("/admin/imports/{jid}")
+async def import_status(jid: str, summary: bool = False, session: AsyncSession = Depends(get_session)):
+    job = await session.get(ImportJob, jid)
+    if not job:
+        raise HTTPException(404, "Завдання не знайдено")
+    return describe(job, not summary)
+
+
+@router.post("/admin/imports/{jid}/{action}")
+async def control_import(jid: str, action: str, session: AsyncSession = Depends(get_session)):
+    job = await session.get(ImportJob, jid)
+    if not job:
+        raise HTTPException(404, "Завдання не знайдено")
+    if action == "retry" and job.state in ("cancelled", "done"):
+        payload = json.loads(job.payload)
+        payload["items"] = [payload["items"][i] for i, r in enumerate(json.loads(job.progress)) if "error" in r]
+        if not payload["items"]:
+            raise HTTPException(409, "Немає помилок для повтору")
+        return await enqueue(session, job.kind, payload)
+    states = {"pause": (("queued", "running"), "paused"), "cancel": (("queued", "running", "paused"), "cancelled"),
+              "resume": (("paused",), "queued")}
+    if action not in states:
+        raise HTTPException(400, "Невідома дія")
+    allowed, target = states[action]
+    result = await session.execute(update(ImportJob).where(ImportJob.id == jid, ImportJob.state.in_(allowed))
+                                   .values(state=target))
+    if not result.rowcount:
+        raise HTTPException(409, "Стан завдання вже змінився")
+    await session.commit()
+    await session.refresh(job)
+    if action in ("pause", "cancel"):
+        await radio_engine.on_catalog_changed("Import stopped")
+    return describe(job)

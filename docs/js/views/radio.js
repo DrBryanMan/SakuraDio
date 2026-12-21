@@ -42,6 +42,7 @@ import {
   resolveTvVideoUrl,
   savePreferredTvQuality,
 } from "../components/tv-video-modal.js";
+import { createRandomFavoriteButton } from "../components/random-favorite.js";
 import { openSearchModal } from "../components/search-modal.js";
 import { openChatModal } from "../components/chat-modal.js";
 import { chooseQueueVote, openOrderDialog } from "../components/order-dialog.js";
@@ -1355,6 +1356,7 @@ export function mountRadioView(container) {
         icon("musicPlus", "sm"),
         "Замовити трек",
       ),
+      createRandomFavoriteButton(),
     ];
     if (store.session.isAdmin) {
       const isPaused = Boolean(store.radio.broadcastPaused);

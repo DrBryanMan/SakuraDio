@@ -8,13 +8,13 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
-from fastapi.responses import PlainTextResponse
-from sqlalchemy import delete, or_, select
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from sqlalchemy import delete, or_, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from backend.db.database import get_session
-from backend.db.models import Anime, Artist, ArtistRelease, AudioFile, PromoCampaign, RewardLedger, Track, TrackArtist, User
+from backend.db.models import Anime, Artist, ArtistRelease, AudioCandidate, AudioFile, PromoCampaign, RewardLedger, Track, TrackArtist, User
 from backend.schemas.api import (
     ActivePlaylistRequest,
     AnimeHikkaCreateRequest,
@@ -88,7 +88,7 @@ from backend.services.proposals import (
 from backend.services.radio import radio_engine
 from backend.services.security import clean_optional_str, require_admin, validate_optional_url
 from backend.services.ytm import extract_video_id, ytm_service, ytm_watch_url
-from backend.services.rewards import add_ledger, grant_premium, premium_payload
+from backend.services.rewards import add_ledger, refund_tracks, grant_premium, premium_payload
 from backend.services.achievements import (
     CUSTOM_HANDLERS,
     METRIC_REGISTRY,
@@ -545,8 +545,10 @@ async def delete_anime(
     anime = await session.get(Anime, anime_id)
     if not anime:
         raise HTTPException(status_code=404, detail="Аніме не знайдено")
+    await refund_tracks(session, select(Track.id).where(Track.anime_id == anime.id))
     await session.delete(anime)
     await session.commit()
+    await radio_engine.notify_refunds(session)
     await radio_engine.on_catalog_changed(f"anime deleted {anime_id}")
     return {"ok": True}
 
@@ -667,8 +669,10 @@ async def delete_track(
     track = await session.get(Track, track_id)
     if not track:
         raise HTTPException(status_code=404, detail="Трек не знайдено")
+    await refund_tracks(session, [track.id])
     await session.delete(track)
     await session.commit()
+    await radio_engine.notify_refunds(session)
     await radio_engine.on_catalog_changed(f"track deleted {track_id}")
     return {"ok": True}
 
@@ -682,6 +686,7 @@ async def ban_catalog_track(
     reason = body.reason if body else None
     item = await ban_track_visible(session, track_id, reason=reason)
     await session.commit()
+    await radio_engine.notify_refunds(session)
     await radio_engine.on_catalog_changed(f"track banned {track_id}")
     return {"ok": True, "item": item}
 
@@ -1083,8 +1088,10 @@ async def delete_artist(
 
     # Remove artist from all tracks (preserving remaining artists)
     await session.execute(delete(TrackArtist).where(TrackArtist.artist_id == artist_id))
+    await refund_tracks(session, select(Track.id).join(ArtistRelease, Track.release_id == ArtistRelease.id).where(ArtistRelease.artist_id == artist.id))
     await session.delete(artist)
     await session.commit()
+    await radio_engine.notify_refunds(session)
     await radio_engine.on_catalog_changed(f"artist deleted {artist_id}")
     return {"ok": True}
 
@@ -1302,8 +1309,10 @@ async def delete_artist_release(
     release = await session.get(ArtistRelease, release_id)
     if not release:
         raise HTTPException(status_code=404, detail="Реліз не знайдено")
+    await refund_tracks(session, select(Track.id).where(Track.release_id == release.id))
     await session.delete(release)
     await session.commit()
+    await radio_engine.notify_refunds(session)
     await radio_engine.on_catalog_changed(f"release deleted {release_id}")
     return {"ok": True}
 
@@ -1906,3 +1915,216 @@ async def admin_ytm_audit_clear_verified() -> dict:
 
     cleared = ytm_verified_store.clear()
     return {"ok": True, "cleared": cleared}
+
+
+# ── Admin Manual Backups & Selective Catalog Sync (Local <-> Prod) ──────────
+
+
+@router.get("/admin/backups")
+async def admin_list_backups() -> dict:
+    from backend.services.backups import backup_capabilities, list_backups
+
+    return {
+        "ok": True,
+        "capabilities": backup_capabilities(),
+        "items": list_backups(),
+    }
+
+
+@router.post("/admin/backups/run")
+async def admin_run_backup(body: dict[str, Any] | None = None) -> dict:
+    from backend.services.backups import trigger_backup_now
+
+    payload = body or {}
+    send_tg = bool(payload.get("sendTelegram", True))
+    try:
+        created = await trigger_backup_now(send_telegram=send_tg)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Manual backup failed")
+        raise HTTPException(status_code=500, detail=f"Помилка створення бекапу: {exc}") from exc
+    return {"ok": True, "backup": created}
+
+
+@router.get("/admin/backups/{filename}")
+async def admin_download_backup(filename: str) -> FileResponse:
+    from backend.services.backups import resolve_backup_path
+
+    try:
+        path = resolve_backup_path(filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(
+        path=str(path),
+        media_type="application/gzip",
+        filename=path.name,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/admin/sync/export-catalog")
+async def admin_export_catalog_sync(session: AsyncSession = Depends(get_session)) -> JSONResponse:
+    from backend.services.backups import export_catalog_sync_payload
+
+    data = await export_catalog_sync_payload(session)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    return JSONResponse(
+        content=data,
+        headers={
+            "Content-Disposition": f'attachment; filename="sakuradio-catalog-{stamp}.json"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post("/admin/sync/import-catalog")
+async def admin_import_catalog_sync(
+    body: dict[str, Any],
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    from backend.services.backups import import_catalog_sync_payload
+
+    data = body.get("data")
+    dry_run = bool(body.get("dryRun", True))
+    apply_ytm = bool(body.get("applyYtm", True))
+    apply_mood = bool(body.get("applyMood", True))
+    apply_verified = bool(body.get("applyVerified", True))
+    try:
+        res = await import_catalog_sync_payload(
+            session,
+            data,
+            dry_run=dry_run,
+            apply_ytm=apply_ytm,
+            apply_mood=apply_mood,
+            apply_verified=apply_verified,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if not dry_run and (res["ytmChanged"] or res["moodChanged"]):
+        await radio_engine.on_catalog_changed(
+            f"catalog sync import (ytm={res['ytmChanged']}, mood={res['moodChanged']})"
+        )
+    return {"ok": True, **res}
+
+
+@router.post("/admin/sync/remote/pull")
+async def admin_remote_sync_pull(
+    body: dict[str, Any] | None = None,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    from backend.services.backups import pull_catalog_from_remote
+
+    payload = body or {}
+    dry_run = bool(payload.get("dryRun", True))
+    try:
+        res = await pull_catalog_from_remote(
+            session,
+            remote_url=str(payload.get("remoteUrl") or "").strip() or None,
+            admin_token=str(payload.get("adminToken") or "").strip() or None,
+            dry_run=dry_run,
+            apply_ytm=bool(payload.get("applyYtm", True)),
+            apply_mood=bool(payload.get("applyMood", True)),
+            apply_verified=bool(payload.get("applyVerified", True)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    if not dry_run and (res["ytmChanged"] or res["moodChanged"]):
+        await radio_engine.on_catalog_changed(
+            f"remote sync pull (ytm={res['ytmChanged']}, mood={res['moodChanged']})"
+        )
+    return {"ok": True, **res}
+
+
+@router.post("/admin/sync/remote/push")
+async def admin_remote_sync_push(
+    body: dict[str, Any] | None = None,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    from backend.services.backups import push_catalog_to_remote
+
+    payload = body or {}
+    try:
+        res = await push_catalog_to_remote(
+            session,
+            remote_url=str(payload.get("remoteUrl") or "").strip() or None,
+            admin_token=str(payload.get("adminToken") or "").strip() or None,
+            dry_run=bool(payload.get("dryRun", True)),
+            apply_ytm=bool(payload.get("applyYtm", True)),
+            apply_mood=bool(payload.get("applyMood", True)),
+            apply_verified=bool(payload.get("applyVerified", True)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"ok": True, **res}
+
+
+@router.get("/tracks/{track_id}/alternatives")
+async def alternatives(track_id: str, session: AsyncSession = Depends(get_session)):
+    rows = await session.scalars(select(AudioCandidate).where(AudioCandidate.track_id == track_id)
+                                 .order_by(AudioCandidate.priority))
+    return [dict(videoId=r.video_id, failures=r.failures, checkedAt=r.checked_at,
+                 available=r.available) for r in rows]
+
+
+@router.put("/tracks/{track_id}/alternatives")
+async def save_alternatives(track_id: str, body: list[str], session: AsyncSession = Depends(get_session)):
+    track = await session.get(Track, track_id)
+    if not track:
+        raise HTTPException(404, "Трек не знайдено")
+    vids = list(dict.fromkeys(extract_video_id(raw.strip()) for raw in body))
+    if len(vids) > 3 or any(not vid or vid == track.ytm_video_id for vid in vids):
+        raise HTTPException(422, "Вкажіть до трьох коректних резервних ID, відмінних від основного")
+    await session.execute(delete(AudioCandidate).where(AudioCandidate.track_id == track_id,
+                                                       AudioCandidate.video_id.not_in(vids)))
+    for i, vid in enumerate(vids):
+        row = await session.get(AudioCandidate, (track_id, vid))
+        if not row:
+            row = AudioCandidate(track_id=track_id, video_id=vid)
+            session.add(row)
+        row.priority = i + 1
+    await session.commit()
+    await radio_engine.on_catalog_changed("backup audio changed")
+    return await alternatives(track_id, session)
+
+
+@router.get("/admin/status")
+async def system_status(session: AsyncSession = Depends(get_session)):
+    import time
+    import shutil
+    from backend.config import settings
+    from backend.services.backups import list_backups
+    from backend.services.live_stream import live_stream_hub
+    from backend.services.resilience import circuits, resident_mb
+    from backend.db.models import ImportJob
+
+    start = time.monotonic()
+    await session.scalar(select(1))
+    latency = round((time.monotonic() - start) * 1000, 1)
+    sums = select(RewardLedger.user_id, func.sum(RewardLedger.blossom_delta).label("n")).group_by(
+        RewardLedger.user_id).subquery()
+    mismatch = await session.scalar(select(func.count()).select_from(User).outerjoin(
+        sums, sums.c.user_id == User.id).where(User.blossom_balance != func.coalesce(sums.c.n, 0)))
+    jobs = await session.scalar(select(func.count()).select_from(ImportJob).where(
+        ImportJob.state.in_(("running", "queued"))))
+    disk = shutil.disk_usage(settings.media_dir)
+    backups = await asyncio.to_thread(list_backups)
+    engine = radio_engine
+    return dict(uptime=int(time.monotonic() - engine.boot), dbMs=latency,
+                diskPercent=round(100 * disk.used / disk.total, 1),
+                ffmpeg=live_stream_hub.ffmpeg_available(), lastBackup=backups[0]["createdAtMs"] if backups else None,
+                broadcast="paused" if engine.broadcast_paused else "playing" if engine.current else "idle",
+                listeners=engine.listeners_count, connections=engine.connections, failedSources=engine.failures,
+                activeJobs=jobs, balanceMismatches=mismatch, memoryMb=resident_mb(),
+                reconnects=sum(ts > time.monotonic() - 60 for ts in engine.reconnect_times),
+                timings={key: round(sum(values) * 1000 / len(values)) if values else None
+                         for key, values in engine.metrics.items()},
+                sources={key: breaker.status() for key, breaker in circuits.items()})

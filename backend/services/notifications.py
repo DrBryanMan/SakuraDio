@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 MAX_NOTIFICATIONS_PER_USER = 100
 VALID_NOTIFICATION_KINDS = frozenset(
     {
+        "discovery",
         "order_playing",
         "order_next",
         "dedication",

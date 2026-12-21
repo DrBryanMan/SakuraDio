@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import select, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy.orm import column_property, Mapped, mapped_column, relationship
 
 from backend.db.database import Base
 
@@ -122,6 +122,16 @@ class AudioFile(Base):
     track: Mapped[Track | None] = relationship("Track", back_populates="audio_file", uselist=False)
 
 
+class AudioCandidate(Base):
+    __tablename__ = "audio_candidates"
+    track_id: Mapped[str] = mapped_column(ForeignKey("tracks.id", ondelete="CASCADE"), primary_key=True)
+    video_id: Mapped[str] = mapped_column(String(11), primary_key=True)
+    priority: Mapped[int] = mapped_column(default=1)
+    failures: Mapped[int] = mapped_column(default=0)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    available: Mapped[bool | None] = mapped_column(nullable=True)
+
+
 class Track(Base):
     __tablename__ = "tracks"
 
@@ -142,6 +152,11 @@ class Track(Base):
     album: Mapped[str | None] = mapped_column(String(200), nullable=True)
     link_youtube_music: Mapped[str | None] = mapped_column(String(500), nullable=True)
     link_spotify: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    alternate_video_id = column_property(
+        select(AudioCandidate.video_id).where(AudioCandidate.track_id == id)
+        .order_by(AudioCandidate.priority).limit(1).correlate_except(AudioCandidate).scalar_subquery(),
+        expire_on_flush=False,
+    )
     ytm_video_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     ytm_clip_video_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     ytm_status: Mapped[str] = mapped_column(String(20), nullable=False, default="unsearched")
@@ -233,6 +248,7 @@ class QueueVote(Base):
     is_blossom: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     voted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
+    receipt: Mapped[str | None] = mapped_column(String(36), default=new_uuid, nullable=True)
     queue_item: Mapped[QueueItem] = relationship("QueueItem", back_populates="votes")
     user: Mapped[User | None] = relationship("User")
 
@@ -334,6 +350,7 @@ class PlayLog(Base):
     track_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("tracks.id", ondelete="SET NULL"), index=True, nullable=True
     )
+    metered: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     track_title: Mapped[str] = mapped_column(String(255), nullable=False)
     artist_display: Mapped[str] = mapped_column(String(500), nullable=False)
     anime_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
@@ -501,6 +518,7 @@ class RewardLedger(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
     kind: Mapped[str] = mapped_column(String(40), nullable=False)
+    operation: Mapped[str | None] = mapped_column(String(96), unique=True, nullable=True)
     blossom_delta: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     premium_tier: Mapped[str | None] = mapped_column(String(20), nullable=True)
     premium_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -855,3 +873,35 @@ class UserNotification(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, index=True, nullable=False
     )
+
+
+class RadioCheckpoint(Base):
+    __tablename__ = "radio_checkpoint"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    payload: Mapped[str] = mapped_column(Text)
+
+
+class ListeningTime(Base):
+    __tablename__ = "listening_time"
+    play_id: Mapped[int] = mapped_column(ForeignKey("play_logs.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True)
+    milliseconds: Mapped[int] = mapped_column(default=0)
+    qualified: Mapped[bool] = mapped_column(default=False)
+
+
+class ImportJob(Base):
+    __tablename__ = "import_jobs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    kind: Mapped[str] = mapped_column(String(16))
+    state: Mapped[str] = mapped_column(String(16), default="queued", index=True)
+    payload: Mapped[str] = mapped_column(Text)
+    progress: Mapped[str] = mapped_column(Text, default="[]")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Discovery(Base):
+    __tablename__ = "discoveries"
+    listener_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    track_id: Mapped[str] = mapped_column(ForeignKey("tracks.id", ondelete="CASCADE"), primary_key=True)
+    author_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

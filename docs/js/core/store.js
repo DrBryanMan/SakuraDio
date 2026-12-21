@@ -88,6 +88,7 @@ export const store = {
     loading: false,
     shuffle: false,
     repeat: "all", // "off" | "all" | "one"
+    autoRemovePlayed: false,
     source: null, // { type: "playlist" | "track" | "favorites" | "anime", id, title }
     elapsed: 0,
     duration: 0,

@@ -11,6 +11,7 @@ import time
 from typing import Any
 
 import httpx
+from backend.services.resilience import guarded_http
 
 from backend.services.theme_sources import (
     fetch_anisongdb_by_mal_ids,
@@ -203,7 +204,7 @@ async def fetch_hikka_anime(mal_id: int) -> dict[str, Any] | None:
     url = f"{HIKKA_BASE_URL}/integrations/mal/anime/{mal_id}"
     try:
         async with httpx.AsyncClient(timeout=12.0, headers=HTTP_HEADERS, follow_redirects=True) as client:
-            resp = await client.get(url)
+            resp = await guarded_http("Hikka", client.get, url)
             if resp.status_code == 404:
                 return None
             resp.raise_for_status()
@@ -301,10 +302,10 @@ async def fetch_hikka_anime_detail(
     url = f"{HIKKA_BASE_URL}/anime/{slug}"
     try:
         if client is not None:
-            resp = await client.get(url)
+            resp = await guarded_http("Hikka", client.get, url)
         else:
             async with httpx.AsyncClient(timeout=12.0, headers=HTTP_HEADERS, follow_redirects=True) as own_client:
-                resp = await own_client.get(url)
+                resp = await guarded_http("Hikka", own_client.get, url)
         if resp.status_code == 404:
             return None
         resp.raise_for_status()
@@ -380,7 +381,7 @@ async def search_hikka_person_metadata(
     try:
         async with httpx.AsyncClient(timeout=10.0, headers=HTTP_HEADERS, follow_redirects=True) as client:
             for query in queries:
-                resp = await client.post(
+                resp = await guarded_http("Hikka", client.post,
                     f"{HIKKA_BASE_URL}/people",
                     params={"size": "6"},
                     json={"query": query},
@@ -437,7 +438,7 @@ async def search_hikka_anime(query: str, limit: int = 12) -> list[dict[str, Any]
     safe_limit = max(1, min(int(limit or 12), 25))
     try:
         async with httpx.AsyncClient(timeout=12.0, headers=HTTP_HEADERS, follow_redirects=True) as client:
-            resp = await client.post(
+            resp = await guarded_http("Hikka", client.post,
                 f"{HIKKA_BASE_URL}/anime",
                 params={"size": str(safe_limit)},
                 json={"query": cleaned},
@@ -561,7 +562,7 @@ async def fetch_hikka_raw_page(
     body = _build_hikka_browse_body(query=query, sort=sort, year=year, season=season, media_type=media_type)
 
     async def _do(c: httpx.AsyncClient) -> dict[str, Any]:
-        resp = await c.post(
+        resp = await guarded_http("Hikka", c.post,
             f"{HIKKA_BASE_URL}/anime",
             params={"page": str(safe_page), "size": str(safe_size)},
             json=body,
@@ -728,7 +729,7 @@ async def fetch_hikka_franchise(
     safe_max_pages = max(1, min(int(max_pages or _MAX_FRANCHISE_PAGES), 5))
 
     async with httpx.AsyncClient(timeout=15.0, headers=HTTP_HEADERS, follow_redirects=True) as client:
-        resp = await client.get(url, params={"page": "1", "size": "100"})
+        resp = await guarded_http("Hikka", client.get, url, params={"page": "1", "size": "100"})
         if resp.status_code in (400, 404):
             err_code = ""
             try:
@@ -760,7 +761,7 @@ async def fetch_hikka_franchise(
 
             async def _fetch_page(p: int) -> list[dict[str, Any]]:
                 try:
-                    r = await client.get(url, params={"page": str(p), "size": "100"})
+                    r = await guarded_http("Hikka", client.get, url, params={"page": str(p), "size": "100"})
                     r.raise_for_status()
                     d = r.json()
                     return [x for x in (d.get("list") or []) if isinstance(x, dict)]
@@ -903,10 +904,10 @@ async def fetch_hikka_token_info(
     headers = {**HTTP_HEADERS, "auth": access_token}
     try:
         if client is not None:
-            resp = await client.get(url, headers=headers)
+            resp = await guarded_http("Hikka", client.get, url, headers=headers)
         else:
             async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as own_client:
-                resp = await own_client.get(url, headers=headers)
+                resp = await guarded_http("Hikka", own_client.get, url, headers=headers)
     except Exception as exc:
         logger.debug("Hikka GET /auth/token/info network error: %s", exc)
         return None
@@ -942,7 +943,7 @@ async def ping_hikka_token_keepalive(
 
     async def _run(c: httpx.AsyncClient) -> dict[str, Any]:
         try:
-            me_resp = await c.get(f"{HIKKA_BASE_URL}/user/me", headers=headers)
+            me_resp = await guarded_http("Hikka", c.get, f"{HIKKA_BASE_URL}/user/me", headers=headers)
         except Exception as exc:
             raise HikkaApiError("Помилка з'єднання з сервером Hikka") from exc
         if me_resp.status_code in (401, 403):
@@ -1009,10 +1010,10 @@ async def fetch_hikka_watch_entry(
     headers = {**HTTP_HEADERS, "auth": access_token}
     try:
         if client is not None:
-            resp = await client.get(url, headers=headers)
+            resp = await guarded_http("Hikka", client.get, url, headers=headers)
         else:
             async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as own_client:
-                resp = await own_client.get(url, headers=headers)
+                resp = await guarded_http("Hikka", own_client.get, url, headers=headers)
     except Exception as exc:
         logger.warning("Hikka GET /watch/%s network error: %s", cleaned_slug, exc)
         raise HikkaApiError("Помилка з'єднання з сервером Hikka") from exc
@@ -1067,10 +1068,10 @@ async def upsert_hikka_watch_entry(
     headers = {**HTTP_HEADERS, "auth": access_token}
     try:
         if client is not None:
-            resp = await client.put(url, json=body, headers=headers)
+            resp = await guarded_http("Hikka", client.put, url, json=body, headers=headers)
         else:
             async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as own_client:
-                resp = await own_client.put(url, json=body, headers=headers)
+                resp = await guarded_http("Hikka", own_client.put, url, json=body, headers=headers)
     except Exception as exc:
         logger.warning("Hikka PUT /watch/%s network error: %s", cleaned_slug, exc)
         raise HikkaApiError("Помилка з'єднання з сервером Hikka") from exc
@@ -1117,10 +1118,10 @@ async def fetch_hikka_user_watchlist(
 
     try:
         if client is not None:
-            resp = await client.post(url, params={"page": str(safe_page), "size": str(safe_size)}, json=body, headers=headers)
+            resp = await guarded_http("Hikka", client.post, url, params={"page": str(safe_page), "size": str(safe_size)}, json=body, headers=headers)
         else:
             async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as own_client:
-                resp = await own_client.post(
+                resp = await guarded_http("Hikka", own_client.post,
                     url, params={"page": str(safe_page), "size": str(safe_size)}, json=body, headers=headers
                 )
     except Exception as exc:

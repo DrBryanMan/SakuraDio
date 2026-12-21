@@ -704,8 +704,17 @@ async def favorite_track(
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     user_id = str(payload["uid"])
-    item = await add_favorite_track(session, user_id, track_id)
+    from backend.services.discoveries import credit
+    current = radio_engine.current
+    item, added = await add_favorite_track(session, user_id, track_id)
+    notif = None
+    if (added and current and current is radio_engine.current and current["id"] == track_id
+            and radio_engine.is_hearing(user_id)):
+        author = current.get("requestedByUserId")
+        notif = await credit(session, user_id, author, item)
     await session.commit()
+    if notif:
+        await push_notification_live(author, notif)
     ids = await get_favorite_track_ids(session, user_id)
     return {"ok": True, "item": item, "favoriteTrackIds": ids}
 

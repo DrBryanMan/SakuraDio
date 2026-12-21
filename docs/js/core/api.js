@@ -1,5 +1,6 @@
 /** Fetch API wrapper supporting clientId, CSRF, user/admin sessions, Hikka OAuth, and Favorites. */
 
+import { mergeCatalogChanges } from "./catalog-sync.js";
 import { apiUrl, getAdminBearer, isCrossOriginBackend, setAdminBearer } from "./config.js";
 import { applyGuestState, emit, rebuildPlaylistTrackIdsSet, store } from "./store.js";
 import { applyHolidayTimerConfig, applyHolidayTimerStyle } from "./theme.js";
@@ -150,7 +151,17 @@ export async function fetchSession() {
 }
 
 export async function fetchCatalog() {
-  const data = await apiRequest("/api/catalog");
+  const prev = store.catalog;
+  const since = prev.loaded ? prev.catalogVersion : 0;
+  let data;
+  try {
+    data = await apiRequest(since ? `/api/catalog/changes?since=${since}` : "/api/catalog");
+    if (data.changes) data = mergeCatalogChanges(prev, data);
+  } catch (err) {
+    if (!since || (err instanceof ApiError && err.status !== 404)) throw err;
+    data = await apiRequest("/api/catalog");
+  }
+  if (prev !== store.catalog && data.catalogVersion <= store.catalog.catalogVersion) return store.catalog;
   store.catalog = {
     catalogVersion: Number(data?.catalogVersion || 0),
     animes: Array.isArray(data?.animes) ? data.animes : [],

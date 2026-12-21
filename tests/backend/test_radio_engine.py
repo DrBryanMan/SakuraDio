@@ -473,6 +473,8 @@ async def test_transient_ytm_failure_never_poisons_status_and_tv_audio_stays_in_
     async with sf() as s:
         db_tv = (await s.execute(select(Track).where(Track.id == t_tv_only.id))).scalar_one()
         db_tv.tv_audio = None
+        # With failover enabled, the saved video would also have a valid TV fallback.
+        (await s.get(Track, t_saved.id)).tv_audio = None
         await s.commit()
 
     radio._started = True

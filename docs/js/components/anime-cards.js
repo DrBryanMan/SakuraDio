@@ -16,7 +16,7 @@ import {
   normalizeQuery,
 } from "../core/catalog-logic.js";
 import { getAnimeTitleLang } from "../core/theme.js";
-import { artistRoute, catalogRoute, navigate, routeHref } from "../core/router.js";
+import { artistRoute, catalogRoute, navigate, profileRoute, routeHref } from "../core/router.js";
 import { createFavoriteButton } from "./auth-dialog.js";
 import { createPlaylistAddButton } from "./playlist-picker.js";
 import { createTvVideoButton } from "./tv-video-modal.js";
@@ -565,6 +565,10 @@ export function renderAnimeTrackCards(
                       h("strong", { title: tr.title }, tr.title),
                     ),
                   ),
+                  tr.discoveredVia ? h("a", {
+                    class: "fav-track-sub truncate", href: routeHref(profileRoute(tr.discoveredVia)),
+                    onclick: e => { e.preventDefault(); navigate(profileRoute(tr.discoveredVia)); },
+                  }, "Завдяки @" + tr.discoveredVia) : null,
                   artistLinks
                     ? h(
                         "div",

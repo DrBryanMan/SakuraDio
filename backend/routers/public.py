@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import asyncio
+from collections import OrderedDict
 import logging
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
@@ -62,13 +64,15 @@ router = APIRouter(prefix="/api", tags=["public"])
 
 @router.get("/health")
 async def health() -> dict:
+    from backend.services.resilience import circuits
+    state = circuits["YTM"].status()["state"]
     return {
         "ok": True,
         "service": "sakuradio.",
         "poolSize": radio_engine.pool_size,
         "listenersCount": radio_engine.listeners_count,
         "catalogVersion": radio_engine.catalog_version,
-        "ytmReady": True,
+        "ytmReady": None if state == "unknown" else state == "ok",
     }
 
 
@@ -205,46 +209,60 @@ def _invalidate_catalog_http_cache() -> None:
     _catalog_cache_key = None
     _catalog_cache_bytes = None
     _catalog_http_rev += 1
+    radio_engine.invalidate_catalog()
+
+
+_catalog_versions = OrderedDict()
+_catalog_lock = asyncio.Lock()
+
+
+async def _catalog_snapshot(session):
+    global _catalog_cache_key, _catalog_cache_bytes
+    async with _catalog_lock:
+        version = int(radio_engine.catalog_version)
+        key = (id(session.bind), version, _catalog_http_rev)
+        if _catalog_cache_key != key or _catalog_cache_bytes is None:
+            data = await load_full_catalog(session)
+            raw = json.dumps({"catalogVersion": version, **data}, ensure_ascii=False, separators=(",", ":")).encode()
+            # Keep only row fingerprints for old versions. Order also matters after renames.
+            _catalog_versions[(key[0], version)] = {
+                group: {row["id"]: hash(json.dumps(row, ensure_ascii=False)) for row in rows}
+                for group, rows in data.items()
+            }
+            while len(_catalog_versions) > 8:
+                _catalog_versions.popitem(last=False)
+            _catalog_cache_key, _catalog_cache_bytes = key, raw
+        return key, _catalog_cache_bytes
 
 
 @router.get("/catalog")
-async def get_catalog(
-    request: Request,
-    session: AsyncSession = Depends(get_session),
-) -> Response:
-    global _catalog_cache_key, _catalog_cache_bytes
-    version = int(radio_engine.catalog_version)
-    rev = _catalog_http_rev
-    etag = f'W/"catalog-{version}-{rev}"'
-    if version > 0 and request.headers.get("if-none-match") == etag:
-        return Response(
-            status_code=304,
-            headers={"ETag": etag, "Cache-Control": "no-cache"},
-        )
+async def get_catalog(request: Request, session: AsyncSession = Depends(get_session)) -> Response:
+    key, raw = await _catalog_snapshot(session)
+    etag = f'W/"catalog-{key[1]}-{key[2]}"'
+    headers = {"ETag": etag, "Cache-Control": "no-cache"}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    return Response(content=raw, media_type="application/json", headers=headers)
 
-    bind_id = id(session.bind) if session.bind is not None else 0
-    cache_key = (bind_id, version, rev)
-    if version > 0 and _catalog_cache_key == cache_key and _catalog_cache_bytes is not None:
-        return Response(
-            content=_catalog_cache_bytes,
-            media_type="application/json",
-            headers={"ETag": etag, "Cache-Control": "no-cache"},
-        )
 
-    data = await load_full_catalog(session)
-    payload = {
-        "catalogVersion": version,
-        **data,
-    }
-    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    if version > 0:
-        _catalog_cache_key = cache_key
-        _catalog_cache_bytes = raw
-    return Response(
-        content=raw,
-        media_type="application/json",
-        headers={"ETag": etag, "Cache-Control": "no-cache"},
-    )
+@router.get("/catalog/changes")
+async def catalog_changes(since: int, session: AsyncSession = Depends(get_session)):
+    key, raw = await _catalog_snapshot(session)
+    old = _catalog_versions.get((key[0], since))
+    if old is None:
+        return Response(content=raw, media_type="application/json")
+    current = _catalog_versions[key[:2]]
+    changes = {}
+    data = None
+    for group, rows in current.items():
+        before = old[group]
+        if before == rows and list(before) == list(rows):
+            continue
+        data = data or json.loads(raw)
+        changes[group] = dict(updated=[row for row in data[group] if before.get(row["id"]) != rows[row["id"]]],
+                              deleted=list(before.keys() - rows.keys()),
+                              order=list(rows) if list(before) != list(rows) else None)
+    return {"catalogVersion": key[1], "base": since, "changes": changes}
 
 
 @router.get("/catalog/animes/{anime_id}/franchise")

@@ -604,13 +604,39 @@ export function openYtmVersionModal(track, { onUpdated = null, initialTarget = "
     manualSubmitBtn,
   );
 
+  const backupPath = `/api/tracks/${encodeURIComponent(track.id)}/alternatives`;
+  const backupInput = h("textarea", { rows: 3, disabled: true, placeholder: "Один URL або ID у кожному рядку" });
+  const backupInfo = h("small", { class: "muted" }, "Завантаження…");
+  const applyBackups = (items) => {
+    backupInput.value = items.map(x => x.videoId).join("\n");
+    backupInput.disabled = false;
+    backupSave.disabled = false;
+    backupInfo.textContent = items.map((x, i) =>
+      `№${i + 1} · ${x.available == null ? "ще не перевірено" : x.available ? "доступне" : "недоступне"} · збоїв ${x.failures}`
+    ).join(" / ") || "Резервні версії не вказані";
+  };
+  const backupSave = h("button", { type: "button", class: "btn", disabled: true, onclick: async () => {
+    backupSave.disabled = true;
+    try {
+      const body = backupInput.value.split(/\s+/).filter(Boolean);
+      applyBackups(await apiRequest(backupPath, { method: "PUT", body }));
+      showToast("Резервні версії збережено", "ok");
+    } catch (err) { showToast(err.message, "err"); }
+    finally { backupSave.disabled = false; }
+  } }, "Зберегти резервні версії");
+  const backupBox = h("details", { class: "field" },
+    h("summary", null, "Резервні версії аудіо"),
+    h("p", null, "Додайте до трьох посилань на цю пісню в порядку пріоритету. Після них радіо спробує TV-версію."),
+    backupInput, backupInfo, backupSave);
+  apiRequest(backupPath).then(applyBackups).catch(err => { backupInfo.textContent = err.message; });
+
   syncTargetUI(false);
 
   dlg = openFluentDialog({
     title: `Версія YTM: ${track.title}`,
     subtitle: "Обирайте окремо аудіотрек для етеру та кліп для режиму «Кліп»",
     wide: true,
-    body: [targetBar, clipStatusBar, searchForm, clipPreviewBox, listEl, metaBox, manualForm],
+    body: [targetBar, clipStatusBar, searchForm, clipPreviewBox, listEl, metaBox, manualForm, backupBox],
     footer: [
       h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, "Закрити"),
     ],

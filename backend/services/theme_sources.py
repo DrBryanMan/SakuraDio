@@ -11,6 +11,7 @@ import unicodedata
 from typing import Any
 
 import httpx
+from backend.services.resilience import guarded_http
 
 logger = logging.getLogger(__name__)
 
@@ -350,7 +351,7 @@ async def fetch_anisongdb_by_mal_ids(
             "insert_filter": True,
         }
         try:
-            resp = await http_client.post(ANISONGDB_MAL_IDS_URL, json=payload, headers=HTTP_HEADERS)
+            resp = await guarded_http("AniSongDB", http_client.post, ANISONGDB_MAL_IDS_URL, json=payload, headers=HTTP_HEADERS)
             resp.raise_for_status()
             data = resp.json()
             parsed = parse_anisongdb_songs(data if isinstance(data, list) else [])
@@ -680,12 +681,12 @@ async def _fetch_anisongdb_artist_raw(
         }
 
     if client is not None:
-        resp = await client.post(ANISONGDB_SEARCH_URL, json=payload, headers=HTTP_HEADERS)
+        resp = await guarded_http("AniSongDB", client.post, ANISONGDB_SEARCH_URL, json=payload, headers=HTTP_HEADERS)
         resp.raise_for_status()
         raw = resp.json()
     else:
         async with httpx.AsyncClient(timeout=15.0, headers=HTTP_HEADERS, follow_redirects=True) as own_client:
-            resp = await own_client.post(ANISONGDB_SEARCH_URL, json=payload, headers=HTTP_HEADERS)
+            resp = await guarded_http("AniSongDB", own_client.post, ANISONGDB_SEARCH_URL, json=payload, headers=HTTP_HEADERS)
             resp.raise_for_status()
             raw = resp.json()
 
@@ -911,10 +912,10 @@ async def fetch_mal_themes_by_mal_id(
     url = MAL_ANIME_URL_TEMPLATE.format(mal_id=mid)
     try:
         if client is not None:
-            resp = await client.get(url, headers=MAL_HTML_HEADERS)
+            resp = await guarded_http("MyAnimeList", client.get, url, headers=MAL_HTML_HEADERS)
         else:
             async with httpx.AsyncClient(timeout=12.0, headers=MAL_HTML_HEADERS, follow_redirects=True) as own_client:
-                resp = await own_client.get(url)
+                resp = await guarded_http("MyAnimeList", own_client.get, url)
         if resp.status_code == 404:
             return []
         resp.raise_for_status()

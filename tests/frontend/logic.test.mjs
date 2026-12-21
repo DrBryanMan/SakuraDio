@@ -2713,3 +2713,17 @@ test("chat reactions palette has 18 unique emojis and formats tooltips cleanly",
   );
 });
 
+
+test("catalog changes preserve order, nested tracks and untouched groups", async () => {
+  const { mergeCatalogChanges } = await import("../../docs/js/core/catalog-sync.js");
+  const base = { catalogVersion: 1, animes: [{ id: 1 }, { id: 2 }], artists: [{ id: 9 }], releases: [] };
+  const patch = { updated: [{ id: 2, tracks: [{ id: 8 }] }, { id: 3 }], deleted: [1], order: [3, 2] };
+  const delta = { base: 1, catalogVersion: 3, changes: { animes: patch } };
+  const next = mergeCatalogChanges(base, delta);
+  assert.deepEqual(next.animes, [{ id: 3 }, { id: 2, tracks: [{ id: 8 }] }]);
+  assert.equal(next.artists, base.artists);
+  assert.equal(base.animes[0].id, 1);
+  assert.throws(() => mergeCatalogChanges(next, delta));
+  patch.order = [3, 4];
+  assert.throws(() => mergeCatalogChanges(base, delta));
+});

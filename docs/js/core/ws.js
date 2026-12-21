@@ -28,13 +28,19 @@ let boundUserId = null;
 let lastSentListening = null;
 let hooksWired = false;
 
+function hearingLive() {
+  const a = store.audio;
+  return Boolean(a.listening && !a.loading && a.volume > 0 && !a.muted && store.stream.activeId === "live");
+}
+
 function wirePresenceHooks() {
   if (hooksWired) return;
   hooksWired = true;
+  setInterval(() => { if (hearingLive() || lastSentListening) wsSendPresence(hearingLive()); }, 15000);
 
   // Send live listening status whenever playback starts/stops
   subscribe("audio", () => {
-    const isListening = Boolean(store.audio.listening);
+    const isListening = hearingLive();
     if (isListening !== lastSentListening) {
       wsSendPresence(isListening);
     }
@@ -104,12 +110,14 @@ export function connectWs() {
 
   const ws = new WebSocket(url);
   socket = ws;
+  let sequence = 0;
+  let revision = 0;
 
   ws.addEventListener("open", () => {
     backoffMs = 1000;
     store.wsStatus = "connected";
     emit("wsStatus");
-    wsSendPresence(store.audio.listening);
+    wsSendPresence(hearingLive());
   });
 
   ws.addEventListener("message", (evt) => {
@@ -119,7 +127,16 @@ export function connectWs() {
     } catch {
       return;
     }
-    if (!msg || typeof msg !== "object") return;
+    if (socket !== ws || !msg || typeof msg !== "object") return;
+    if (Number.isSafeInteger(msg.sequence)) {
+      if (msg.sequence <= sequence) return;
+      if (msg.sequence !== sequence + 1) sendWsMessage({ type: "resync" });
+      sequence = msg.sequence;
+    }
+    if (msg.type === "state" && Number.isSafeInteger(msg.stateRevision)) {
+      if (msg.stateRevision < revision) return;
+      revision = msg.stateRevision;
+    }
 
     if (msg.type === "rewards_changed") {
       fetchSession();

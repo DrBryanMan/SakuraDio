@@ -13,6 +13,7 @@ import {
 import { getAnimeTitleLang } from "../core/theme.js";
 import { openFluentDialog } from "../components/dialog.js";
 import { showToast } from "../components/toast.js";
+import { submitImport } from "./admin-status.js";
 import { createPager } from "../components/pager.js";
 
 const PAGE_SIZE = 24;
@@ -992,8 +993,13 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
       const succeededItems = [];
       const errorsList = [];
       try {
+        const batch = await submitImport({
+          entries: targets.map(buildImportEntry),
+          enrichHikka: targets.some(it => !it.titleUa || !it.titleJa || !it.hikkaSlug),
+        }, () => termState.stopRequested, job => { termState.done = job.done; termSyncHeader(); });
+        termState.done = 0;
         for (let i = 0; i < targets.length; i += 1) {
-          if (termState.stopRequested) {
+          if (!batch.results[i]) {
             termLog("Імпорт франшизи зупинено користувачем.", "warn");
             break;
           }
@@ -1002,15 +1008,8 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
           const label = it.displayTitle || it.title;
           termLog(`[${i + 1}/${targets.length}] ${label}${it.malId ? ` (MAL #${it.malId})` : ""}…`, "info");
           try {
-            const res = await apiRequest("/api/admin/animethemes/import-batch", {
-              method: "POST",
-              body: {
-                entries: [buildImportEntry(it)],
-                enrichHikka: !it.titleUa || !it.titleJa || !it.hikkaSlug,
-              },
-            });
-            const imp = res?.imported?.[0];
-            const errItem = res?.errors?.[0];
+            const { result: imp, error } = batch.results[i];
+            const errItem = error ? { error } : null;
             if (!imp && errItem) {
               throw new Error(errItem.error || "Помилка додавання");
             }
@@ -1728,8 +1727,13 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
     let tracksSkipped = 0;
     let stopped = false;
     try {
+      const batch = await submitImport({
+        entries: targets.map(buildImportEntry),
+        enrichHikka: targets.some(it => !it.titleUa || !it.titleJa || !it.hikkaSlug),
+      }, () => termState.stopRequested, job => { termState.done = job.done; termSyncHeader(); });
+      termState.done = 0;
       for (let i = 0; i < targets.length; i += 1) {
-        if (termState.stopRequested) {
+        if (!batch.results[i]) {
           stopped = true;
           termLog(`Зупинено користувачем на ${i}/${targets.length}.`, "warn");
           break;
@@ -1739,15 +1743,8 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
         const label = it.displayTitle || it.title;
         termLog(`[${i + 1}/${targets.length}] ${label}${it.malId ? ` (MAL #${it.malId})` : ""}…`, "info");
         try {
-          const res = await apiRequest("/api/admin/animethemes/import-batch", {
-            method: "POST",
-            body: {
-              entries: [buildImportEntry(it)],
-              enrichHikka: !it.titleUa || !it.titleJa || !it.hikkaSlug,
-            },
-          });
-          const imp = res?.imported?.[0];
-          const errItem = res?.errors?.[0];
+          const { result: imp, error } = batch.results[i];
+          const errItem = error ? { error } : null;
           if (!imp && errItem) {
             throw new Error(errItem.error || "Помилка додавання");
           }

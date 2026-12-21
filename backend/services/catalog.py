@@ -315,6 +315,8 @@ def serialize_track(
         audio_source = "local"
     elif track.ytm_video_id and track.ytm_status != "not_found":
         audio_source = "ytm"
+    elif track.ytm_status == "not_found" and track.__dict__.get("alternate_video_id"):
+        audio_source = "ytm"
     elif track.ytm_status == "not_found":
         audio_source = "anisongdb" if track.tv_audio else "none"
     elif track.ytm_video_id:
@@ -2026,7 +2028,8 @@ async def ban_track_visible(
     track.banned_reason = clean_reason
     if track.banned_at is None:
         track.banned_at = utcnow()
-    # Remove from radio queue immediately if queued
+    from backend.services.rewards import refund_tracks
+    await refund_tracks(session, [track.id])
     await session.execute(delete(QueueItem).where(QueueItem.track_id == track.id))
     await session.flush()
     return serialize_track(track)

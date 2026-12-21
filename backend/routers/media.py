@@ -232,8 +232,17 @@ async def stream_track_audio(
             local_path = cand
             local_mime = track.audio_file.mime
 
-    video_id = track.ytm_video_id or extract_video_id(track.link_youtube_music)
-    ytm_status = track.ytm_status
+    video_id = track.ytm_video_id or extract_video_id(track.link_youtube_music) or track.alternate_video_id
+    ytm_status = "resolved" if video_id and video_id == track.alternate_video_id else track.ytm_status
+    from backend.services.radio import radio_engine
+    chosen = radio_engine.source_for(track_id) if request.query_params.get("rev") else None
+    if chosen:
+        if chosen.get("audioSource") == "anisongdb":
+            local_path = video_id = None
+        elif chosen.get("audioSource") == "ytm" and chosen.get("ytmVideoId"):
+            local_path = None
+            video_id = chosen["ytmVideoId"]
+            ytm_status = "resolved"
     tv_audio = track.tv_audio
     # Release DB connection back to pool BEFORE yt-dlp extraction or streaming begins.
     await session.close()
@@ -245,6 +254,13 @@ async def stream_track_audio(
         try:
             return await _proxy_ytm_stream(request, video_id, kind="audio")
         except HTTPException:
+            if chosen and chosen.get("audioSource") == "ytm":
+                await radio_engine.failover(chosen, video_id)
+                replacement = radio_engine.current
+                if replacement and replacement["id"] == track_id and replacement is not chosen:
+                    backup = replacement.get("ytmVideoId")
+                    if backup and backup != video_id:
+                        return await _proxy_ytm_stream(request, backup, kind="audio")
             if tv_audio:
                 return await _proxy_amq_media(request, tv_audio, kind="audio")
             raise
@@ -290,7 +306,7 @@ async def stream_track_preview(
     ]
     resolved_track_id = track.id
     resolved_title = track.title
-    video_id = track.ytm_video_id or extract_video_id(track.link_youtube_music)
+    video_id = track.ytm_video_id or extract_video_id(track.link_youtube_music) or track.alternate_video_id
     # Release DB connection immediately before external HTTP / yt-dlp / streaming I/O.
     await session.close()
 

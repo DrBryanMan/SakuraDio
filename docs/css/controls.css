@@ -133,8 +133,9 @@
 .btn.danger { color: var(--critical); }
 .btn.danger:hover:not(:disabled) { --_bg: var(--critical-bg); }
 
+:where(.page-head) .btn.icon-only.random-favorite { width: 36px; height: 36px; }
 .btn.icon-only { min-width: 32px; padding: 0; width: 32px; height: 32px; }
-.btn.icon-only.sm { min-width: 28px; width: 28px; height: 28px; min-height: 28px; }
+.btn.icon-only.sm { min-width: 28px; width: 28px; height: 28px; min-height: 28px; padding: 0; }
 .btn.sm { min-height: 28px; padding: 3px 10px 4px; font-size: 0.8125rem; }
 .btn.lg { min-height: 40px; padding: 8px 20px; font-weight: 600; }
 

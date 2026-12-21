@@ -1,0 +1,466 @@
+/** Admin Backups & Sync tab (/admin -> Бекапи): on-demand DB backups + safe JSON catalog sync (Local <-> Prod). */
+
+import { fmtBytes, h, icon } from "../core/dom.js";
+import { apiRequest, fetchCatalog } from "../core/api.js";
+import { apiUrl, getAdminBearer, isCrossOriginBackend } from "../core/config.js";
+import { store } from "../core/store.js";
+import { openConfirmDialog } from "../components/dialog.js";
+import { showToast } from "../components/toast.js";
+
+function fmtDate(ms) {
+  if (!ms) return "—";
+  try {
+    return new Date(ms).toLocaleString("uk-UA", {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  } catch {
+    return "—";
+  }
+}
+
+async function authenticatedDownload(path, fallbackFilename) {
+  const headers = new Headers({
+    "X-Client-Id": store.clientId,
+    "ngrok-skip-browser-warning": "1",
+  });
+  const bearer = getAdminBearer();
+  if (bearer && (isCrossOriginBackend() || !store.session.csrfToken)) {
+    headers.set("Authorization", `Bearer ${bearer}`);
+  }
+  const resp = await fetch(apiUrl(path), { headers, credentials: "include" });
+  if (!resp.ok) {
+    let msg = `Помилка сервера (${resp.status})`;
+    try {
+      const err = await resp.json();
+      if (err?.detail) msg = err.detail;
+    } catch {
+      // ignore non-json error body
+    }
+    throw new Error(msg);
+  }
+  const disp = resp.headers.get("content-disposition") || "";
+  const match = disp.match(/filename="([^"]+)"/i);
+  const filename = match ? match[1] : fallbackFilename;
+  const blob = await resp.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function createAdminBackupsController() {
+  let destroyed = false;
+  let loadedSyncData = null;
+  let loadedSyncName = "";
+
+  const capsEl = h("p", { class: "field-hint" }, "Завантаження…");
+  const sendTgCheck = h("input", { type: "checkbox", checked: true });
+  const runBtn = h("button", { type: "button", class: "btn accent sm" }, icon("sync", "sm"), "Зробити бекап зараз");
+  const refreshBtn = h("button", { type: "button", class: "btn sm" }, icon("refresh", "sm"), "Оновити");
+  const listHost = h("div", { class: "admin-logs-list" });
+
+  // ── Direct Remote Sync (Local <-> Prod without JSON files) ──
+  const remoteUrlInput = h("input", {
+    type: "url",
+    class: "textbox admin-search-input",
+    placeholder: "https://sakuradio.okashi.ceo",
+    autocomplete: "off",
+    spellcheck: "false",
+    "aria-label": "URL віддаленого сервера",
+  });
+  const remoteTokenInput = h("input", {
+    type: "password",
+    class: "textbox",
+    placeholder: "Admin Token сервера (або REMOTE_SYNC_ADMIN_TOKEN у .env)",
+    autocomplete: "off",
+    style: { minWidth: "240px", flex: "1 1 240px" },
+    "aria-label": "Admin Token віддаленого сервера",
+  });
+  const remoteHintEl = h("p", { class: "field-hint" }, "Прямий обмін даними сервер ↔ сервер без скачування JSON-файлів.");
+  const remotePreviewPullBtn = h("button", { type: "button", class: "btn sm" }, "Перевірити ←");
+  const remotePullBtn = h("button", { type: "button", class: "btn accent sm" }, "Тягнути з сервера ←");
+  const remotePreviewPushBtn = h("button", { type: "button", class: "btn sm" }, "Перевірити →");
+  const remotePushBtn = h("button", { type: "button", class: "btn accent sm" }, "Відправити на сервер →");
+  const remoteSummaryEl = h("div", { class: "field-hint", hidden: true });
+  const remoteResultHost = h("div", { class: "admin-logs-list", hidden: true });
+
+  // ── Selective Catalog Sync (JSON) ──
+  const exportSyncBtn = h("button", { type: "button", class: "btn accent sm" }, "Експортувати каталог (JSON)");
+  const fileInput = h("input", { type: "file", accept: ".json,application/json", hidden: true });
+  const pickFileBtn = h("button", { type: "button", class: "btn sm" }, "Вибрати JSON-файл");
+  const fileNameEl = h("span", { class: "field-hint" }, "Файл не вибрано");
+  const applyYtmCheck = h("input", { type: "checkbox", checked: true });
+  const applyMoodCheck = h("input", { type: "checkbox", checked: true });
+  const applyVerifiedCheck = h("input", { type: "checkbox", checked: true });
+  const previewBtn = h("button", { type: "button", class: "btn sm", disabled: true }, "Перевірити зміни");
+  const applySyncBtn = h("button", { type: "button", class: "btn accent sm", disabled: true }, "Застосувати на сервері");
+  const syncResultHost = h("div", { class: "admin-logs-list", hidden: true });
+  const syncSummaryEl = h("div", { class: "field-hint", hidden: true });
+
+  const renderBackupsList = (items) => {
+    if (!items.length) {
+      listHost.replaceChildren(
+        h("div", { class: "admin-logs-empty" }, icon("info", "md"), h("p", null, "Бекапів поки немає. Натисніть «Зробити бекап зараз».")),
+      );
+      return;
+    }
+    listHost.replaceChildren(
+      ...items.map((item) => {
+        const dlBtn = h(
+          "button",
+          {
+            type: "button",
+            class: "btn sm",
+            onclick: async () => {
+              dlBtn.disabled = true;
+              try {
+                await authenticatedDownload(
+                  `/api/admin/backups/${encodeURIComponent(item.filename)}`,
+                  item.filename,
+                );
+              } catch (err) {
+                showToast(err.message || "Не вдалося завантажити бекап", "err");
+              } finally {
+                dlBtn.disabled = false;
+              }
+            },
+          },
+          "Завантажити",
+        );
+        return h(
+          "article",
+          { class: "admin-logs-row" },
+          h(
+            "div",
+            { class: "admin-logs-row-head" },
+            h("span", { class: "admin-logs-time" }, fmtDate(item.createdAtMs)),
+            h("span", { class: "badge" }, fmtBytes(item.sizeBytes)),
+            h("span", { class: "admin-logs-logger", title: item.filename }, item.filename),
+            h("span", { class: "admin-logs-msg" }, ""),
+            h("div", { class: "admin-logs-row-actions" }, dlBtn),
+          ),
+        );
+      }),
+    );
+  };
+
+  const refresh = async () => {
+    if (destroyed) return;
+    try {
+      const data = await apiRequest("/api/admin/backups");
+      if (destroyed) return;
+      const caps = data?.capabilities || {};
+      const parts = [
+        `БД: SQLite`,
+        `Telegram: ${caps.telegramConfigured ? "налаштовано" : "не налаштовано"}`,
+      ];
+      capsEl.textContent = parts.join(" · ");
+      if (!remoteUrlInput.value && caps.remoteSyncUrl) {
+        remoteUrlInput.value = caps.remoteSyncUrl;
+      }
+      remoteHintEl.textContent = caps.remoteSyncTokenConfigured
+        ? "REMOTE_SYNC_ADMIN_TOKEN налаштовано в .env — поле токена можна залишати порожнім."
+        : "Вкажіть URL і ADMIN_TOKEN прод-сервера (або задайте REMOTE_SYNC_URL / REMOTE_SYNC_ADMIN_TOKEN у локальному .env).";
+      runBtn.disabled = false;
+      sendTgCheck.disabled = !caps.telegramConfigured;
+      if (!caps.telegramConfigured) sendTgCheck.checked = false;
+      renderBackupsList(Array.isArray(data?.items) ? data.items : []);
+    } catch (err) {
+      if (destroyed) return;
+      listHost.replaceChildren(
+        h("div", { class: "admin-logs-empty" }, h("p", null, err.message || "Не вдалося отримати список бекапів")),
+      );
+    }
+  };
+
+  runBtn.onclick = async () => {
+    runBtn.disabled = true;
+    runBtn.textContent = "Створення…";
+    try {
+      const res = await apiRequest("/api/admin/backups/run", {
+        method: "POST",
+        body: { sendTelegram: sendTgCheck.checked },
+      });
+      const b = res?.backup;
+      showToast(
+        `Бекап створено: ${b?.filename || ""}${b?.telegramSent ? " (надіслано у Telegram)" : ""}`,
+        "ok",
+        4500,
+      );
+      await refresh();
+    } catch (err) {
+      showToast(err.message || "Не вдалося створити бекап", "err");
+    } finally {
+      runBtn.disabled = false;
+      runBtn.replaceChildren(icon("sync", "sm"), "Зробити бекап зараз");
+    }
+  };
+
+  refreshBtn.onclick = () => refresh();
+
+  exportSyncBtn.onclick = async () => {
+    exportSyncBtn.disabled = true;
+    try {
+      await authenticatedDownload("/api/admin/sync/export-catalog", "sakuradio-catalog-sync.json");
+      showToast("Експорт каталогу завантажено", "ok");
+    } catch (err) {
+      showToast(err.message || "Не вдалося експортувати каталог", "err");
+    } finally {
+      exportSyncBtn.disabled = false;
+    }
+  };
+
+  pickFileBtn.onclick = () => fileInput.click();
+  fileInput.onchange = async () => {
+    const file = fileInput.files?.[0];
+    if (!file) return;
+    try {
+      const raw = await file.text();
+      const parsed = JSON.parse(raw);
+      if (!parsed || !Array.isArray(parsed.tracks)) {
+        throw new Error("Некоректний файл: відсутній список tracks");
+      }
+      loadedSyncData = parsed;
+      loadedSyncName = file.name;
+      fileNameEl.textContent = `${file.name} (${parsed.tracks.length} треків)`;
+      previewBtn.disabled = false;
+      applySyncBtn.disabled = false;
+      syncSummaryEl.hidden = true;
+      syncResultHost.hidden = true;
+    } catch (err) {
+      loadedSyncData = null;
+      fileNameEl.textContent = "Помилка читання файлу";
+      previewBtn.disabled = true;
+      applySyncBtn.disabled = true;
+      showToast(err.message || "Не вдалося прочитати JSON", "err");
+    }
+  };
+
+  const renderSyncDiff = (summaryEl, hostEl, res, labelPrefix) => {
+    summaryEl.hidden = false;
+    summaryEl.textContent =
+      `${labelPrefix}: збіглося треків ${res.matched}, не знайдено ${res.unmatched} · ` +
+      `YTM: ${res.ytmChanged} · настрій: ${res.moodChanged} · кеш перевірених: ${res.verifiedMerged}`;
+    const preview = Array.isArray(res.preview) ? res.preview : [];
+    hostEl.hidden = false;
+    if (preview.length) {
+      hostEl.replaceChildren(
+        ...preview.map((row) =>
+          h(
+            "article",
+            { class: "admin-logs-row" },
+            h(
+              "div",
+              { class: "admin-logs-row-head" },
+              h("strong", { class: "admin-logs-logger" }, row.title),
+              h("span", { class: "field-hint" }, row.anime || ""),
+              h("span", { class: "admin-logs-msg" }, (row.changes || []).join(" · ")),
+            ),
+          ),
+        ),
+      );
+    } else {
+      hostEl.replaceChildren(
+        h("div", { class: "admin-logs-empty" }, h("p", null, "Змін не виявлено — каталог уже синхронізовано.")),
+      );
+    }
+  };
+
+  const setRemoteButtonsDisabled = (flag) => {
+    remotePreviewPullBtn.disabled = flag;
+    remotePullBtn.disabled = flag;
+    remotePreviewPushBtn.disabled = flag;
+    remotePushBtn.disabled = flag;
+  };
+
+  const runRemoteSync = async (direction, dryRun) => {
+    const remoteUrl = remoteUrlInput.value.trim();
+    const adminToken = remoteTokenInput.value.trim();
+    if (!dryRun) {
+      const ok = await openConfirmDialog({
+        title: direction === "pull" ? "Затягнути дані з віддаленого сервера?" : "Відправити зміни на віддалений сервер?",
+        message:
+          direction === "pull"
+            ? "Вибрані поля каталогу (YTM / настрій / кеш) будуть оновлені у ЛОКАЛЬНІЙ БД."
+            : "Вибрані поля каталогу (YTM / настрій / кеш) будуть оновлені на ВІДДАЛЕНОМУ сервері. Користувачі, чат, плейлісти та пелюстки НЕ змінюються.",
+        confirmLabel: direction === "pull" ? "Тягнути ←" : "Відправити →",
+        danger: false,
+      });
+      if (!ok) return;
+    }
+    setRemoteButtonsDisabled(true);
+    try {
+      const endpoint = direction === "pull" ? "/api/admin/sync/remote/pull" : "/api/admin/sync/remote/push";
+      const res = await apiRequest(endpoint, {
+        method: "POST",
+        body: {
+          remoteUrl: remoteUrl || undefined,
+          adminToken: adminToken || undefined,
+          dryRun,
+          applyYtm: applyYtmCheck.checked,
+          applyMood: applyMoodCheck.checked,
+          applyVerified: applyVerifiedCheck.checked,
+        },
+      });
+      const prefix = `${dryRun ? "Перевірка" : "Застосовано"} (${direction === "pull" ? "← pull" : "→ push"})`;
+      renderSyncDiff(remoteSummaryEl, remoteResultHost, res, prefix);
+      if (!dryRun) {
+        showToast(`${prefix}: YTM ${res.ytmChanged}, настрій ${res.moodChanged}, кеш ${res.verifiedMerged}`, "ok", 4500);
+        if (direction === "pull") await fetchCatalog();
+      }
+    } catch (err) {
+      showToast(err.message || "Помилка прямої синхронізації", "err");
+    } finally {
+      setRemoteButtonsDisabled(false);
+    }
+  };
+
+  remotePreviewPullBtn.onclick = () => runRemoteSync("pull", true);
+  remotePullBtn.onclick = () => runRemoteSync("pull", false);
+  remotePreviewPushBtn.onclick = () => runRemoteSync("push", true);
+  remotePushBtn.onclick = () => runRemoteSync("push", false);
+
+  const runSync = async (dryRun) => {
+    if (!loadedSyncData) return;
+    if (!dryRun) {
+      const ok = await openConfirmDialog({
+        title: "Застосувати синхронізацію каталогу?",
+        message: `Вибрані поля з «${loadedSyncName}» будуть оновлені в БД сервера. Користувачі, чат, плейлісти та історія НЕ змінюються.`,
+        confirmLabel: "Застосувати",
+        danger: false,
+      });
+      if (!ok) return;
+    }
+    previewBtn.disabled = true;
+    applySyncBtn.disabled = true;
+    try {
+      const res = await apiRequest("/api/admin/sync/import-catalog", {
+        method: "POST",
+        body: {
+          data: loadedSyncData,
+          dryRun,
+          applyYtm: applyYtmCheck.checked,
+          applyMood: applyMoodCheck.checked,
+          applyVerified: applyVerifiedCheck.checked,
+        },
+      });
+      renderSyncDiff(syncSummaryEl, syncResultHost, res, dryRun ? "Попередній перегляд" : "Застосовано");
+      if (!dryRun) {
+        showToast(`Синхронізацію виконано (YTM: ${res.ytmChanged}, настрій: ${res.moodChanged})`, "ok", 4500);
+        await fetchCatalog();
+      }
+    } catch (err) {
+      showToast(err.message || "Помилка синхронізації каталогу", "err");
+    } finally {
+      previewBtn.disabled = false;
+      applySyncBtn.disabled = false;
+    }
+  };
+
+  previewBtn.onclick = () => runSync(true);
+  applySyncBtn.onclick = () => runSync(false);
+
+  const el = h(
+    "div",
+    { class: "ytm-audit-list", style: { maxHeight: "none", overflowY: "visible", gap: "14px" } },
+    h(
+      "section",
+      { class: "card admin-logs-card" },
+      h(
+        "div",
+        { class: "admin-logs-header" },
+        h(
+          "div",
+          { class: "grow" },
+          h("h2", { class: "t-subtitle" }, "Ручний бекап бази даних"),
+          capsEl,
+        ),
+        h(
+          "div",
+          { class: "row-actions" },
+          h("label", { class: "check-row" }, sendTgCheck, "Надіслати в Telegram"),
+          refreshBtn,
+          runBtn,
+        ),
+      ),
+      listHost,
+    ),
+    h(
+      "section",
+      { class: "card admin-logs-card" },
+      h(
+        "div",
+        { class: "admin-logs-header" },
+        h(
+          "div",
+          { class: "grow" },
+          h("h2", { class: "t-subtitle" }, "Пряма синхронізація з віддаленим сервером"),
+          remoteHintEl,
+        ),
+      ),
+      h("div", { class: "admin-logs-toolbar" }, remoteUrlInput, remoteTokenInput),
+      h(
+        "div",
+        { class: "admin-logs-toolbar" },
+        h("label", { class: "check-row" }, applyYtmCheck, "YTM-посилання"),
+        h("label", { class: "check-row" }, applyMoodCheck, "Настрій / BPM"),
+        h("label", { class: "check-row" }, applyVerifiedCheck, "Кеш перевірених"),
+        remotePreviewPullBtn,
+        remotePullBtn,
+        remotePreviewPushBtn,
+        remotePushBtn,
+      ),
+      remoteSummaryEl,
+      remoteResultHost,
+    ),
+    h(
+      "section",
+      { class: "card admin-logs-card" },
+      h(
+        "div",
+        { class: "admin-logs-header" },
+        h(
+          "div",
+          { class: "grow" },
+          h("h2", { class: "t-subtitle" }, "Синхронізація через JSON-файл (резервний варіант)"),
+          h(
+            "p",
+            { class: "field-hint" },
+            "Експорт/імпорт YTM-посилань, настрою/BPM і кешу перевірених треків файлом — без перезапису користувачів, чату, плейлістів чи пелюсток.",
+          ),
+        ),
+        h("div", { class: "row-actions" }, exportSyncBtn),
+      ),
+      h(
+        "div",
+        { class: "admin-logs-toolbar" },
+        fileInput,
+        pickFileBtn,
+        fileNameEl,
+        previewBtn,
+        applySyncBtn,
+      ),
+      syncSummaryEl,
+      syncResultHost,
+    ),
+  );
+
+  refresh();
+
+  return {
+    el,
+    refresh,
+    destroy: () => {
+      destroyed = true;
+    },
+  };
+}

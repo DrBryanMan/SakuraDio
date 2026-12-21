@@ -789,15 +789,14 @@ async def get_favorite_tracks(session: AsyncSession, user_id: str) -> list[dict[
     return out
 
 
-async def add_favorite_track(session: AsyncSession, user_id: str, track_id: str) -> dict[str, Any]:
+async def add_favorite_track(session: AsyncSession, user_id: str, track_id: str) -> tuple[dict[str, Any], bool]:
     track = await load_track_with_relations(session, track_id)
     if not track or track.is_banned:
         raise HTTPException(status_code=404, detail="Трек не знайдено")
-    existing = await session.get(UserFavorite, {"user_id": user_id, "track_id": track_id})
-    if existing is None:
-        session.add(UserFavorite(user_id=user_id, track_id=track_id))
-        await session.flush()
-    return serialize_track(track)
+    from sqlalchemy.dialects.sqlite import insert
+    added = await session.scalar(insert(UserFavorite).values(user_id=user_id, track_id=track_id)
+                                 .on_conflict_do_nothing().returning(UserFavorite.track_id))
+    return serialize_track(track), bool(added)
 
 
 async def remove_favorite_track(session: AsyncSession, user_id: str, track_id: str) -> bool:
@@ -980,16 +979,16 @@ async def build_user_profile_payload(
     unique_tracks = int(req_counts_row[3] or 0)
     unique_animes = int(req_counts_row[4] or 0)
 
-    # Keep listens for deleted tracks in the count even when duration is unavailable.
-    total_listens, listen_seconds = (
-        await session.execute(
-            select(func.count(ListenLog.id), func.sum(Track.duration))
-            .select_from(ListenLog)
-            .outerjoin(Track, Track.id == ListenLog.track_id)
-            .where(ListenLog.user_id == user.id)
-        )
-    ).one()
-    total_listen_seconds = round(float(listen_seconds or 0.0))
+    from backend.db.models import ListeningTime, PlayLog
+    total_listens = await session.scalar(select(func.count(ListenLog.id)).where(ListenLog.user_id == user.id))
+    ms, starts, qualified = (await session.execute(select(
+        func.sum(ListeningTime.milliseconds), func.count(), func.sum(case((ListeningTime.qualified, 1), else_=0))
+    ).where(ListeningTime.user_id == user.id))).one()
+    legacy = await session.scalar(select(func.sum(Track.duration)).select_from(ListenLog)
+                                  .join(PlayLog, PlayLog.id == ListenLog.play_log_id)
+                                  .join(Track, Track.id == ListenLog.track_id)
+                                  .where(ListenLog.user_id == user.id, PlayLog.metered.is_(False)))
+    total_listen_seconds = round((ms or 0) / 1000 + (legacy or 0))
 
     # Leaderboard rank (matching /api/users primary ordering: ordersCount DESC, listensCount DESC)
     total_users_count = int(
@@ -1206,6 +1205,8 @@ async def build_user_profile_payload(
     all_favorites = await get_favorite_tracks(session, user.id)
     favorites_count = len(all_favorites)
     visible_favorites = [] if favorites_hidden else all_favorites
+    from backend.services.discoveries import summary
+    discoveries = await summary(session, user.id, visible_favorites) if viewer_user_id == user.id else None
 
     all_favorite_artists = await get_favorite_artists(session, user.id)
     favorite_artists_count = len(all_favorite_artists)
@@ -1298,6 +1299,7 @@ async def build_user_profile_payload(
             "playedOrdersCount": int(played_orders or 0),
             "listensCount": int(total_listens or 0),
             "totalListenSeconds": total_listen_seconds,
+            "measuredSeconds": round((ms or 0) / 1000), "listeningStarts": starts, "qualifiedListens": int(qualified or 0),
             "uniqueTracksCount": int(unique_tracks or 0),
             "uniqueAnimesCount": int(unique_animes or 0),
             "uniqueArtistsCount": int(unique_artists or 0),
@@ -1318,6 +1320,7 @@ async def build_user_profile_payload(
         "showcaseAnimes": showcase_animes,
         "historyHidden": history_hidden,
         "favoritesHidden": favorites_hidden,
+        "discoveries": discoveries,
         "activeOrder": active_order,
         "recentOrders": [] if history_hidden else recent_orders,
         "recentVotes": [] if history_hidden else recent_votes,

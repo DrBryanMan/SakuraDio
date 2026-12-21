@@ -13,6 +13,7 @@ import { createPlaylistAddButton } from "./playlist-picker.js";
 import { createPreviewButton, stopTrackPreview } from "../core/preview.js";
 import { openOrderDialog, quickOrderTrack } from "./order-dialog.js";
 import { createPersonalTrackActions, renderMetaLinks, tickCooldownBadges } from "./anime-cards.js";
+import { createRandomFavoriteButton } from "./random-favorite.js";
 import { showToast } from "./toast.js";
 
 const VIEW_MODE_KEY = "sakuradio.searchViewMode";
@@ -645,6 +646,7 @@ export function openSearchModal() {
         "div",
         { class: "dialog-head search-modal-head" },
         h("h1", null, "Замовити трек"),
+        createRandomFavoriteButton(close),
         h(
           "button",
           {

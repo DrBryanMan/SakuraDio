@@ -14,6 +14,7 @@ const MAX_LOCAL_NOTIFICATIONS = 60;
 export const NOTIFICATION_CHANNELS = Object.freeze(["local", "browser", "telegram"]);
 
 export const NOTIFICATION_KIND_META = Object.freeze({
+  discovery: { emoji: "🌱", label: "Музичне відкриття", tone: "accent" },
   order_playing: { emoji: "🎵", label: "Зараз в етері", tone: "accent" },
   order_next: { emoji: "⏳", label: "Наступний трек", tone: "info" },
   dedication: { emoji: "💌", label: "Присвята", tone: "pink" },
@@ -25,6 +26,13 @@ export const NOTIFICATION_KIND_META = Object.freeze({
 });
 
 export const NOTIFICATION_KIND_OPTIONS = Object.freeze([
+  {
+    id: "discovery",
+    group: "Етер і замовлення",
+    emoji: "🌱",
+    label: "Музичні відкриття",
+    desc: "Коли хтось додає твій трек до обраного під час етеру",
+  },
   {
     id: "order_playing",
     group: "Етер і замовлення",

@@ -107,6 +107,8 @@ class Settings:
     log_file_enabled: bool = field(default_factory=lambda: _env_bool("LOG_FILE_ENABLED", True))
     backup_telegram_bot_token: str = field(default_factory=lambda: os.getenv("BACKUP_TELEGRAM_BOT_TOKEN", "").strip())
     backup_telegram_chat_id: str = field(default_factory=lambda: os.getenv("BACKUP_TELEGRAM_CHAT_ID", "").strip())
+    remote_sync_url: str = field(default_factory=lambda: os.getenv("REMOTE_SYNC_URL", "").strip().rstrip("/"))
+    remote_sync_admin_token: str = field(default_factory=lambda: os.getenv("REMOTE_SYNC_ADMIN_TOKEN", "").strip())
     telegram_bot_token: str = field(default_factory=lambda: os.getenv("TELEGRAM_BOT_TOKEN", "").strip())
     telegram_bot_username: str = field(
         default_factory=lambda: os.getenv("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@")

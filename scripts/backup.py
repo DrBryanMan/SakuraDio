@@ -1,4 +1,4 @@
-﻿"""Періодичний бекап БД sakuradio. з відправкою в Telegram.
+﻿"""Періодичний бекап SQLite БД SakuraDio з відправкою в Telegram.
 
 Запуск:
   python scripts/backup.py          # один бекап
@@ -6,13 +6,12 @@
 
 .env: BACKUP_TELEGRAM_BOT_TOKEN, BACKUP_TELEGRAM_CHAT_ID,
       BACKUP_INTERVAL_HOURS (24), BACKUP_KEEP (14), BACKUP_DIR (./backups)
-Підтримує SQLite (sqlite3 backup API) та PostgreSQL (потрібен pg_dump).
+Використовує безпечний sqlite3 backup API (сумісний із WAL).
 """
 import gzip
 import os
 import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import time
@@ -48,15 +47,6 @@ def dump_sqlite(url: str, out: Path) -> None:
             shutil.copyfileobj(f_in, f_out)
 
 
-def dump_postgres(url: str, out: Path) -> None:
-    clean = url.replace("+asyncpg", "").replace("+psycopg", "")
-    with gzip.open(out, "wb") as f_out:
-        p = subprocess.Popen(["pg_dump", "--no-owner", clean], stdout=subprocess.PIPE)
-        shutil.copyfileobj(p.stdout, f_out)
-        if p.wait() != 0:
-            raise RuntimeError("pg_dump завершився з помилкою")
-
-
 def send_telegram(path: Path) -> None:
     token = os.getenv("BACKUP_TELEGRAM_BOT_TOKEN")
     chat = os.getenv("BACKUP_TELEGRAM_CHAT_ID")
@@ -82,16 +72,23 @@ def rotate(directory: Path, keep: int) -> None:
         log(f"Видалено старий бекап {old.name}")
 
 
-def run_once() -> None:
-    url = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./storage/sakuradio.db")
-    directory = backup_dir()
-    directory.mkdir(parents=True, exist_ok=True)
-    kind = "sqlite" if url.startswith("sqlite") else "sql"
-    out = directory / f"sakuradio-{datetime.now():%Y%m%d-%H%M%S}.{kind}.gz"
-    (dump_sqlite if kind == "sqlite" else dump_postgres)(url, out)
+def run_once(
+    *,
+    send_tg: bool = True,
+    database_url: str | None = None,
+    directory: Path | None = None,
+    keep: int | None = None,
+) -> Path:
+    url = database_url or os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./storage/sakuradio.db")
+    target_dir = directory or backup_dir()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    out = target_dir / f"sakuradio-{datetime.now():%Y%m%d-%H%M%S}.sqlite.gz"
+    dump_sqlite(url, out)
     log(f"Створено {out.name} ({out.stat().st_size // 1024} КБ)")
-    send_telegram(out)
-    rotate(directory, int(os.getenv("BACKUP_KEEP", "14")))
+    if send_tg:
+        send_telegram(out)
+    rotate(target_dir, keep if keep is not None else int(os.getenv("BACKUP_KEEP", "14")))
+    return out
 
 
 def backup_dir() -> Path:

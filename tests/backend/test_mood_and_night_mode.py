@@ -119,7 +119,7 @@ def test_compute_night_mode_state_three_phases():
 @pytest.mark.asyncio
 async def test_night_mode_blocks_deep_night_orders_and_filters_autodj(test_env, monkeypatch):
     sf = test_env["session_factory"]
-    engine = RadioEngine(session_factory=sf)
+    engine = RadioEngine(session_factory=sf, ytm=test_env["ytm"])
     engine.night_mode_enabled = True
     engine.night_mode_start_hour = 23
     engine.night_mode_end_hour = 7

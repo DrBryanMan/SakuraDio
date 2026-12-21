@@ -9,6 +9,7 @@ import logging
 import math
 import random
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -28,7 +29,9 @@ from backend.db.models import (
     Anime,
     ChatMessage,
     GuestProfile,
+    new_uuid,
     PlayLog,
+    RadioCheckpoint,
     QueueItem,
     QueueVote,
     Track,
@@ -66,7 +69,10 @@ from backend.services.guests import (
     resolve_or_create_guest,
     serialize_guest_brief,
 )
+from backend.services.listening import ListeningClock
+from backend.services.playback import build_pool, inspect_source, probe_track
 from backend.services.playlists import load_playlist_broadcast_info
+from backend.services.rewards import refund_tracks
 from backend.services.security import rate_limiter
 from backend.services.stats import (
     get_state_stats_summary,
@@ -275,7 +281,18 @@ class RadioEngine:
         self._session_factory = session_factory or async_session_factory
         self._ytm = ytm or ytm_service
         self._lock = asyncio.Lock()
-        self.catalog_version: int = 1
+        self.catalog_version = time.time_ns() // 1000
+        self._pool = None
+        self._advance_lock = asyncio.Lock()
+        self._failed_videos = set()
+        self._hearing = ListeningClock()
+        self._flush_task = None
+        self._state_revision = 0
+        self.boot = time.monotonic()
+        self.metrics = {"orders": deque(maxlen=100), "changes": deque(maxlen=100)}
+        self.connections = self.failures = 0
+        self._recent_connections = deque(maxlen=2048)
+        self.reconnect_times = deque(maxlen=2048)
         self.current: dict[str, Any] | None = None
         self.cooldown_seconds: int = self._load_persisted_int("cooldownSeconds", settings.cooldown_seconds)
         self.anime_cooldown_seconds: int = self._load_persisted_int(
@@ -366,6 +383,14 @@ class RadioEngine:
             except Exception:
                 extra = 0
         return len(unique_keys) + extra
+
+    def is_hearing(self, uid):
+        now = time.time()
+        cur = self.current
+        if not cur or self.broadcast_paused or now >= cur["startedAt"] / 1000 + cur["duration"]:
+            return False
+        return any(m.get("userId") == uid and m.get("listening") and m.get("heardUntil", 0) > now
+                   for m in self._clients.values())
 
     def get_user_presence(self, user_id: str | None) -> str:
         """Return live WebSocket presence for a user: 'listening' | 'online' | 'offline'."""
@@ -782,6 +807,7 @@ class RadioEngine:
                     self._prune_anime_cooldowns(now_ts)
 
             self._save_persisted_settings()
+            await self._checkpoint()
         await self.broadcast_state()
         return self.cooldown_seconds, self.anime_cooldown_seconds
 
@@ -803,6 +829,7 @@ class RadioEngine:
                     "custom": True,
                 }
             self._prune_cooldowns(now_ts)
+            await self._checkpoint()
         await self.broadcast_state()
 
     async def set_anime_cooldown(self, anime_id: str, remaining_seconds: int) -> None:
@@ -819,12 +846,14 @@ class RadioEngine:
                     "custom": True,
                 }
             self._prune_anime_cooldowns(now_ts)
+            await self._checkpoint()
         await self.broadcast_state()
 
     async def clear_all_cooldowns(self) -> int:
         async with self._lock:
             count = len(self._cooldowns)
             self._cooldowns.clear()
+            await self._checkpoint()
         await self.broadcast_state()
         return count
 
@@ -832,6 +861,7 @@ class RadioEngine:
         async with self._lock:
             count = len(self._anime_cooldowns)
             self._anime_cooldowns.clear()
+            await self._checkpoint()
         await self.broadcast_state()
         return count
 
@@ -929,7 +959,7 @@ class RadioEngine:
 
     def _schedule_track_timers(self, duration_sec: float) -> None:
         self._cancel_timers()
-        safe_dur = normalize_playable_duration(duration_sec)
+        safe_dur = max(0.05, duration_sec)
         loop = asyncio.get_running_loop()
 
         async def _on_end() -> None:
@@ -960,10 +990,12 @@ class RadioEngine:
         self._cancel_timers()
         loop = asyncio.get_running_loop()
 
+        expected = self.current
+
         async def _on_retry() -> None:
             try:
                 await asyncio.sleep(max(3.0, float(delay_sec)))
-                if self._started and not self.broadcast_paused and self.current is None:
+                if self._started and not self.broadcast_paused and self.current is expected:
                     await self.play_next()
             except asyncio.CancelledError:
                 return
@@ -971,6 +1003,75 @@ class RadioEngine:
                 logger.exception("Radio retry timer error: %s", exc)
 
         self._timer_task = loop.create_task(_on_retry())
+
+    async def _checkpoint(self, session=None):
+        payload = json.dumps(dict(current=self.current, paused=self.broadcast_paused,
+                                  playlist=self.active_playlist_id, cursor=self._playlist_cursor_track_id,
+                                  tracks=self._cooldowns, anime=self._anime_cooldowns))
+        if session is None:
+            async with self._session_factory() as db:
+                await db.merge(RadioCheckpoint(id=1, payload=payload))
+                await db.commit()
+        else:
+            await session.merge(RadioCheckpoint(id=1, payload=payload))
+
+    async def _restore(self):
+        async with self._session_factory() as session:
+            row = await session.get(RadioCheckpoint, 1)
+            if not row:
+                return False
+            try:
+                saved = json.loads(row.payload)
+            except ValueError:
+                return False
+            self._cooldowns = saved["tracks"]
+            self._anime_cooldowns = saved["anime"]
+            self._prune_cooldowns()
+            self._prune_anime_cooldowns()
+            if self.active_playlist_id == saved["playlist"]:
+                self._playlist_cursor_track_id = saved["cursor"]
+            self.broadcast_paused = saved["paused"]
+            if self.broadcast_paused:
+                return True
+            cur = saved["current"]
+            if not cur or not cur.get("meterId"):
+                return False
+            log = await session.get(PlayLog, cur["meterId"])
+            if not log or log.track_id != cur["id"]:
+                return False
+            track = await load_track_with_relations(session, cur["id"])
+            if not track or track.is_banned:
+                return False
+        remaining = cur["duration"] - (time.time() - cur["startedAt"] / 1000)
+        if remaining <= 0 or remaining > cur["duration"] + 1:
+            return False
+        probe = await self._probe(cur["id"])
+        if not probe or not probe.source or not probe.matches(track):
+            return False
+        cur.update(probe.serialize(track))
+        remaining = cur["duration"] - (time.time() - cur["startedAt"] / 1000)
+        if remaining <= 0:
+            return False
+        self.current = cur
+        self._schedule_track_timers(remaining)
+        return True
+
+    async def flush_listening(self):
+        async with self._lock:
+            self._hearing.sync(self._clients.values(), self.current)
+            if self._hearing.pending:
+                async with self._session_factory() as session:
+                    batch = await self._hearing.flush(session)
+                    await session.commit()
+                self._hearing.acknowledge(batch)
+
+    async def _flush_loop(self):
+        while True:
+            await asyncio.sleep(15)
+            try:
+                await self.flush_listening()
+            except Exception:
+                logger.exception("Failed to flush listening intervals")
 
     async def start(self) -> None:
         """Load persisted cooldowns & start broadcast if tracks exist."""
@@ -1013,10 +1114,20 @@ class RadioEngine:
                                 }
         if self.active_playlist_id:
             await self.refresh_active_playlist_info()
-        await self.play_next()
+        async with self._session_factory() as session:
+            await self._load_playable_pool(session)
+        self.current = None
+        if not await self._restore():
+            await self.play_next()
+        self._flush_task = asyncio.create_task(self._flush_loop())
 
     async def stop(self) -> None:
         self._started = False
+        if self._flush_task:
+            self._flush_task.cancel()
+            await asyncio.gather(self._flush_task, return_exceptions=True)
+            self._flush_task = None
+        await self.flush_listening()
         tasks = [t for t in (self._timer_task, self._prefetch_task) if t and not t.done()]
         self._cancel_timers()
         if tasks:
@@ -1028,28 +1139,20 @@ class RadioEngine:
                 pass
         self._clients.clear()
 
-    async def _load_playable_pool(self, session: AsyncSession) -> list[Track]:
-        stmt = (
-            select(Track)
-            .where(Track.is_banned.is_(False))
-            .options(
-                selectinload(Track.anime),
-                selectinload(Track.release),
-                selectinload(Track.audio_file),
-                selectinload(Track.artist_links).selectinload(TrackArtist.artist),
-            )
-        )
-        tracks = (await session.execute(stmt)).scalars().all()
-        pool: list[Track] = []
-        for tr in tracks:
-            if tr.audio_file_id and tr.audio_file:
-                if audio_file_disk_path(tr.audio_file).exists():
-                    pool.append(tr)
-                continue
-            if tr.ytm_status != "not_found" or tr.tv_audio:
-                pool.append(tr)
-        self._pool_size = len(pool)
-        return pool
+    async def _load_playable_pool(self, session):
+        if self._pool is None:
+            version = self.catalog_version
+            pool = await build_pool(session)
+            if version == self.catalog_version:
+                self._pool = pool
+                self._pool_size = len(pool)
+            return pool
+        return self._pool
+
+    def invalidate_catalog(self, *, rebuild_pool=True):
+        self.catalog_version += 1
+        if rebuild_pool:
+            self._pool = None
 
     async def load_sorted_queue(self, session: AsyncSession) -> list[QueueItem]:
         stmt = select(QueueItem).options(
@@ -1068,92 +1171,48 @@ class RadioEngine:
     async def _load_sorted_queue(self, session: AsyncSession) -> list[QueueItem]:
         return await self.load_sorted_queue(session)
 
-    async def _ensure_track_playable(
-        self,
-        session: AsyncSession,
-        track: Track,
-    ) -> tuple[bool, bool]:
-        """Ensure track has either an existing local file or valid YTM videoId + stream.
+    async def _ensure_track_playable(self, session, track):
+        result = await inspect_source(self._ytm, track, [], allow_tv=False)
+        return bool(result.source), await result.apply(session, track)
 
-        Returns (is_playable, catalog_was_mutated).
-        """
-        if track.is_banned:
-            return False, False
-        if track.audio_file_id and track.audio_file:
-            path = audio_file_disk_path(track.audio_file)
-            if path.exists():
-                track.duration = normalize_playable_duration(track.audio_file.duration or track.duration)
-                return True, False
+    async def _probe(self, tid):
+        return await probe_track(self._session_factory, self._ytm, tid, self.catalog_version)
 
-        if track.ytm_video_id:
-            stream = await self._ytm.extract_stream_info(track.ytm_video_id)
-            if stream:
-                new_dur = normalize_playable_duration(stream.get("duration") or track.duration)
-                mutated = False
-                if abs(new_dur - (track.duration or 0.0)) > 1.5:
-                    track.duration = new_dur
-                    mutated = True
-                if track.ytm_status != "resolved":
-                    track.ytm_status = "resolved"
-                    mutated = True
-                if mutated:
-                    await session.flush()
-                return True, mutated
-            # Saved video temporarily unavailable (network/yt-dlp glitch or rate limit).
-            # Never poison a track that already has ytm_video_id with ytm_status="not_found".
-            logger.warning(
-                "Saved YTM video %s temporarily unavailable for track %s (%s); skipping without marking not_found",
-                track.ytm_video_id,
-                track.id,
-                track.title,
-            )
-            return False, False
+    def source_for(self, tid):
+        for item in (self.current, self._upcoming_preview):
+            if item and item["id"] == tid:
+                return item
+        return None
 
-        if track.ytm_status == "not_found":
-            if track.tv_audio:
-                track.duration = normalize_playable_duration(track.tv_video_duration or track.duration)
-                return True, False
-            return False, False
-
-        serialized = serialize_track(track)
-        try:
-            resolved = await self._ytm.resolve_track(
-                title=track.title,
-                artist_display=serialized["artistDisplay"],
-                anime_title=serialized["animeOriginalTitle"] or serialized["animeTitle"],
-            )
-        except YTMTransientError as exc:
-            logger.warning(
-                "Transient YTM error while resolving track %s (%s); keeping ytm_status=%s: %s",
-                track.id,
-                track.title,
-                track.ytm_status,
-                exc,
-            )
-            return False, False
-        if resolved:
-            track.ytm_video_id = resolved["videoId"]
-            track.link_youtube_music = resolved["url"]
-            track.duration = normalize_playable_duration(resolved["duration"])
-            track.ytm_status = "resolved"
-            await session.flush()
-            logger.info("Auto-resolved YTM for track %s (%s) -> %s", track.id, track.title, track.ytm_video_id)
-            return True, True
-
-        track.ytm_status = "not_found"
-        if track.tv_audio:
-            track.duration = normalize_playable_duration(track.tv_video_duration or track.duration)
-            await session.flush()
-            logger.info(
-                "Track %s (%s) not found on YTM, falling back to AnisongDB audio %s",
-                track.id,
-                track.title,
-                track.tv_audio,
-            )
-            return True, True
-        await session.flush()
-        logger.warning("Track %s (%s) not found on YouTube Music", track.id, track.title)
-        return False, True
+    async def failover(self, current, video_id):
+        """Move the entire broadcast together if opening the selected stream fails."""
+        if current is not self.current or not current or current.get("ytmVideoId") != video_id:
+            return
+        excluded = tuple(sorted(self._failed_videos | {video_id}))
+        probe = await probe_track(self._session_factory, self._ytm, current["id"],
+                                  self.catalog_version, excluded)
+        if not probe or not probe.source:
+            return
+        async with self._lock, self._session_factory() as session:
+            if self.current is not current:
+                return
+            track = await load_track_with_relations(session, current["id"])
+            if not probe.matches(track):
+                return
+            self._failed_videos.add(video_id)
+            self.failures += 1
+            probe.checks[video_id] = False
+            await probe.apply(session, track)
+            now = time.time()
+            remaining = probe.duration - (now - current["startedAt"] / 1000)
+            self.current = {**current, **probe.serialize(track),
+                            "streamRevision": max(current["streamRevision"] + 1, int(now * 1000))}
+            await self._checkpoint(session)
+            await session.commit()
+            self._hearing.sync(self._clients.values(), self.current)
+            if self._started:
+                self._schedule_track_timers(max(.05, remaining))
+        await self.broadcast_state()
 
     def _clear_upcoming(self) -> None:
         self._upcoming_track_id = None
@@ -1168,14 +1227,17 @@ class RadioEngine:
             "audioUrl": serialized.get("audioUrl") or "",
             "duration": normalize_playable_duration(serialized.get("duration")),
             "fromQueue": bool(from_queue),
+            "audioSource": serialized.get("audioSource"),
+            "ytmVideoId": serialized.get("ytmVideoId"),
         }
 
     async def _pick_auto_next_track(
         self,
         session: AsyncSession,
-        pool: list[Track],
+        pool,
         *,
         advance_cursor: bool,
+        check=None,
     ) -> tuple[Track | None, bool]:
         """Pick next playable track from active broadcast playlist or random catalog pool."""
         pool_by_id = {t.id: t for t in pool}
@@ -1208,6 +1270,8 @@ class RadioEngine:
                 self._playlist_cursor_track_id = None
                 self._save_persisted_settings()
 
+        if check:
+            await session.close()
         if playlist_ordered_ids and self.active_playlist_mode == "sequential":
             start_idx = 0
             if self._playlist_cursor_track_id in playlist_ordered_ids:
@@ -1217,7 +1281,7 @@ class RadioEngine:
             rotated = playlist_ordered_ids[start_idx:] + playlist_ordered_ids[:start_idx]
             for candidate_id in rotated[: min(8, len(rotated))]:
                 candidate = pool_by_id[candidate_id]
-                ok, mutated = await self._ensure_track_playable(session, candidate)
+                ok, mutated = await (check(candidate) if check else self._ensure_track_playable(session, candidate))
                 if mutated:
                     catalog_mutated = True
                 if ok:
@@ -1257,7 +1321,7 @@ class RadioEngine:
                     break
                 tried.add(candidate_id)
                 candidate = pool_by_id[candidate_id]
-                ok, mutated = await self._ensure_track_playable(session, candidate)
+                ok, mutated = await (check(candidate) if check else self._ensure_track_playable(session, candidate))
                 if mutated:
                     catalog_mutated = True
                 if ok:
@@ -1276,7 +1340,7 @@ class RadioEngine:
                     break
                 tried_fb.add(candidate_id)
                 candidate = pool_by_id[candidate_id]
-                ok, mutated = await self._ensure_track_playable(session, candidate)
+                ok, mutated = await (check(candidate) if check else self._ensure_track_playable(session, candidate))
                 if mutated:
                     catalog_mutated = True
                 if ok:
@@ -1285,37 +1349,60 @@ class RadioEngine:
 
         return chosen_track, catalog_mutated
 
-    async def _prefetch_upcoming(self) -> None:
-        broadcast_needed = False
-        async with self._lock:
-            if self.broadcast_paused or self.current is None:
+    async def _prepare_transition(self, *, prefetch=False):
+        async with self._session_factory() as session:
+            queue = await self._load_sorted_queue(session)
+            pool = await self._load_playable_pool(session)
+        attempts = {}
+        selected = None
+
+        async def check(candidate):
+            tid = candidate.id
+            if tid not in attempts:
+                attempts[tid] = await self._probe(tid)
+            return bool(attempts[tid] and attempts[tid].source), False
+
+        try:
+            async with asyncio.timeout(16):
+                for row in queue:
+                    if (await check(row.track))[0]:
+                        return attempts, (row.track_id, row.id)
+                    if prefetch:
+                        return attempts, None
+                if self._upcoming_track_id and not prefetch:
+                    upcoming = next((t for t in pool if t.id == self._upcoming_track_id), None)
+                    if upcoming and (await check(upcoming))[0]:
+                        return attempts, upcoming.id
+                if pool:
+                    async with self._session_factory() as session:
+                        selected, _ = await self._pick_auto_next_track(
+                            session, pool, advance_cursor=False, check=check)
+        except TimeoutError:
+            logger.warning("Playback selection timed out")
+        return attempts, selected.id if selected else None
+
+    async def _prefetch_upcoming(self):
+        current = self.current
+        if not current or self.broadcast_paused:
+            return
+        attempts, tid = await self._prepare_transition(prefetch=True)
+        if not tid or isinstance(tid, tuple):
+            return
+        async with self._lock, self._session_factory() as session:
+            if self.current is not current or self.broadcast_paused:
                 return
-            async with self._session_factory() as session:
-                queue_items = await self._load_sorted_queue(session)
-                if queue_items:
-                    self._clear_upcoming()
-                    top_track = queue_items[0].track
-                    if top_track and not top_track.audio_file_id and top_track.ytm_video_id:
-                        self._ytm.schedule_prefetch(top_track.ytm_video_id)
-                    return
-
-                pool = await self._load_playable_pool(session)
-                if not pool:
-                    return
-                chosen, mutated = await self._pick_auto_next_track(session, pool, advance_cursor=False)
-                if mutated:
-                    self.catalog_version += 1
-                    await session.commit()
-                if chosen is not None:
-                    if not chosen.audio_file_id and chosen.ytm_video_id:
-                        self._ytm.schedule_prefetch(chosen.ytm_video_id)
-                    ser = serialize_track(chosen)
-                    self._upcoming_track_id = chosen.id
-                    self._upcoming_preview = self._build_upcoming_preview(ser, from_queue=False)
-                    broadcast_needed = True
-
-        if broadcast_needed:
-            await self.broadcast_state()
+            if await session.scalar(select(QueueItem.id).limit(1)):
+                return
+            track = await load_track_with_relations(session, tid)
+            probe = attempts[tid]
+            if not probe.matches(track):
+                return
+            if await probe.apply(session, track):
+                self.invalidate_catalog(rebuild_pool=probe.missing)
+            await session.commit()
+            self._upcoming_track_id = tid
+            self._upcoming_preview = self._build_upcoming_preview(probe.serialize(track), from_queue=False)
+        await self.broadcast_state()
 
     async def _cleanup_finished_order_chat_messages(self, session: AsyncSession) -> list[str]:
         """Remove chat order cards whose tracks are neither currently playing nor queued."""
@@ -1332,218 +1419,219 @@ class RadioEngine:
         for mid in message_ids:
             await self.broadcast_chat_delete(mid)
 
-    async def play_next(self) -> None:
-        """Advance broadcast to the top queued item or a cooldown-respecting random track."""
-        broadcast_needed = False
-        deleted_order_msg_ids: list[str] = []
-        async with self._lock:
-            preselected_id = self._upcoming_track_id
-            self._clear_upcoming()
-            if self.broadcast_paused:
-                self.current = None
-                self._cancel_timers()
+    async def play_next(self):
+        started = time.monotonic()
+        previous = self.current
+        async with self._advance_lock:
+            if self.current is not previous or self.broadcast_paused:
                 return
+            # A vote may change the winner during extraction. Re-read the queue under
+            # the mutation lock and retry only if the new winner was not probed.
+            for _ in range(3):
+                config = (self.active_playlist_id, self.active_playlist_mode, self.catalog_version)
+                attempts, selected = await self._prepare_transition()
+                if self.current is not previous:
+                    return
+                if await self._commit_transition(attempts, selected, config) is not False:
+                    self.metrics["changes"].append(time.monotonic() - started)
+                    self.failures += sum(1 for p in attempts.values() if not p or not p.source)
+                    return
+            if self._started and not self.broadcast_paused:
+                self._schedule_retry_timer(1)
+
+    async def _commit_transition(self, attempts, selected, config):
+        broadcast_needed = False
+        deleted_order_msg_ids = []
+        async with self._lock:
+            if self.broadcast_paused:
+                return
+            if config != (self.active_playlist_id, self.active_playlist_mode, self.catalog_version):
+                return False
             async with self._session_factory() as session:
                 pool = await self._load_playable_pool(session)
-                if not pool:
+                queue = await self._load_sorted_queue(session)
+                chosen_track = chosen_queue_item = None
+                mutated = False
+                for item in queue:
+                    probe = attempts.get(item.track_id)
+                    if not probe or not probe.matches(item.track):
+                        if selected:
+                            return False
+                        break  # budget exhausted; leave unchecked votes in place
+                    mutated |= await probe.apply(session, item.track)
+                    if probe.source:
+                        if isinstance(selected, tuple) and selected[1] != item.id:
+                            return False
+                        chosen_track, chosen_queue_item = item.track, item
+                        break
+                    await refund_tracks(session, [item.track_id])
+                    await session.delete(item)
+                    await session.flush()
+                if selected and not chosen_track:
+                    # A withdrawn request must not turn into an automatic play.
+                    if isinstance(selected, tuple) or not any(t.id == selected for t in pool):
+                        return False
+                    chosen_track = await load_track_with_relations(session, selected)
+                    probe = attempts[selected]
+                    if not probe.matches(chosen_track):
+                        return False
+                    mutated |= await probe.apply(session, chosen_track)
+                    if self.active_playlist_id:
+                        self._playlist_cursor_track_id = selected
+                if mutated:
+                    self.invalidate_catalog(rebuild_pool=any(p and p.missing for p in attempts.values()))
+                self._clear_upcoming()
+                if chosen_track is None:
                     self.current = None
-                    self._cancel_timers()
+                    if self._started and pool:
+                        self._schedule_retry_timer(15)
+                    else:
+                        self._cancel_timers()
                     deleted_order_msg_ids = await self._cleanup_finished_order_chat_messages(session)
-                    if deleted_order_msg_ids:
-                        await session.commit()
+                    await self._checkpoint(session)
+                    await session.commit()
+                    self._hearing.sync(self._clients.values(), self.current)
                     broadcast_needed = True
                 else:
-                    queue_items = await self._load_sorted_queue(session)
-                    chosen_track: Track | None = None
-                    chosen_queue_item: QueueItem | None = None
-                    catalog_mutated = False
+                    requested_by: str | None = None
+                    requested_by_user_id: str | None = None
+                    requested_by_username: str | None = None
+                    requested_by_avatar: str | None = None
+                    target: str | None = None
+                    message: str | None = None
+                    if chosen_queue_item is not None:
+                        first_vote = min(chosen_queue_item.votes, key=lambda v: v.voted_at)
+                        requested_by = first_vote.user.username if first_vote.user else first_vote.nick
+                        requested_by_user_id = first_vote.user_id
+                        requested_by_username = first_vote.user.username if first_vote.user else None
+                        requested_by_avatar = first_vote.user.avatar if first_vote.user else None
+                        target = chosen_queue_item.target
+                        message = chosen_queue_item.message
+                        await session.delete(chosen_queue_item)
+                        await session.flush()
 
-                    # 1. Try queued tracks in priority order
-                    for q_item in queue_items:
-                        ok, mutated = await self._ensure_track_playable(session, q_item.track)
-                        if mutated:
-                            catalog_mutated = True
-                        if ok:
-                            chosen_track = q_item.track
-                            chosen_queue_item = q_item
-                            break
-                        else:
-                            # Unplayable track cannot remain stuck in queue
-                            await session.delete(q_item)
-                            await session.flush()
+                    self._failed_videos.clear()
+                    serialized = probe.serialize(chosen_track)
+                    now_sec = time.time()
+                    now_ms = int(now_sec * 1000)
+                    duration = normalize_playable_duration(serialized["duration"])
 
-                    # 2. Reuse pre-selected upcoming track if still valid (matches client crossfade preload)
-                    if chosen_track is None and preselected_id:
-                        pool_by_id = {t.id: t for t in pool}
-                        current_id = self.current["id"] if self.current else None
-                        candidate = pool_by_id.get(preselected_id)
-                        if candidate is not None and candidate.id != current_id:
-                            ok, mutated = await self._ensure_track_playable(session, candidate)
-                            if mutated:
-                                catalog_mutated = True
-                            if ok:
-                                chosen_track = candidate
-                                if self.active_playlist_id:
-                                    self._playlist_cursor_track_id = candidate.id
-
-                    # 3. Otherwise pick from active broadcast playlist (if set) or random catalog pool
-                    if chosen_track is None:
-                        chosen_track, auto_mutated = await self._pick_auto_next_track(
-                            session, pool, advance_cursor=True
-                        )
-                        if auto_mutated:
-                            catalog_mutated = True
-
-                    if catalog_mutated:
-                        self.catalog_version += 1
-
-                    if chosen_track is None:
-                        self.current = None
-                        if self._started and not self.broadcast_paused:
-                            logger.warning(
-                                "No playable track resolved from non-empty pool (%d tracks); scheduling retry in 15s",
-                                len(pool),
-                            )
-                            self._schedule_retry_timer(15.0)
-                        else:
-                            self._cancel_timers()
-                        deleted_order_msg_ids = await self._cleanup_finished_order_chat_messages(session)
-                        await session.commit()
-                        broadcast_needed = True
-                    else:
-                        requested_by: str | None = None
-                        requested_by_user_id: str | None = None
-                        requested_by_username: str | None = None
-                        requested_by_avatar: str | None = None
-                        target: str | None = None
-                        message: str | None = None
-                        if chosen_queue_item is not None:
-                            first_vote = min(chosen_queue_item.votes, key=lambda v: v.voted_at)
-                            requested_by = first_vote.user.username if first_vote.user else first_vote.nick
-                            requested_by_user_id = first_vote.user_id
-                            requested_by_username = first_vote.user.username if first_vote.user else None
-                            requested_by_avatar = first_vote.user.avatar if first_vote.user else None
-                            target = chosen_queue_item.target
-                            message = chosen_queue_item.message
-                            await session.delete(chosen_queue_item)
-                            await session.flush()
-
-                        serialized = serialize_track(chosen_track)
-                        now_sec = time.time()
-                        now_ms = int(now_sec * 1000)
-                        duration = normalize_playable_duration(serialized["duration"])
-
-                        self.current = {
-                            **serialized,
-                            "duration": duration,
-                            "startedAt": now_ms,
-                            "requestedBy": requested_by,
-                            "requestedByUserId": requested_by_user_id,
-                            "requestedByUsername": requested_by_username,
-                            "requestedByAvatar": requested_by_avatar,
-                            "target": target,
-                            "message": message,
-                            "streamRevision": now_ms,
+                    self.current = {
+                        **serialized,
+                        "duration": duration,
+                        "startedAt": now_ms,
+                        "requestedBy": requested_by,
+                        "requestedByUserId": requested_by_user_id,
+                        "requestedByUsername": requested_by_username,
+                        "requestedByAvatar": requested_by_avatar,
+                        "target": target,
+                        "message": message,
+                        "streamRevision": now_ms,
+                    }
+                    if self.cooldown_seconds > 0:
+                        self._cooldowns[chosen_track.id] = {
+                            "played_at": now_sec,
+                            "expires_at": now_sec + self.cooldown_seconds,
+                            "custom": False,
                         }
-                        if self.cooldown_seconds > 0:
-                            self._cooldowns[chosen_track.id] = {
-                                "played_at": now_sec,
-                                "expires_at": now_sec + self.cooldown_seconds,
-                                "custom": False,
-                            }
-                        if self.anime_cooldown_seconds > 0 and chosen_track.anime_id:
-                            self._anime_cooldowns[chosen_track.anime_id] = {
-                                "played_at": now_sec,
-                                "expires_at": now_sec + self.anime_cooldown_seconds,
-                                "custom": False,
-                            }
-                        self._prune_cooldowns(now_sec)
-                        self._prune_anime_cooldowns(now_sec)
+                    if self.anime_cooldown_seconds > 0 and chosen_track.anime_id:
+                        self._anime_cooldowns[chosen_track.anime_id] = {
+                            "played_at": now_sec,
+                            "expires_at": now_sec + self.anime_cooldown_seconds,
+                            "custom": False,
+                        }
+                    self._prune_cooldowns(now_sec)
+                    self._prune_anime_cooldowns(now_sec)
 
-                        play_entry = await record_play(
+                    play_entry = await record_play(
+                        session,
+                        track_data=serialized,
+                        requested_by=requested_by,
+                        requested_by_user_id=requested_by_user_id,
+                    )
+                    play_entry.metered = True
+                    if requested_by is not None:
+                        from backend.services.rewards import reward_referral_on_play
+                        await reward_referral_on_play(session, requested_by_user_id)
+                        self.current["playLogId"] = play_entry.id
+                        await record_request_event(
                             session,
                             track_data=serialized,
-                            requested_by=requested_by,
-                            requested_by_user_id=requested_by_user_id,
+                            nick=requested_by,
+                            user_id=requested_by_user_id,
+                            target=target,
+                            message=message,
+                            event_type="played",
                         )
-                        if requested_by is not None:
-                            from backend.services.rewards import reward_referral_on_play
-                            await reward_referral_on_play(session, requested_by_user_id)
-                            self.current["playLogId"] = play_entry.id
-                            await record_request_event(
+                        listening_uids = {
+                            str(meta["userId"])
+                            for meta in self._clients.values()
+                            if meta.get("listening") and meta.get("userId")
+                        }
+                        if listening_uids:
+                            await record_user_listens(
                                 session,
-                                track_data=serialized,
-                                nick=requested_by,
-                                user_id=requested_by_user_id,
-                                target=target,
-                                message=message,
-                                event_type="played",
+                                play_log_id=play_entry.id,
+                                user_ids=listening_uids,
+                                track_id=chosen_track.id,
+                                anime_id=chosen_track.anime_id,
                             )
-                            listening_uids = {
-                                str(meta["userId"])
-                                for meta in self._clients.values()
-                                if meta.get("listening") and meta.get("userId")
-                            }
-                            if listening_uids:
-                                await record_user_listens(
-                                    session,
-                                    play_log_id=play_entry.id,
-                                    user_ids=listening_uids,
-                                    track_id=chosen_track.id,
-                                    anime_id=chosen_track.anime_id,
-                                )
-                        else:
-                            self.current["playLogId"] = None
-                        deleted_order_msg_ids = await self._cleanup_finished_order_chat_messages(session)
-                        pending_notifs: list[tuple[str, dict[str, Any]]] = []
-                        from backend.services.notifications import create_notification
+                    else:
+                        self.current["playLogId"] = None
+                    self.current["meterId"] = play_entry.id
+                    deleted_order_msg_ids = await self._cleanup_finished_order_chat_messages(session)
+                    pending_notifs: list[tuple[str, dict[str, Any]]] = []
+                    from backend.services.notifications import create_notification
 
-                        if requested_by_user_id:
-                            n_play = await create_notification(
-                                session,
-                                user_id=requested_by_user_id,
-                                kind="order_playing",
-                                title="Твоє замовлення зараз в етері!",
-                                body=f"{serialized['title']} — {serialized['artistDisplay']}",
-                                link="/",
-                            )
-                            if n_play:
-                                pending_notifs.append((requested_by_user_id, n_play))
-
-                        remaining_q = await self._load_sorted_queue(session)
-                        if remaining_q:
-                            next_qi = remaining_q[0]
-                            next_votes = list(next_qi.votes or [])
-                            if next_votes:
-                                next_first = min(next_votes, key=lambda v: v.voted_at)
-                                if next_first.user_id and next_first.user_id != requested_by_user_id:
-                                    next_title = next_qi.track.title if next_qi.track else ""
-                                    if next_title:
-                                        n_next = await create_notification(
-                                            session,
-                                            user_id=next_first.user_id,
-                                            kind="order_next",
-                                            title="Твій трек вийде в етер наступним!",
-                                            body=next_title,
-                                            link="/",
-                                        )
-                                        if n_next:
-                                            pending_notifs.append((next_first.user_id, n_next))
-
-                        await session.commit()
-
-                        if self._started:
-                            self._schedule_track_timers(duration)
-                        broadcast_needed = True
-                        logger.info(
-                            "Now playing: %s — %s (%s, %.1fs, by=%s)",
-                            serialized["title"],
-                            serialized["artistDisplay"],
-                            serialized["audioSource"],
-                            duration,
-                            requested_by or "random",
+                    if requested_by_user_id:
+                        n_play = await create_notification(
+                            session,
+                            user_id=requested_by_user_id,
+                            kind="order_playing",
+                            title="Твоє замовлення зараз в етері!",
+                            body=f"{serialized['title']} — {serialized['artistDisplay']}",
+                            link="/",
                         )
+                        if n_play:
+                            pending_notifs.append((requested_by_user_id, n_play))
 
+                    remaining_q = await self._load_sorted_queue(session)
+                    if remaining_q:
+                        next_qi = remaining_q[0]
+                        next_votes = list(next_qi.votes or [])
+                        if next_votes:
+                            next_first = min(next_votes, key=lambda v: v.voted_at)
+                            if next_first.user_id and next_first.user_id != requested_by_user_id:
+                                next_title = next_qi.track.title if next_qi.track else ""
+                                if next_title:
+                                    n_next = await create_notification(
+                                        session,
+                                        user_id=next_first.user_id,
+                                        kind="order_next",
+                                        title="Твій трек вийде в етер наступним!",
+                                        body=next_title,
+                                        link="/",
+                                    )
+                                    if n_next:
+                                        pending_notifs.append((next_first.user_id, n_next))
+
+                    await self._checkpoint(session)
+                    await session.commit()
+                    self._hearing.sync(self._clients.values(), self.current)
+
+                    if self._started:
+                        self._schedule_track_timers(duration)
+                    broadcast_needed = True
+                    logger.info(
+                        "Now playing: %s — %s (%s, %.1fs, by=%s)",
+                        serialized["title"],
+                        serialized["artistDisplay"],
+                        serialized["audioSource"],
+                        duration,
+                        requested_by or "random",
+                    )
+
+        await self.notify_refunds(session)
         if deleted_order_msg_ids:
             await self._broadcast_chat_deletes(deleted_order_msg_ids)
         if broadcast_needed:
@@ -1554,12 +1642,16 @@ class RadioEngine:
 
             enqueue_telegram_notification(uid, notif_payload)
 
+    async def notify_refunds(self, session):
+        for uid in session.info.pop("refunds", ()):
+            await self.send_to_user(uid, {"type": "rewards_changed"})
+
     async def on_catalog_changed(self, reason: str = "") -> None:
         """Rebuild pool after catalog mutations, clean invalid queue entries, recover from silence."""
         should_advance = False
         deleted_order_msg_ids: list[str] = []
         async with self._lock:
-            self.catalog_version += 1
+            self.invalidate_catalog()
             async with self._session_factory() as session:
                 pool = await self._load_playable_pool(session)
                 pool_ids = {t.id for t in pool}
@@ -1570,6 +1662,7 @@ class RadioEngine:
                 q_items = (await session.execute(select(QueueItem))).scalars().all()
                 for item in q_items:
                     if item.track_id not in pool_ids:
+                        await refund_tracks(session, [item.track_id])
                         await session.delete(item)
                 await session.flush()
 
@@ -1586,6 +1679,9 @@ class RadioEngine:
                         refreshed = await load_track_with_relations(session, cur_id)
                         if refreshed:
                             ser = serialize_track(refreshed)
+                            # Metadata edits must not undo the source selected for this play.
+                            for field in ("duration", "ytmVideoId", "audioSource", "audioUrl", "audioFileId"):
+                                ser.pop(field, None)
                             self.current.update(ser)
                 elif pool_ids and self._started and not self.broadcast_paused:
                     should_advance = True
@@ -1610,6 +1706,7 @@ class RadioEngine:
                 deleted_order_msg_ids = await self._cleanup_finished_order_chat_messages(session)
                 await session.commit()
 
+        await self.notify_refunds(session)
         logger.info("Catalog updated (v%s): %s", self.catalog_version, reason or "mutation")
         if deleted_order_msg_ids:
             await self._broadcast_chat_deletes(deleted_order_msg_ids)
@@ -1622,7 +1719,7 @@ class RadioEngine:
         """Immediately switch live broadcast to newly selected YTM version if track is playing."""
         swapped = False
         async with self._lock:
-            self.catalog_version += 1
+            self.invalidate_catalog()
             if self.current and self.current["id"] == track_id and not self.current.get("audioFileId"):
                 async with self._session_factory() as session:
                     refreshed = await load_track_with_relations(session, track_id)
@@ -1641,10 +1738,14 @@ class RadioEngine:
                             "target": self.current.get("target"),
                             "message": self.current.get("message"),
                             "playLogId": self.current.get("playLogId"),
+                            "meterId": self.current.get("meterId"),
                             "streamRevision": now_ms,
                         }
                         if self._started:
                             self._schedule_track_timers(duration)
+                        await self._checkpoint(session)
+                        await session.commit()
+                        self._failed_videos.clear()
                         swapped = True
 
         await self.broadcast_state()
@@ -1772,6 +1873,7 @@ class RadioEngine:
         blossom: bool = False,
     ) -> dict[str, Any]:
         """Add a track request or vote to the queue following PROMPT.md section 3.1."""
+        started = time.monotonic()
         clean_nick = (nick or "").strip()[:30] or "Анонім"
         clean_target = (target or "").strip()[:30] or None
         clean_message = (message or "").strip()[:80] or None
@@ -1783,6 +1885,17 @@ class RadioEngine:
         guest_client_ids: list[str] = []
         updated_guest_msg_ids: list[str] = []
 
+        async with self._session_factory() as session:
+            if self.current and self.current["id"] == track_id:
+                raise RadioError("Ця пісня зараз грає")
+            queued = await session.scalar(select(QueueItem.id).where(QueueItem.track_id == track_id))
+            if not queued:
+                already = QueueVote.client_id == client_id
+                if user_id:
+                    already = or_(already, QueueVote.user_id == user_id)
+                if await session.scalar(select(QueueVote.id).where(already).limit(1)):
+                    raise RadioError("Ви вже віддали голос. Дочекайтесь відтворення вашої пісні.")
+        probe = None if queued else await self._probe(track_id)
         async with self._lock:
             async with self._session_factory() as session:
                 acting_user: User | None = None
@@ -1809,6 +1922,7 @@ class RadioEngine:
                 if blossom and int(acting_user.blossom_balance or 0) < 1:
                     raise RadioError("Недостатньо пелюсток")
                 from backend.services.rewards import add_ledger, vote_weight
+                receipt = new_uuid()
                 frozen_weight = vote_weight(acting_user) + (99 if blossom else 0)
 
                 track = await load_track_with_relations(session, track_id)
@@ -1873,9 +1987,12 @@ class RadioEngine:
 
                 if existing_item is None:
                     # First time this track enters queue — ensure it can actually play (auto-resolve YTM!)
-                    ok, mutated = await self._ensure_track_playable(session, track)
+                    if probe is None or not probe.matches(track):
+                        raise RadioError("Трек змінився, повторіть замовлення")
+                    mutated = await probe.apply(session, track)
+                    ok = bool(probe.source)
                     if mutated:
-                        self.catalog_version += 1
+                        self.invalidate_catalog(rebuild_pool=probe.missing)
                     if not ok:
                         await session.commit()
                         raise RadioError(
@@ -1896,6 +2013,7 @@ class RadioEngine:
                             user_id=acting_user.id if acting_user else None,
                             client_ip=client_ip,
                             nick=clean_nick,
+                            receipt=receipt,
                             weight=frozen_weight,
                             is_blossom=blossom,
                         )
@@ -1930,6 +2048,7 @@ class RadioEngine:
                             user_id=acting_user.id if acting_user else None,
                             client_ip=client_ip,
                             nick=clean_nick,
+                            receipt=receipt,
                             weight=frozen_weight,
                             is_blossom=blossom,
                         )
@@ -1938,7 +2057,12 @@ class RadioEngine:
                     event_text = f"@{clean_nick} підтримав «{serialized['title']}»"
 
                 if blossom and acting_user is not None:
-                    await add_ledger(session, acting_user, "blossom_spend", blossom_delta=-1, note=serialized["title"])
+                    from fastapi import HTTPException
+                    try:
+                        await add_ledger(session, acting_user, "blossom_spend", blossom_delta=-1,
+                                         operation=f"spend:{receipt}", note=serialized["title"])
+                    except HTTPException as exc:
+                        raise RadioError(exc.detail) from exc
 
                 is_own_order = existing_item is None
                 if existing_item is not None and existing_item.votes:
@@ -2015,6 +2139,7 @@ class RadioEngine:
             from backend.services.telegram import enqueue_telegram_notification
 
             enqueue_telegram_notification(d_uid, d_payload)
+        self.metrics["orders"].append(time.monotonic() - started)
         return {"ok": True, "message": event_text}
 
     async def unvote(self, *, client_id: str, user_id: str | None = None) -> dict[str, Any]:
@@ -2039,6 +2164,15 @@ class RadioEngine:
                 vote_user_id = vote.user_id
                 vote_nick = vote.nick
                 was_blossom = bool(vote.is_blossom)
+                first = await session.scalar(select(QueueVote.id).where(QueueVote.queue_item_id == item_id)
+                                             .order_by(QueueVote.voted_at, QueueVote.id).limit(1))
+                if vote.id == first:
+                    item = await session.get(QueueItem, item_id)
+                    item.target = item.message = None
+                    removed = await session.scalars(delete(ChatMessage).where(
+                        ChatMessage.kind == "order", ChatMessage.track_id == track_id
+                    ).returning(ChatMessage.id))
+                    deleted_order_msg_ids.extend(removed)
                 await session.delete(vote)
                 await session.flush()
 
@@ -2046,7 +2180,7 @@ class RadioEngine:
                     user = await session.get(User, vote_user_id)
                     if user:
                         from backend.services.rewards import add_ledger
-                        await add_ledger(session, user, "blossom_refund", blossom_delta=1, note="Відкликано заявку")
+                        await add_ledger(session, user, "blossom_refund", blossom_delta=1, note="Відкликано заявку", operation=f"refund:{vote.receipt}")
 
                 await remove_pending_vote_request_log(
                     session,
@@ -2063,7 +2197,7 @@ class RadioEngine:
                 if not remaining:
                     await session.execute(delete(QueueItem).where(QueueItem.id == item_id))
                     await session.flush()
-                    deleted_order_msg_ids = await self._cleanup_finished_order_chat_messages(session)
+                    deleted_order_msg_ids.extend(await self._cleanup_finished_order_chat_messages(session))
                 await session.commit()
                 changed = True
 
@@ -2077,10 +2211,12 @@ class RadioEngine:
         """Clear all accumulated order, play, and listening statistics (admin action)."""
         async with self._lock:
             async with self._session_factory() as session:
+                self._hearing = ListeningClock()
                 counts = await reset_all_stats(session)
                 await session.commit()
             if self.current is not None:
-                self.current["playLogId"] = None
+                self.current["playLogId"] = self.current["meterId"] = None
+                await self._checkpoint()
 
         await self.broadcast_state()
         await self.broadcast_event("Адміністратор скинув статистику етеру")
@@ -2091,10 +2227,12 @@ class RadioEngine:
         deleted_order_msg_ids: list[str] = []
         async with self._lock:
             was_paused = self.broadcast_paused
+            self._hearing.sync([], None)
             self.broadcast_paused = True
             self.current = None
             self._clear_upcoming()
             self._cancel_timers()
+            await self._checkpoint()
             async with self._session_factory() as session:
                 deleted_order_msg_ids = await self._cleanup_finished_order_chat_messages(session)
                 if deleted_order_msg_ids:
@@ -2113,6 +2251,7 @@ class RadioEngine:
             was_paused = self.broadcast_paused
             self.broadcast_paused = False
             needs_play = self.current is None
+            await self._checkpoint()
 
         if needs_play:
             await self.play_next()
@@ -2132,11 +2271,13 @@ class RadioEngine:
         return snapshot.for_listener(client_id, user_id)
 
     async def _build_state_snapshot(self) -> _StateSnapshot:
+        self._state_revision += 1
+        revision = self._state_revision
         now_ms = int(time.time() * 1000)
         current_out = None
         if self.current is not None:
             elapsed = max(0.0, (now_ms - int(self.current["startedAt"])) / 1000.0)
-            current_out = {k: v for k, v in self.current.items() if k != "playLogId"}
+            current_out = {k: v for k, v in self.current.items() if k not in ("playLogId", "meterId")}
             current_out["elapsed"] = round(elapsed, 2)
 
         async with self._session_factory() as session:
@@ -2194,6 +2335,7 @@ class RadioEngine:
                 upcoming_out = self._upcoming_preview
         snapshot.payload = {
             "type": "state",
+            "stateRevision": revision,
             "serverTime": now_ms,
             "broadcastPaused": self.broadcast_paused,
             "betaFreeBlossom": self.beta_free_blossom,
@@ -2687,7 +2829,8 @@ class RadioEngine:
             if self._clients.get(ws) is not meta:
                 return False
             try:
-                await asyncio.wait_for(ws.send_json(payload), timeout=WS_SEND_TIMEOUT)
+                meta["sequence"] = meta.get("sequence", 0) + 1
+                await asyncio.wait_for(ws.send_json({**payload, "sequence": meta["sequence"]}), timeout=WS_SEND_TIMEOUT)
                 return True
             except Exception:
                 if self._clients.pop(ws, None) is meta:
@@ -2957,6 +3100,12 @@ class RadioEngine:
                 guest_nick = guest.current_nick or ""
                 guest_brief = serialize_guest_brief(guest)
 
+        self.connections += 1
+        now = time.monotonic()
+        client_key = hash(client_id)
+        if any(key == client_key and ts > now - 60 for ts, key in self._recent_connections):
+            self.reconnect_times.append(now)
+        self._recent_connections.append((now, client_key))
         self._clients[ws] = {
             "clientId": client_id,
             "clientIp": client_ip,
@@ -3002,6 +3151,7 @@ class RadioEngine:
 
     async def unregister_ws(self, ws: WebSocket) -> None:
         meta = self._clients.pop(ws, None)
+        self._hearing.sync(self._clients.values(), self.current)
         if meta is None and ws not in self._evicted_users:
             return
         uid = meta.get("userId") if meta is not None else self._evicted_users.pop(ws)
@@ -3037,7 +3187,7 @@ class RadioEngine:
         current_out = None
         if self.current is not None:
             elapsed = max(0.0, (now_ms - int(self.current["startedAt"])) / 1000.0)
-            current_out = {k: v for k, v in self.current.items() if k != "playLogId"}
+            current_out = {k: v for k, v in self.current.items() if k not in ("playLogId", "meterId")}
             current_out["elapsed"] = round(elapsed, 2)
 
         queue_out: list[dict[str, Any]] = []
@@ -3117,7 +3267,13 @@ class RadioEngine:
 
         msg_type = str(raw.get("type") or "").strip()
         try:
-            if msg_type == "request":
+            if msg_type == "resync":
+                history = await self.get_chat_history_payload(client_id=client_id, user_id=user_id,
+                                                              guest_id=meta.get("guestId"))
+                await self._send_ws(ws, history)
+                await self._send_ws(ws, await self.build_state_payload(client_id, user_id))
+                await self._send_ws(ws, {"type": "rewards_changed"})
+            elif msg_type == "request":
                 track_id = str(raw.get("trackId") or "").strip()
                 if not track_id:
                     raise RadioError("Не вказано трек")
@@ -3139,8 +3295,11 @@ class RadioEngine:
                     await self._send_ws(ws, {"type": "rewards_changed"})
             elif msg_type == "presence":
                 new_listening = bool(raw.get("listening"))
-                if meta.get("listening") != new_listening:
-                    meta["listening"] = new_listening
+                changed = meta.get("listening") != new_listening
+                meta["listening"] = new_listening
+                meta["heardUntil"] = time.time() + 40 if new_listening else 0
+                self._hearing.sync(self._clients.values(), self.current)
+                if changed:
                     if (
                         new_listening
                         and user_id

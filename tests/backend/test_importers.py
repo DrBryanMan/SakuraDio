@@ -325,7 +325,7 @@ async def test_ost_overview_filters_and_ignore_lifecycle(test_env, monkeypatch):
     importers_mod._overview_indexes.clear()
 
     # 2. status=all excludes music-format by default and annotates statuses
-    r_all = await client.get("/api/admin/ost-overview?status=all", headers=headers)
+    r_all = await client.get("/api/admin/ost-overview?status=all&onlyWithOst=false", headers=headers)
     assert r_all.status_code == 200
     d_all = r_all.json()
     assert d_all["counts"] == {"added": 1, "ignored": 1, "ignoredTracks": 0}
@@ -337,12 +337,12 @@ async def test_ost_overview_filters_and_ignore_lifecycle(test_env, monkeypatch):
     ]
 
     # 3. status=not_added returns not-added non-music items (Attack on Titan & No OST Short)
-    r_not = await client.get("/api/admin/ost-overview?status=not_added", headers=headers)
+    r_not = await client.get("/api/admin/ost-overview?onlyWithOst=false&status=not_added", headers=headers)
     assert r_not.status_code == 200
     assert [x["malId"] for x in r_not.json()["items"]] == [88888, 16498]
 
     # 3b. Explicitly choosing mediaType=music returns the music item
-    r_music = await client.get("/api/admin/ost-overview?status=not_added&mediaType=music", headers=headers)
+    r_music = await client.get("/api/admin/ost-overview?onlyWithOst=false&status=not_added&mediaType=music", headers=headers)
     assert r_music.status_code == 200
     assert [x["malId"] for x in r_music.json()["items"]] == [55016]
 

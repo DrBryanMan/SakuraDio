@@ -855,6 +855,25 @@ export function mountProfileView(container, routeUsername = null) {
       );
     }
 
+    const d = profileData.discoveries;
+    const discoveries = d && (d.received || d.additions)
+      ? h("section", { class: "card profile-discoveries" },
+          h("div", { class: "profile-card-subhead" },
+            h("h2", null, icon("music"), "Музичні відкриття"),
+            h("small", { class: "muted" }, "Видно тільки тобі")),
+          renderStatsStrip([
+            { label: "Додано завдяки тобі", value: d.additions, title: "Перші додавання до обраного під час твоїх замовлень" },
+            { label: "Різних треків", value: d.songs },
+            { label: "Слухачів", value: d.people },
+            { label: "Твої відкриття", value: d.received },
+          ]),
+          d.topSong ? h("p", null, "Найчастіше зберігали ", h("strong", null, "«" + d.topSong.title + "»"), " · " + d.topSong.count) : null,
+          d.topAuthor ? h("p", null, "Найбільше відкриттів завдяки ",
+            h("a", { href: routeHref(profileRoute(d.topAuthor.username)),
+              onclick: e => { e.preventDefault(); navigate(profileRoute(d.topAuthor.username)); } },
+              "@" + d.topAuthor.username), " · " + d.topAuthor.count) : null)
+      : null;
+
     const overviewContent = topTracksCard
       ? h("div", { class: "profile-overview-grid" }, topTracksCard, recentCard)
       : recentCard;
@@ -915,6 +934,7 @@ export function mountProfileView(container, routeUsername = null) {
       rewardsCards,
       activeBanner,
       pinnedCard,
+      discoveries,
       activityStreakRow,
       showcaseCard,
       overviewContent,
@@ -1271,7 +1291,8 @@ export function mountProfileView(container, routeUsername = null) {
             "button",
             {
               type: "button",
-              class: "btn sm accent",
+              class: "btn sm accent icon-only",
+              "aria-label": "Замовити випадковий трек із поточної вибірки",
               title: "Обрати випадковий доступний трек із поточної вибірки та замовити в етер",
               onclick: () => {
                 const currentFiltered = filterFavoritesEnhanced(allFavs, {
@@ -2063,8 +2084,8 @@ export function mountProfileView(container, routeUsername = null) {
       {
         label: "Прослуховувань",
         value: stats.listensCount,
-        title: "Прослухано замовлених треків із увімкненим плеєром",
-        chips: listenDurStr ? [listenDurStr] : [],
+        title: "Замовлення з увімкненим плеєром. Час охоплює також автоетер. Для давніх записів час приблизний. Зараховано після 30 с або половини треку.",
+        chips: [listenDurStr, stats.listeningStarts && `Зараховано ${stats.qualifiedListens} із ${stats.listeningStarts}`].filter(Boolean),
       },
       {
         label: "В обраному",

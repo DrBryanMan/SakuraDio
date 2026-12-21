@@ -46,6 +46,8 @@ import { mountAdminRewards } from "./admin-rewards.js";
 import { mountAdminAchievements } from "./admin-achievements.js";
 import { createAdminLogsController } from "./admin-logs.js";
 import { createAdminYtmAuditController } from "./admin-ytm-audit.js";
+import { createServerPanel, submitImport } from "./admin-status.js";
+import { createAdminBackupsController } from "./admin-backups.js";
 
 export function mountAdminView(container) {
   let activeTab = "animes"; // animes | overview | artists | unbound | rewards
@@ -106,6 +108,7 @@ export function mountAdminView(container) {
   let animeSortDir = initAdminAnimeSort.dir;
   let animePage = 1;
   let animePageSize = 12;
+  let animeNoOstOnly = false;
   let artistSearchQuery = "";
   let artistPage = 1;
   let artistPageSize = 16;
@@ -575,10 +578,7 @@ export function mountAdminView(container) {
               importSelectedBtn.disabled = true;
               importSelectedBtn.textContent = `Імпорт (${entries.length})…`;
               try {
-                const res = await apiRequest("/api/admin/animethemes/import-batch", {
-                  method: "POST",
-                  body: { entries, enrichHikka: enrichCheck.checked },
-                });
+                const res = await submitImport({ entries, enrichHikka: enrichCheck.checked });
                 const tracksAdded = (res.imported || []).reduce((s, x) => s + (x.tracksAdded || 0), 0);
                 showToast(
                   `Імпортовано аніме: ${res.imported?.length || 0}, нових треків: ${tracksAdded}`,
@@ -941,33 +941,18 @@ export function mountAdminView(container) {
                 const enrichHikka = artistParserEnrichHikka;
                 importSelectedBtn.disabled = true;
 
-                const CHUNK_SIZE = 10;
-                let totalImported = 0;
-                let totalTracksAdded = 0;
-                let totalErrors = 0;
-
                 try {
-                  for (let i = 0; i < selectedEntries.length; i += CHUNK_SIZE) {
-                    const chunk = selectedEntries.slice(i, i + CHUNK_SIZE);
-                    importSelectedBtn.textContent = `Імпорт (${Math.min(i + chunk.length, selectedEntries.length)}/${selectedEntries.length})…`;
-                    const payloadEntries = chunk.map((it) =>
-                      onlyArtist ? it : { ...it, themes: [] },
-                    );
-                    const res = await apiRequest("/api/admin/animethemes/import-batch", {
-                      method: "POST",
-                      body: { entries: payloadEntries, enrichHikka },
-                    });
-                    totalImported += res.imported?.length || 0;
-                    totalTracksAdded += (res.imported || []).reduce(
-                      (s, x) => s + (x.tracksAdded || 0),
-                      0,
-                    );
-                    totalErrors += res.errors?.length || 0;
-                    for (const it of chunk) {
-                      it.alreadyExists = true;
-                      selectedArtistAnimeIds.delete(getArtistParserItemKey(it));
-                    }
-                  }
+                  const entries = selectedEntries.map(it => onlyArtist ? it : { ...it, themes: [] });
+                  const res = await submitImport({ entries, enrichHikka });
+                  const totalImported = res.imported.length;
+                  const totalTracksAdded = res.imported.reduce((n, x) => n + (x.tracksAdded || 0), 0);
+                  const totalErrors = res.errors.length;
+                  res.results.forEach((row, i) => {
+                    if (!row.result) return;
+                    const it = selectedEntries[i];
+                    it.alreadyExists = true;
+                    selectedArtistAnimeIds.delete(getArtistParserItemKey(it));
+                  });
                   showToast(
                     `Імпортовано тайтлів: ${totalImported}, нових треків: ${totalTracksAdded}${
                       totalErrors ? `, помилок: ${totalErrors}` : ""
@@ -1167,10 +1152,7 @@ export function mountAdminView(container) {
               runBtn.disabled = true;
               runBtn.textContent = `Імпорт (${ids.length})…`;
               try {
-                const res = await apiRequest("/api/admin/animethemes/import-mal-list", {
-                  method: "POST",
-                  body: { malIds: ids, importThemes: withThemes.checked },
-                });
+                const res = await submitImport({ malIds: ids, importThemes: withThemes.checked });
                 const addedTracks = (res.imported || []).reduce((s, x) => s + (x.tracksAdded || 0), 0);
                 showToast(
                   `Готово! Аніме: ${res.imported?.length || 0}, треків: +${addedTracks}${
@@ -1419,6 +1401,21 @@ export function mountAdminView(container) {
       }),
     });
 
+    const noOstOnlyBtn = h(
+      "button",
+      {
+        type: "button",
+        class: "btn sm",
+        title: "Показати лише аніме без жодного треку (OST)",
+        onclick: () => {
+          animeNoOstOnly = !animeNoOstOnly;
+          animePage = 1;
+          renderAnimesList();
+        },
+      },
+      "Без OST",
+    );
+
     const toolbar = createAdminSearchToolbar({
       id: "admin-animes-search",
       label: "Пошук доданих аніме та треків",
@@ -1433,7 +1430,7 @@ export function mountAdminView(container) {
         expandedAdminAnimes.clear();
         renderAnimesList();
       },
-      extraActions: [animeSortControl.el, syncAllMissingAnimeMetaBtn],
+      extraActions: [noOstOnlyBtn, animeSortControl.el, syncAllMissingAnimeMetaBtn],
     });
 
     const listEl = h("div", { class: "admin-list" });
@@ -1458,7 +1455,7 @@ export function mountAdminView(container) {
     );
 
     const root = h("div", { class: "admin-stack" }, importerSlot, formsGrid, toolbar.el, listEl, paginationEl);
-    animesView = { root, importerSlot, renderHikkaPreview, toolbar, animeSortControl, listEl, paginationEl };
+    animesView = { root, importerSlot, renderHikkaPreview, toolbar, noOstOnlyBtn, animeSortControl, listEl, paginationEl };
     return animesView;
   };
 
@@ -1470,16 +1467,25 @@ export function mountAdminView(container) {
       if (!validAnimeIds.has(id)) expandedAdminAnimes.delete(id);
     }
     const totalAll = allAnimes.length;
+    const noOstCount = allAnimes.filter((a) => !(a.tracks || []).length).length;
+    if (view.noOstOnlyBtn) {
+      view.noOstOnlyBtn.textContent = `Без OST (${noOstCount})`;
+      view.noOstOnlyBtn.classList.toggle("accent", animeNoOstOnly);
+      view.noOstOnlyBtn.setAttribute("aria-pressed", String(animeNoOstOnly));
+    }
     const titleLang = getAnimeTitleLang();
-    const filtered = filterAdminAnimes(allAnimes, animeSearchQuery, {
+    let filtered = filterAdminAnimes(allAnimes, animeSearchQuery, {
       sortBy: animeSort,
       sortDir: animeSortDir,
       titleLang,
     });
+    if (animeNoOstOnly) {
+      filtered = filtered.filter(({ anime }) => !(anime.tracks || []).length);
+    }
     const paged = paginateItems(filtered, animePage, animePageSize);
     animePage = paged.page;
 
-    const queryActive = Boolean(animeSearchQuery.trim());
+    const queryActive = Boolean(animeSearchQuery.trim() || animeNoOstOnly);
     const countLabel = queryActive
       ? `Знайдено: ${filtered.length} з ${totalAll}`
       : `Усього тайтлів: ${totalAll}`;
@@ -2812,6 +2818,8 @@ export function mountAdminView(container) {
   let cooldownTabCtrl = null;
   let logsTabCtrl = null;
   let ytmAuditTabCtrl = null;
+  let serverPanel = null;
+  let backupsTabCtrl = null;
   let serverErrorCount = 0;
   let ytmAuditSuspiciousCount = 0;
   const countActiveCooldowns = () => {
@@ -2848,6 +2856,8 @@ export function mountAdminView(container) {
       { id: "unbound", label: t.admin.tabUnbound, count: (unboundData.files || []).length },
       { id: "cooldowns", label: "Кулдауни / Ніч", count: cdCount > 0 ? cdCount : null },
       { id: "ytm-audit", label: "Аудит YTM", count: ytmAuditSuspiciousCount > 0 ? ytmAuditSuspiciousCount : null },
+      { id: "server", label: "Сервер", count: null },
+      { id: "backups", label: "Бекапи", count: null },
       { id: "logs", label: "Логи", count: serverErrorCount > 0 ? serverErrorCount : null },
     ];
     tabsWrap.replaceChildren(
@@ -2885,6 +2895,11 @@ export function mountAdminView(container) {
     if (activeTab !== "ytm-audit" && ytmAuditTabCtrl) {
       ytmAuditTabCtrl.destroy();
       ytmAuditTabCtrl = null;
+    }
+    if (activeTab !== "server" && serverPanel) { serverPanel.destroy(); serverPanel = null; }
+    if (activeTab !== "backups" && backupsTabCtrl) {
+      backupsTabCtrl.destroy();
+      backupsTabCtrl = null;
     }
     if (activeTab === "overview") {
       if (tabContent.dataset.activeView !== "overview") {
@@ -2938,6 +2953,22 @@ export function mountAdminView(container) {
       }
       return;
     }
+    if (activeTab === "server") {
+      tabContent.dataset.activeView = "server";
+      serverPanel ??= createServerPanel();
+      tabContent.replaceChildren(serverPanel.el);
+      return;
+    }
+    if (activeTab === "backups") {
+      if (tabContent.dataset.activeView !== "backups") {
+        tabContent.dataset.activeView = "backups";
+        backupsTabCtrl = createAdminBackupsController();
+        tabContent.replaceChildren(backupsTabCtrl.el);
+      } else {
+        backupsTabCtrl?.refresh();
+      }
+      return;
+    }
     if (activeTab === "logs") {
       if (tabContent.dataset.activeView !== "logs") {
         tabContent.dataset.activeView = "logs";
@@ -2983,7 +3014,7 @@ export function mountAdminView(container) {
       flushScrollFocusAnime();
       return;
     }
-    if (activeTab === "overview" || activeTab === "cooldowns" || activeTab === "logs" || activeTab === "ytm-audit") {
+    if (activeTab === "overview" || activeTab === "cooldowns" || activeTab === "logs" || activeTab === "ytm-audit" || activeTab === "server" || activeTab === "backups") {
       renderTabsHeader();
       return;
     }
@@ -3044,6 +3075,11 @@ export function mountAdminView(container) {
     if (ytmAuditTabCtrl) {
       ytmAuditTabCtrl.destroy();
       ytmAuditTabCtrl = null;
+    }
+    serverPanel?.destroy();
+    if (backupsTabCtrl) {
+      backupsTabCtrl.destroy();
+      backupsTabCtrl = null;
     }
     unsubCatalog();
     unsubRadio();

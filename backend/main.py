@@ -53,6 +53,8 @@ async def lifespan(_app: FastAPI):
     live_stream_hub.bind_radio_engine(radio_engine)
     radio_engine.register_state_listener(live_stream_hub.notify_state_changed)
     radio_engine.set_extra_listeners_counter(lambda: live_stream_hub.listeners_count)
+    from backend.services.import_jobs import worker
+    imports_task = asyncio.create_task(worker(async_session_factory, radio_engine))
     reminder_task = asyncio.create_task(_premium_reminder_loop())
     chat_cleanup_task = asyncio.create_task(_chat_cleanup_loop())
     hikka_keepalive_task = asyncio.create_task(_hikka_token_keepalive_loop())
@@ -60,10 +62,11 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
+        imports_task.cancel()
         reminder_task.cancel()
         chat_cleanup_task.cancel()
         hikka_keepalive_task.cancel()
-        for bg_task in (reminder_task, chat_cleanup_task, hikka_keepalive_task):
+        for bg_task in (imports_task, reminder_task, chat_cleanup_task, hikka_keepalive_task):
             try:
                 await bg_task
             except asyncio.CancelledError:

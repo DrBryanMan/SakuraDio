@@ -35,6 +35,8 @@
       LIVE_STREAM_ENABLED: '${LIVE_STREAM_ENABLED:-false}'
       LIVE_STREAM_BITRATE: '${LIVE_STREAM_BITRATE:-128}'
       FFMPEG_PATH: '${FFMPEG_PATH:-}'
+      BACKUP_DIR: '/app/storage/backups'
+      BACKUP_KEEP: '${BACKUP_KEEP:-14}'
     volumes:
       - sakuradio_storage:/app/storage
 

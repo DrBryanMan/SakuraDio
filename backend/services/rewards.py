@@ -6,9 +6,11 @@ from datetime import timedelta, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import func, select, update
+from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.orm import attributes
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.db.models import PromoCampaign, PromoRedemption, RewardLedger, User, utcnow
+from backend.db.models import QueueItem, QueueVote, PromoCampaign, PromoRedemption, RewardLedger, User, utcnow
 
 PREMIUM_WEIGHTS = {"sakura": 3, "peony": 5, "lotus": 10}
 TIER_META = {
@@ -49,10 +51,39 @@ def premium_payload(user: User) -> dict:
     }
 
 
-async def add_ledger(session: AsyncSession, user: User, kind: str, *, blossom_delta: int = 0, premium_tier: str | None = None, premium_days: int | None = None, note: str | None = None) -> None:
+async def add_ledger(session: AsyncSession, user: User, kind: str, *, blossom_delta: int = 0,
+                     premium_tier: str | None = None, premium_days: int | None = None,
+                     note: str | None = None, operation: str | None = None) -> bool:
+    """The receipt and conditional balance update share the caller's transaction."""
+    await session.flush()
+    entry = insert(RewardLedger).values(
+        user_id=user.id, kind=kind, blossom_delta=blossom_delta, premium_tier=premium_tier,
+        premium_days=premium_days, note=(note or "")[:240] or None, operation=operation,
+    ).on_conflict_do_nothing(index_elements=["operation"]).returning(RewardLedger.id)
+    if (await session.scalar(entry)) is None:
+        return False
     if blossom_delta:
-        user.blossom_balance = max(0, int(user.blossom_balance or 0) + blossom_delta)
-    session.add(RewardLedger(user_id=user.id, kind=kind, blossom_delta=blossom_delta, premium_tier=premium_tier, premium_days=premium_days, note=note))
+        balance = await session.scalar(
+            update(User).where(User.id == user.id, User.blossom_balance + blossom_delta >= 0)
+            .values(blossom_balance=User.blossom_balance + blossom_delta)
+            .execution_options(synchronize_session=False).returning(User.blossom_balance)
+        )
+        if balance is None:
+            raise HTTPException(status_code=409, detail="Недостатньо пелюсток")
+        attributes.set_committed_value(user, "blossom_balance", balance)
+    return True
+
+
+async def refund_tracks(session, track_ids, reason="Трек недоступний"):
+    # Serialize with playback/deletion before reading receipts, including FK cascades.
+    ids = await session.scalars(update(QueueItem).where(QueueItem.track_id.in_(track_ids))
+                                .values(target=QueueItem.target).returning(QueueItem.id))
+    votes = await session.execute(select(QueueVote, User).join(User, User.id == QueueVote.user_id)
+                                  .where(QueueVote.queue_item_id.in_(list(ids)), QueueVote.is_blossom))
+    for vote, user in votes:
+        if await add_ledger(session, user, "blossom_refund", blossom_delta=1, note=reason,
+                            operation=f"refund:{vote.receipt}"):
+            session.info.setdefault("refunds", set()).add(user.id)
 
 
 async def ensure_referral_code(session: AsyncSession, user: User) -> str:
@@ -118,7 +149,7 @@ async def grant_hikka_bonus(session: AsyncSession, user: User) -> None:
     if user.hikka_bonus_granted_at:
         return
     user.hikka_bonus_granted_at = utcnow()
-    await add_ledger(session, user, "hikka_bonus", blossom_delta=10, note="Hikka bonus")
+    await add_ledger(session, user, "hikka_bonus", blossom_delta=10, note="Hikka bonus", operation=f"hikka:{user.id}")
 
 
 async def reward_referral_on_play(session: AsyncSession, user_id: str | None) -> None:
@@ -131,15 +162,16 @@ async def reward_referral_on_play(session: AsyncSession, user_id: str | None) ->
     if not referrer:
         return
     user.referral_rewarded_at = utcnow()
-    await add_ledger(session, user, "referral_newcomer", blossom_delta=10, note=f"Referral by {referrer.username}")
-    await add_ledger(session, referrer, "referral_referrer", blossom_delta=10, note=f"Referral: {user.username}")
+    await add_ledger(session, user, "referral_newcomer", blossom_delta=10, note=f"Referral by {referrer.username}", operation=f"new:{user.id}")
+    await add_ledger(session, referrer, "referral_referrer", blossom_delta=10, note=f"Referral: {user.username}", operation=f"refer:{user.id}")
 
 
 async def redeem_promo(session: AsyncSession, user: User, code: str) -> PromoCampaign:
     clean = (code or "").strip().upper()
+    await session.execute(update(PromoCampaign).where(PromoCampaign.code == clean).values(code=clean))
     promo = (await session.execute(select(PromoCampaign).where(PromoCampaign.code == clean).with_for_update())).scalar_one_or_none()
     now = utcnow()
-    if not promo or not promo.is_active or (promo.starts_at and promo.starts_at > now) or (promo.ends_at and promo.ends_at < now):
+    if not promo or not promo.is_active or (promo.starts_at and promo.starts_at.replace(tzinfo=timezone.utc) > now) or (promo.ends_at and promo.ends_at.replace(tzinfo=timezone.utc) < now):
         raise HTTPException(status_code=404, detail="Промокод недійсний або завершився")
     prior = await session.get(PromoRedemption, {"promo_id": promo.id, "user_id": user.id})
     if prior:

@@ -9,6 +9,7 @@ import time
 from typing import Any
 
 import httpx
+from backend.services.resilience import guarded_http
 
 from backend.services.hikka import fetch_hikka_themes_by_mal_id, search_hikka_anime
 from backend.services.theme_sources import (
@@ -156,7 +157,7 @@ def parse_animethemes_anime(anime: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _get_json(client: httpx.AsyncClient, path: str, params: dict[str, Any]) -> dict[str, Any]:
-    resp = await client.get(f"{ANIMETHEMES_BASE_URL}{path}", params=params)
+    resp = await guarded_http("AnimeThemes", client.get, f"{ANIMETHEMES_BASE_URL}{path}", params=params)
     resp.raise_for_status()
     return resp.json()
 
@@ -310,7 +311,7 @@ async def _fetch_anilist_season(year: int, season: str, page: int, page_size: in
     }
     """
     async with httpx.AsyncClient(timeout=15.0, headers=HTTP_HEADERS) as client:
-        resp = await client.post(
+        resp = await guarded_http("AnimeThemes", client.post,
             ANILIST_GRAPHQL_URL,
             json={
                 "query": gql,
@@ -449,7 +450,7 @@ async def fetch_anilist_anime_metadata(mal_id: int) -> dict[str, Any] | None:
     """
     try:
         async with httpx.AsyncClient(timeout=12.0, headers=HTTP_HEADERS) as client:
-            resp = await client.post(
+            resp = await guarded_http("AnimeThemes", client.post,
                 ANILIST_GRAPHQL_URL,
                 json={"query": gql, "variables": {"idMal": int(mal_id)}},
             )
@@ -536,7 +537,7 @@ async def fetch_anilist_staff_photo(name: str, *, alias: str | None = None) -> s
     try:
         async with httpx.AsyncClient(timeout=10.0, headers=HTTP_HEADERS) as client:
             for query in queries:
-                resp = await client.post(
+                resp = await guarded_http("AnimeThemes", client.post,
                     ANILIST_GRAPHQL_URL,
                     json={"query": gql, "variables": {"search": query}},
                 )
@@ -611,7 +612,7 @@ async def fetch_anilist_covers_by_mal_ids(mal_ids: list[int]) -> dict[int, dict[
         async with httpx.AsyncClient(timeout=12.0, headers=HTTP_HEADERS) as client:
             for i in range(0, len(missing), chunk_size):
                 chunk = missing[i : i + chunk_size]
-                resp = await client.post(
+                resp = await guarded_http("AnimeThemes", client.post,
                     ANILIST_GRAPHQL_URL,
                     json={"query": gql, "variables": {"ids": chunk, "perPage": len(chunk)}},
                 )

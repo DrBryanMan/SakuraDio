@@ -7220,10 +7220,20 @@ a.chat-room-user-name:hover {
 }
 .pl-hero-actions {
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 6px;
+}
+.pl-hero-actions-row {
+  display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  margin-top: 6px;
+}
+.pl-hero-actions-row.is-manage {
+  padding-top: 8px;
+  border-top: 1px solid var(--divider);
 }
 .pl-hero-actions-primary,
 .pl-hero-actions-secondary {
@@ -7556,6 +7566,9 @@ a.chat-room-user-name:hover {
     align-items: stretch;
     gap: 8px;
     margin-top: 8px;
+  }
+  .pl-hero-actions-row:not(.is-manage) {
+    display: contents;
   }
   .pl-hero-actions-primary,
   .pl-hero-actions-secondary {
@@ -11387,7 +11400,7 @@ dialog.hikka-wl-popover.is-expanded .hikka-wl-footer {
     linear-gradient(125deg, var(--accent-subtle), var(--card-secondary));
 }
 .profile-cover-tall.is-full {
-  min-height: clamp(340px, 50vh, 520px);
+  min-height: clamp(340px, 80vh, 520px);
 }
 .profile-cover-tall.is-full .profile-cover-tall-scrim {
   background: linear-gradient(
@@ -14031,3 +14044,15 @@ dialog.hikka-wl-popover.is-expanded .hikka-wl-footer {
 .fav-artist-meta small {
   font-size: 0.76rem;
 }
+
+.server-panel, .server-card, .server-jobs { display:grid; gap:14px; min-width:0; }
+.server-card { padding:18px; }
+.server-card h3 { margin:0; }
+.server-metrics { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 172px), 1fr)); gap:10px; }
+.server-value { display:grid; align-content:start; gap:5px; background:var(--control-fill-default, rgba(127,127,127,.08)); padding:12px; border-radius:8px; font-variant-numeric:tabular-nums; }
+.server-value strong { font-size:1.06rem; }
+.server-job { display:flex; gap:10px; align-items:center; flex-wrap:wrap; padding-block:8px; border-top:1px solid var(--divider); }
+.server-job progress { accent-color:var(--accent); max-width:100%; }
+
+.profile-discoveries { display:grid; gap:12px; padding:16px; }
+.profile-discoveries p { margin:0; overflow-wrap:anywhere; }

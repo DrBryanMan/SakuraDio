@@ -1108,6 +1108,12 @@
   flex: none;
 }
 
+.fp-queue-autoremove.is-active {
+  background: var(--accent-subtle-strong);
+  border-color: color-mix(in oklch, var(--accent) 45%, var(--ctl-stroke));
+  color: var(--accent-text);
+}
+
 .fp-queue-list {
   display: grid;
   gap: 2px;

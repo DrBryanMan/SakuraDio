@@ -39,6 +39,7 @@ import {
   switchStream,
   toggleListening,
   toggleMute,
+  togglePersonalAutoRemove,
   togglePersonalShuffle,
 } from "../core/audio.js";
 import { STREAM_CHANNELS } from "../core/personal-player-logic.js";
@@ -763,6 +764,7 @@ let fpQueueNextEl = null;
 let fpQueuePanel = null;
 let fpQueueHeadTitleText = null;
 let fpQueueHeadBadge = null;
+let fpQueueAutoRemoveBtn = null;
 let fpQueueHeadActionBtn = null;
 let fpQueueCollapseBtn = null;
 let fpQueueList = null;
@@ -1005,6 +1007,15 @@ function updateFloatingPlayerQueue() {
         ? `Особистий потік · ${store.personal.source.title}`
         : "Особистий потік";
     }
+    if (fpQueueAutoRemoveBtn) {
+      const autoRm = Boolean(store.personal.autoRemovePlayed);
+      fpQueueAutoRemoveBtn.hidden = false;
+      fpQueueAutoRemoveBtn.classList.toggle("is-active", autoRm);
+      fpQueueAutoRemoveBtn.setAttribute("aria-pressed", String(autoRm));
+      fpQueueAutoRemoveBtn.title = autoRm
+        ? "Прибирати прослухані треки з черги (увімкнено)"
+        : "Прибирати прослухані треки з черги (вимкнено)";
+    }
     if (fpQueueHeadActionBtn) {
       fpQueueHeadActionBtn.replaceChildren(icon("trash", "sm"), "Очистити");
       fpQueueHeadActionBtn.onclick = () => {
@@ -1093,6 +1104,9 @@ function updateFloatingPlayerQueue() {
   }
 
   fpQueueDock.dataset.mode = "live";
+  if (fpQueueAutoRemoveBtn) {
+    fpQueueAutoRemoveBtn.hidden = true;
+  }
   if (fpQueueHeadTitleText) {
     fpQueueHeadTitleText.textContent = t.radio.queueDockTitle;
   }
@@ -1260,6 +1274,27 @@ function mountFloatingPlayerBar() {
 
   fpQueueHeadTitleText = h("span", null, t.radio.queueDockTitle);
   fpQueueHeadBadge = h("span", { class: "badge accent num" }, "0");
+  fpQueueAutoRemoveBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn subtle sm fp-queue-autoremove",
+      hidden: true,
+      "aria-pressed": String(Boolean(store.personal.autoRemovePlayed)),
+      title: "Прибирати прослухані треки з черги (вимкнено)",
+      onclick: () => {
+        const next = togglePersonalAutoRemove();
+        showToast(
+          next
+            ? "Прослухані треки автоматично видалятимуться з черги"
+            : "Прослухані треки залишатимуться в черзі",
+          "info",
+        );
+      },
+    },
+    icon("check", "sm"),
+    "Прибирати",
+  );
   fpQueueHeadActionBtn = h(
     "button",
     {
@@ -1311,6 +1346,7 @@ function mountFloatingPlayerBar() {
           h(
             "div",
             { class: "fp-queue-head-actions" },
+            fpQueueAutoRemoveBtn,
             fpQueueHeadActionBtn,
             fpQueueCollapseBtn,
           ),

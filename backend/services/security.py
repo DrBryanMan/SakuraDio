@@ -215,10 +215,16 @@ def extract_session(conn: Request | WebSocket) -> tuple[dict[str, Any] | None, s
 
 
 def extract_admin_session(request: Request) -> tuple[dict[str, Any] | None, str]:
-    """Extract an admin-privileged session (either env-admin or user with role='admin')."""
+    """Extract an admin-privileged session (either env-admin, user with role='admin', or static ADMIN_TOKEN Bearer)."""
     payload, mode = extract_session(request)
     if payload and payload.get("role") == "admin":
         return payload, mode
+    if settings.admin_token:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            bearer_token = auth_header[7:].strip()
+            if bearer_token and hmac.compare_digest(bearer_token, settings.admin_token):
+                return {"sub": "admin", "role": "admin"}, "bearer"
     return None, "none"
 
 
