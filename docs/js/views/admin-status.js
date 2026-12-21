@@ -18,10 +18,10 @@ export async function submitImport(body, stop = () => false, onProgress = () => 
   const job = await apiRequest(path, { method: "POST", body });
   showToast("Імпорт у фоні. Керування у вкладці «Сервер»", "info");
   for (;;) {
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    const current = await apiRequest(path + "/" + job.id + "?summary=true");
+    await new Promise(resolve => setTimeout(resolve, 600));
+    const current = await apiRequest(path + "/" + job.id);
     onProgress(current);
-    if (["done", "cancelled"].includes(current.state)) return apiRequest(path + "/" + job.id);
+    if (["done", "cancelled"].includes(current.state)) return current;
     if (stop()) {
       await apiRequest(path + "/" + job.id + "/cancel", { method: "POST" });
       return apiRequest(path + "/" + job.id);

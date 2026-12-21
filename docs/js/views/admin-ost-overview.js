@@ -1726,27 +1726,23 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
     let tracksAdded = 0;
     let tracksSkipped = 0;
     let stopped = false;
-    try {
-      const batch = await submitImport({
-        entries: targets.map(buildImportEntry),
-        enrichHikka: targets.some(it => !it.titleUa || !it.titleJa || !it.hikkaSlug),
-      }, () => termState.stopRequested, job => { termState.done = job.done; termSyncHeader(); });
-      termState.done = 0;
-      for (let i = 0; i < targets.length; i += 1) {
-        if (!batch.results[i]) {
-          stopped = true;
-          termLog(`Зупинено користувачем на ${i}/${targets.length}.`, "warn");
-          break;
-        }
+    let printedCount = 0;
+
+    const flushProgressRows = (results) => {
+      if (!Array.isArray(results)) return;
+      let changed = false;
+      while (printedCount < results.length && printedCount < targets.length) {
+        const i = printedCount;
+        printedCount += 1;
+        changed = true;
         const it = targets[i];
         const key = getOverviewItemKey(it);
         const label = it.displayTitle || it.title;
         termLog(`[${i + 1}/${targets.length}] ${label}${it.malId ? ` (MAL #${it.malId})` : ""}…`, "info");
         try {
-          const { result: imp, error } = batch.results[i];
-          const errItem = error ? { error } : null;
-          if (!imp && errItem) {
-            throw new Error(errItem.error || "Помилка додавання");
+          const { result: imp, error } = results[i] || {};
+          if (!imp && error) {
+            throw new Error(error || "Помилка додавання");
           }
           if (!imp) {
             termState.errCount += 1;
@@ -1766,11 +1762,35 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
           termState.errCount += 1;
           termLog(`  ✕ Помилка: ${err.message || "Помилка додавання"}`, "err");
         } finally {
-          termState.done += 1;
+          termState.done = printedCount;
           busyKeys.delete(key);
-          termSyncHeader();
-          renderContent();
         }
+      }
+      if (changed) {
+        termSyncHeader();
+        renderContent();
+      }
+    };
+
+    try {
+      const batch = await submitImport(
+        {
+          entries: targets.map(buildImportEntry),
+          enrichHikka: targets.some((it) => !it.hikkaSlug),
+        },
+        () => termState.stopRequested,
+        (job) => {
+          flushProgressRows(job?.results);
+          if (typeof job?.done === "number" && job.done > termState.done) {
+            termState.done = job.done;
+            termSyncHeader();
+          }
+        },
+      );
+      flushProgressRows(batch?.results);
+      if (printedCount < targets.length) {
+        stopped = true;
+        termLog(`Зупинено користувачем на ${printedCount}/${targets.length}.`, "warn");
       }
 
       const skipNote = tracksSkipped ? ` (пропущено ігнорованих: ${tracksSkipped})` : "";

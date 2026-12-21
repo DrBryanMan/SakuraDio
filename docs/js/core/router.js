@@ -52,11 +52,23 @@ export function artistRoute(artistId) {
   return `/artist/${encodeURIComponent(artistId)}`;
 }
 
-export function catalogRoute(title = "", { tab = "animes" } = {}) {
+export function adminRoute({ animeId = "", artistId = "" } = {}) {
+  const params = new URLSearchParams();
+  const an = String(animeId || "").trim();
+  const ar = String(artistId || "").trim();
+  if (an) params.set("anime", an);
+  else if (ar) params.set("artist", ar);
+  const qs = params.toString();
+  return qs ? `/admin?${qs}` : "/admin";
+}
+
+export function catalogRoute(title = "", { tab = "animes", animeId = "" } = {}) {
   const params = new URLSearchParams();
   if (tab === "artists") params.set("tab", "artists");
   const q = String(title || "").trim();
   if (q) params.set("q", q);
+  const aid = String(animeId || "").trim();
+  if (aid && tab !== "artists") params.set("anime", aid);
   const qs = params.toString();
   return qs ? `/catalog?${qs}` : "/catalog";
 }
@@ -69,6 +81,15 @@ export function parseCatalogQuery(search = typeof window !== "undefined" ? windo
   if (!search) return "";
   try {
     return new URLSearchParams(search).get("q") || "";
+  } catch {
+    return "";
+  }
+}
+
+export function parseCatalogAnimeId(search = typeof window !== "undefined" ? window.location.search : "") {
+  if (!search) return "";
+  try {
+    return (new URLSearchParams(search).get("anime") || "").trim();
   } catch {
     return "";
   }

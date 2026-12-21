@@ -2827,3 +2827,20 @@ test("profile-logic: showcase picker aggregation, pluralization, stale pruning, 
     ["x"],
   );
 });
+
+test("router: catalogRoute, parseCatalogAnimeId, artistRoute, and adminRoute handle focus links cleanly", async () => {
+  const { adminRoute, artistRoute, catalogRoute, parseCatalogAnimeId } = await import("../../docs/js/core/router.js");
+
+  assert.equal(catalogRoute("Наруто", { animeId: "a1" }), "/catalog?q=%D0%9D%D0%B0%D1%80%D1%83%D1%82%D0%BE&anime=a1");
+  assert.equal(catalogRoute("", { animeId: "a1" }), "/catalog?anime=a1");
+  assert.equal(catalogRoute("LiSA", { tab: "artists", animeId: "ignored" }), "/catalog?tab=artists&q=LiSA");
+  assert.equal(parseCatalogAnimeId("?q=test&anime=a1"), "a1");
+  assert.equal(parseCatalogAnimeId("?q=test&anime=%20a2%20"), "a2");
+  assert.equal(parseCatalogAnimeId("?q=test"), "");
+  assert.equal(parseCatalogAnimeId(""), "");
+  assert.equal(artistRoute("art-1"), "/artist/art-1");
+  assert.equal(adminRoute(), "/admin");
+  assert.equal(adminRoute({ animeId: " a1 " }), "/admin?anime=a1");
+  assert.equal(adminRoute({ artistId: " art-1 " }), "/admin?artist=art-1");
+  assert.equal(adminRoute({ animeId: "a1", artistId: "art-1" }), "/admin?anime=a1");
+});

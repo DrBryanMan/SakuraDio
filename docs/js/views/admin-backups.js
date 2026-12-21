@@ -101,7 +101,7 @@ export function createAdminBackupsController() {
     "aria-label": "Admin Token віддаленого сервера",
   });
   const remoteHintEl = h("p", { class: "field-hint" }, "Прямий обмін даними сервер ↔ сервер без скачування JSON-файлів.");
-  const remoteWarnEl = h("p", { class: "field-hint", hidden: true, style: { color: "var(--caution)" } });
+  const remoteWarnEl = h("div", { class: "sync-remote-bar", hidden: true });
   const remotePreviewPullBtn = h("button", { type: "button", class: "btn sm" }, "Перевірити ←");
   const remotePullBtn = h("button", { type: "button", class: "btn accent sm" }, "Тягнути з сервера ←");
   const remotePreviewPushBtn = h("button", { type: "button", class: "btn sm" }, "Перевірити →");
@@ -291,16 +291,28 @@ export function createAdminBackupsController() {
       h(
         "div",
         { class: "ach-forge-kpi" },
-        h("span", { class: "ach-forge-kpi-lbl" }, "Нові аніме / артисти"),
-        h("strong", { class: `ach-forge-kpi-val${(animesCreated + artistsCreated) ? " admin-logs-kpi-val is-ok" : ""}` }, `+${animesCreated} / +${artistsCreated}`),
-        releasesCreated ? h("span", { class: "sync-kpi-sub" }, `релізів: +${releasesCreated}`) : null,
+        h("span", { class: "ach-forge-kpi-lbl" }, "Нові аніме"),
+        h(
+          "strong",
+          { class: `ach-forge-kpi-val num${animesCreated ? " admin-logs-kpi-val is-ok" : ""}` },
+          `+${animesCreated.toLocaleString("uk-UA")}`,
+        ),
+        h(
+          "span",
+          { class: "sync-kpi-sub num" },
+          `артистів: +${artistsCreated.toLocaleString("uk-UA")}${releasesCreated ? ` · релізів: +${releasesCreated.toLocaleString("uk-UA")}` : ""}`,
+        ),
       ),
       h(
         "div",
         { class: "ach-forge-kpi" },
         h("span", { class: "ach-forge-kpi-lbl" }, "Нові треки"),
-        h("strong", { class: `ach-forge-kpi-val${tracksCreated ? " admin-logs-kpi-val is-ok" : ""}` }, `+${tracksCreated}`),
-        unmatched ? h("span", { class: "sync-kpi-sub" }, `пропущено: ${unmatched}`) : null,
+        h(
+          "strong",
+          { class: `ach-forge-kpi-val num${tracksCreated ? " admin-logs-kpi-val is-ok" : ""}` },
+          `+${tracksCreated.toLocaleString("uk-UA")}`,
+        ),
+        unmatched ? h("span", { class: "sync-kpi-sub num" }, `пропущено: ${unmatched.toLocaleString("uk-UA")}`) : null,
       ),
       h(
         "div",
@@ -332,10 +344,22 @@ export function createAdminBackupsController() {
 
     const noteEl = h(
       "div",
-      { class: "field-hint sync-diff-note" },
-      totalDiffItems > preview.length
-        ? `Показано перші ${preview.length} записів (усього операцій: ${totalDiffItems}).`
-        : `Записів зі змінами: ${preview.length}.`,
+      { class: "sync-diff-note" },
+      h(
+        "span",
+        { class: "sync-diff-note-label" },
+        icon("viewList", "sm"),
+        totalDiffItems > preview.length
+          ? `Показано перші ${preview.length} змін`
+          : "Знайдені зміни",
+      ),
+      h(
+        "span",
+        { class: "badge accent num" },
+        totalDiffItems > preview.length
+          ? `Усього: ${totalDiffItems.toLocaleString("uk-UA")}`
+          : String(preview.length.toLocaleString("uk-UA")),
+      ),
     );
 
     hostEl.replaceChildren(
@@ -414,16 +438,39 @@ export function createAdminBackupsController() {
       const prefix = `${dryRun ? "Перевірка" : "Застосовано"} (${direction === "pull" ? "← pull" : "→ push"})`;
       if (direction === "pull" && res.remoteAnimeCount == null) {
         remoteWarnEl.hidden = false;
-        remoteWarnEl.style.color = "var(--caution)";
-        remoteWarnEl.textContent =
-          `⚠️ Віддалений сервер повернув старий формат (${res.remoteFormat || "v1"}) без списку тайтлів/артистів/релізів. ` +
-          `Оновіть і перезапустіть бекенд-контейнер на хості (docker compose up -d --build).`;
+        remoteWarnEl.className = "sync-remote-bar is-warn";
+        remoteWarnEl.removeAttribute("title");
+        remoteWarnEl.replaceChildren(
+          icon("error", "sm"),
+          h(
+            "span",
+            null,
+            `Віддалений сервер повернув старий формат (${res.remoteFormat || "v1"}) без списку тайтлів/артистів/релізів. ` +
+              `Оновіть і перезапустіть бекенд-контейнер на хості (docker compose up -d --build).`,
+          ),
+        );
       } else if (direction === "pull") {
         remoteWarnEl.hidden = false;
-        remoteWarnEl.style.color = "var(--text-3)";
-        remoteWarnEl.textContent =
-          `Віддалена БД (${res.remoteFormat || "v2"}): аніме ${res.remoteAnimeCount ?? 0} · артисти ${res.remoteArtistCount ?? 0} · ` +
-          `релізи ${res.remoteReleaseCount ?? 0} · треки ${res.remoteTrackCount ?? 0}`;
+        remoteWarnEl.className = "sync-remote-bar";
+        remoteWarnEl.title = `Формат: ${res.remoteFormat || "v2"}`;
+        const statPill = (label, val) =>
+          h(
+            "span",
+            { class: "badge sync-remote-pill num" },
+            h("span", { class: "sync-remote-pill-lbl" }, `${label}:`),
+            h("strong", null, Number(val ?? 0).toLocaleString("uk-UA")),
+          );
+        remoteWarnEl.replaceChildren(
+          h("span", { class: "sync-remote-bar-title" }, icon("database", "sm"), "На сервері"),
+          h(
+            "div",
+            { class: "sync-remote-pills" },
+            statPill("Аніме", res.remoteAnimeCount),
+            statPill("Артистів", res.remoteArtistCount),
+            statPill("Релізів", res.remoteReleaseCount),
+            statPill("Треків", res.remoteTrackCount),
+          ),
+        );
       } else {
         remoteWarnEl.hidden = true;
       }

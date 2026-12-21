@@ -7,7 +7,6 @@ import logging
 import json
 from pydantic import BaseModel, Field
 import math
-import sys
 import time
 from typing import Any
 
@@ -526,17 +525,17 @@ def _report_overview_index_progress(entry: dict[str, Any]) -> None:
     done = min(len(entry["pages"]), total) if total else len(entry["pages"])
     pct = int(done * 100 / total) if total else 0
     finished = bool(total) and done >= total
-    active = [f"{k}={v}" for k, v in entry["filters"].items() if v and k != "sort"]
+    bucket = 100 if finished else (pct // 20) * 20
+    last_bucket = entry.get("lastLoggedBucket", -1)
+    if not finished and (bucket <= last_bucket or done == 1 and total > 1):
+        return
+    entry["lastLoggedBucket"] = bucket
+    active = [f"{k}={v}" for k, v in entry["filters"].items() if v]
     label = ", ".join(active) if active else "без фільтрів"
-    try:
-        sys.stdout.write(
-            f"\r[OST індекс Hikka] {label}: {done}/{total or '?'} сторінок ({pct}%)"
-            f"{' — готово' if finished else ''}\033[K"
-            + ("\n" if finished else "")
-        )
-        sys.stdout.flush()
-    except Exception:
-        pass
+    if finished:
+        logger.info("[OST індекс Hikka] %s: %d/%d сторінок (100%%) — готово", label, done, total)
+    else:
+        logger.info("[OST індекс Hikka] %s: %d/%s сторінок (%d%%)", label, done, total or "?", pct)
 
 
 def _get_overview_index(filters: dict[str, Any]) -> dict[str, Any]:
@@ -617,8 +616,13 @@ async def _fetch_overview_index_chunk(entry: dict[str, Any]) -> None:
 
 
 async def _complete_overview_index(entry: dict[str, Any]) -> None:
+    from backend.services.import_jobs import is_import_active
+
     try:
         while not _overview_index_complete(entry):
+            if is_import_active():
+                await asyncio.sleep(0.5)
+                continue
             async with entry["lock"]:
                 await _fetch_overview_index_chunk(entry)
     except asyncio.CancelledError:
@@ -1300,6 +1304,9 @@ async def admin_ost_overview(
             total = raw_res["total"]
             total_pages = raw_res["totalPages"]
             safe_page = raw_res["page"]
+            enriched = await enrich_hikka_raw_items(page_raws)
+            if onlyWithOst:
+                enriched = [it for it in enriched if int(it.get("themesCount") or 0) > 0]
         else:
             entry = _get_overview_index(filters)
             need = page * pageSize
@@ -1308,6 +1315,7 @@ async def admin_ost_overview(
                 return [
                     lite for lite in _iter_overview_index(entry)
                     if (mediaType or lite.get("mediaType") != "music")
+                    and (not onlyWithOst or lite.get("hasOst") is not False)
                     and _annotate_overview_item(lite, maps, track_counts)["status"] == "not_added"
                 ]
 
@@ -1317,6 +1325,46 @@ async def admin_ost_overview(
                     await _fetch_overview_index_chunk(entry)
                     filtered = _not_added()
 
+            est_total = (
+                len(filtered)
+                if _overview_index_complete(entry)
+                else len(filtered) + max(0, entry["rawTotal"] - sum(1 for _ in _iter_overview_index(entry)))
+            )
+            total_pages = max(1, math.ceil(est_total / pageSize))
+            safe_page = min(page, total_pages)
+            start = (safe_page - 1) * pageSize
+
+            enriched = []
+            checked_ids: set[int] = set()
+            batches_done = 0
+            while len(enriched) < pageSize and batches_done < 8:
+                candidates = [lite for lite in filtered[start:] if id(lite) not in checked_ids]
+                if not candidates:
+                    if _overview_index_complete(entry):
+                        break
+                    async with entry["lock"]:
+                        await _fetch_overview_index_chunk(entry)
+                        filtered = _not_added()
+                    candidates = [lite for lite in filtered[start:] if id(lite) not in checked_ids]
+                    if not candidates:
+                        break
+                remaining = pageSize - len(enriched)
+                batch_size = max(remaining, 12) if onlyWithOst else remaining
+                batch = candidates[:batch_size]
+                checked_ids.update(id(lite) for lite in batch)
+                batches_done += 1
+                batch_enriched = await enrich_hikka_raw_items([lite["raw"] for lite in batch])
+                for lite, item in zip(batch, batch_enriched):
+                    has_ost = int(item.get("themesCount") or 0) > 0
+                    lite["hasOst"] = has_ost
+                    if onlyWithOst and not has_ost:
+                        continue
+                    if len(enriched) < pageSize:
+                        enriched.append(item)
+                if not onlyWithOst:
+                    break
+
+            filtered = _not_added()
             if _overview_index_complete(entry):
                 total = len(filtered)
             else:
@@ -1327,13 +1375,7 @@ async def admin_ost_overview(
                 if entry["task"] is None or entry["task"].done():
                     entry["task"] = asyncio.create_task(_complete_overview_index(entry))
             total_pages = max(1, math.ceil(total / pageSize))
-            safe_page = min(page, total_pages)
-            start = (safe_page - 1) * pageSize
-            page_raws = [lite["raw"] for lite in filtered[start : start + pageSize]]
-
-        enriched = await enrich_hikka_raw_items(page_raws)
-        if onlyWithOst:
-            enriched = [it for it in enriched if int(it.get("themesCount") or 0) > 0]
+            safe_page = min(safe_page, total_pages)
     except Exception as exc:
         logger.warning("OST overview upstream fetch failed: %s", exc)
         raise HTTPException(

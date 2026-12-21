@@ -11,7 +11,7 @@ import {
   groupTracksByRelease,
   normalizeQuery,
 } from "../core/catalog-logic.js";
-import { artistRoute, catalogArtistsRoute, navigate, routeHref } from "../core/router.js";
+import { adminRoute, artistRoute, catalogArtistsRoute, navigate, routeHref } from "../core/router.js";
 import { showToast } from "../components/toast.js";
 import { createSortControl } from "../components/sort-control.js";
 import { renderStatsStrip } from "../components/stats-strip.js";
@@ -639,6 +639,23 @@ export function mountArtistView(container, artistKey) {
                     onclick: () => openEditArtistModal(artist),
                   },
                   icon("edit", "sm"),
+                )
+              : null,
+            store.session.isAdmin
+              ? h(
+                  "a",
+                  {
+                    href: routeHref(adminRoute({ artistId: artist.id })),
+                    class: "btn sm",
+                    title: "Відкрити цього виконавця в адмінці",
+                    onclick: (e) => {
+                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                      e.preventDefault();
+                      navigate(adminRoute({ artistId: artist.id }));
+                    },
+                  },
+                  icon("admin", "sm"),
+                  "В адмінці",
                 )
               : null,
             h(

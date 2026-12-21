@@ -539,6 +539,29 @@ async def sync_missing_anime_metadata(
     return {"ok": True, "processed": len(animes), "updated": updated, "failed": failed}
 
 
+@router.post("/admin/animes/delete-without-ost")
+async def delete_animes_without_ost(
+    payload: dict[str, Any] | None = None,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Bulk-delete animes that have zero tracks in DB (optionally scoped to provided animeIds)."""
+    has_any_track = select(Track.id).where(Track.anime_id == Anime.id).exists()
+    stmt = delete(Anime).where(~has_any_track)
+    raw_ids = payload.get("animeIds") if isinstance(payload, dict) else None
+    if isinstance(raw_ids, list):
+        clean_ids = [str(x).strip() for x in raw_ids if str(x or "").strip()]
+        if not clean_ids:
+            return {"ok": True, "deleted": 0}
+        stmt = stmt.where(Anime.id.in_(clean_ids))
+
+    result = await session.execute(stmt)
+    deleted_count = int(result.rowcount or 0)
+    if deleted_count > 0:
+        await session.commit()
+        await radio_engine.on_catalog_changed(f"bulk deleted {deleted_count} animes without OST")
+    return {"ok": True, "deleted": deleted_count}
+
+
 @router.delete("/animes/{anime_id}")
 async def delete_anime(
     anime_id: str,

@@ -5,6 +5,7 @@ import { t } from "../i18n/uk.js";
 import { getAllTracksFlat, getServerNowMs, store, subscribe } from "../core/store.js";
 import { apiRequest, fetchCatalog } from "../core/api.js";
 import { apiUrl, mediaUrl } from "../core/config.js";
+import { artistRoute, catalogRoute, navigate, routeHref } from "../core/router.js";
 import {
   ADMIN_ANIME_SORT_OPTIONS,
   compareUk,
@@ -74,6 +75,8 @@ export function mountAdminView(container) {
   let animeSearchQuery = "";
   let pendingFocusAnimeId = (new URLSearchParams(window.location.search).get("anime") || "").trim();
   let scrollFocusAnimeId = "";
+  let pendingFocusArtistId = (new URLSearchParams(window.location.search).get("artist") || "").trim();
+  let scrollFocusArtistId = "";
 
   const flushScrollFocusAnime = () => {
     if (!scrollFocusAnimeId) return;
@@ -84,6 +87,20 @@ export function mountAdminView(container) {
         (el) => el.dataset.adminAnimeId === idToScroll,
       );
       targetEl?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  };
+
+  const flushScrollFocusArtist = () => {
+    if (!scrollFocusArtistId) return;
+    const idToScroll = scrollFocusArtistId;
+    scrollFocusArtistId = "";
+    queueMicrotask(() => {
+      tabItemMap.get("artists")?.btn.scrollIntoView({ block: "nearest", inline: "nearest" });
+      const targetEl = [...container.querySelectorAll("[data-admin-artist-id]")].find(
+        (el) => el.dataset.adminArtistId === idToScroll,
+      );
+      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      targetEl?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
     });
   };
 
@@ -100,6 +117,25 @@ export function mountAdminView(container) {
     const inputEl = container.querySelector("#admin-animes-search");
     if (inputEl && inputEl.value !== animeSearchQuery) {
       inputEl.value = animeSearchQuery;
+    }
+    return true;
+  };
+
+  const tryFocusPendingArtist = () => {
+    if (!pendingFocusArtistId) return false;
+    const target = (store.catalog.artists || []).find((a) => a.id === pendingFocusArtistId);
+    if (!target) return false;
+    activeTab = "artists";
+    artistSearchQuery = target.name || target.alias || "";
+    artistPage = 1;
+    expandedAdminArtists.add(target.id);
+    scrollFocusArtistId = target.id;
+    pendingFocusArtistId = "";
+    const inputEl = container.querySelector("#admin-artists-search");
+    if (inputEl && inputEl.value !== artistSearchQuery) {
+      inputEl.value = artistSearchQuery;
+      const clearBtn = inputEl.parentElement?.querySelector(".admin-search-clear");
+      if (clearBtn) clearBtn.hidden = !artistSearchQuery;
     }
     return true;
   };
@@ -218,6 +254,24 @@ export function mountAdminView(container) {
     );
     return btn;
   };
+
+  const createOpenInCatalogLink = ({ route, title, ariaLabel }) =>
+    h(
+      "a",
+      {
+        href: routeHref(route),
+        class: "btn sm",
+        title,
+        "aria-label": ariaLabel || title,
+        onclick: (e) => {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+          e.preventDefault();
+          navigate(route);
+        },
+      },
+      icon("catalog", "sm"),
+      "У каталозі",
+    );
 
   const createAdminSearchToolbar = ({
     id,
@@ -395,7 +449,6 @@ export function mountAdminView(container) {
   };
 
   const tabContent = h("div", { class: "admin-stack" });
-  const tabsWrap = h("div", { class: "segmented", role: "tablist", "aria-label": t.nav.admin });
 
   const loadUnbound = async () => {
     try {
@@ -1416,6 +1469,56 @@ export function mountAdminView(container) {
       "Без OST",
     );
 
+    const deleteNoOstBtn = h(
+      "button",
+      {
+        type: "button",
+        class: "btn danger sm",
+        hidden: true,
+        title: "Пакетно видалити відфільтровані аніме без жодного треку",
+        onclick: async () => {
+          const allAnimes = store.catalog.animes || [];
+          const targetList = filterAdminAnimes(allAnimes, animeSearchQuery, {
+            sortBy: animeSort,
+            sortDir: animeSortDir,
+            titleLang: getAnimeTitleLang(),
+          }).filter(({ anime }) => !(anime.tracks || []).length);
+          if (!targetList.length) return;
+          const isFiltered = Boolean(animeSearchQuery.trim());
+          const ok = await openConfirmDialog({
+            title: `Видалити ${targetList.length} аніме без OST?`,
+            message: isFiltered
+              ? `Буде видалено ${targetList.length} знайдених тайтлів без жодного треку. Тайтли з треками не чіпаються.`
+              : `Буде видалено всі ${targetList.length} тайтлів без жодного треку. Тайтли з треками не чіпаються.`,
+            confirmLabel: `Видалити (${targetList.length})`,
+            danger: true,
+          });
+          if (!ok) return;
+          deleteNoOstBtn.disabled = true;
+          try {
+            const res = await apiRequest("/api/admin/animes/delete-without-ost", {
+              method: "POST",
+              body: { animeIds: targetList.map(({ anime }) => anime.id) },
+            });
+            const removed = Number(res?.deleted || 0);
+            showToast(`Видалено аніме без OST: ${removed}`, removed > 0 ? "ok" : "info");
+            if (removed > 0 && !isFiltered) {
+              animeNoOstOnly = false;
+            }
+            animePage = 1;
+            await fetchCatalog();
+            renderAnimesList();
+          } catch (err) {
+            showToast(err.message || "Не вдалося видалити аніме без OST", "err");
+          } finally {
+            deleteNoOstBtn.disabled = false;
+          }
+        },
+      },
+      icon("delete", "sm"),
+      "Видалити",
+    );
+
     const toolbar = createAdminSearchToolbar({
       id: "admin-animes-search",
       label: "Пошук доданих аніме та треків",
@@ -1430,7 +1533,7 @@ export function mountAdminView(container) {
         expandedAdminAnimes.clear();
         renderAnimesList();
       },
-      extraActions: [noOstOnlyBtn, animeSortControl.el, syncAllMissingAnimeMetaBtn],
+      extraActions: [noOstOnlyBtn, deleteNoOstBtn, animeSortControl.el, syncAllMissingAnimeMetaBtn],
     });
 
     const listEl = h("div", { class: "admin-list" });
@@ -1455,7 +1558,7 @@ export function mountAdminView(container) {
     );
 
     const root = h("div", { class: "admin-stack" }, importerSlot, formsGrid, toolbar.el, listEl, paginationEl);
-    animesView = { root, importerSlot, renderHikkaPreview, toolbar, noOstOnlyBtn, animeSortControl, listEl, paginationEl };
+    animesView = { root, importerSlot, renderHikkaPreview, toolbar, noOstOnlyBtn, deleteNoOstBtn, animeSortControl, listEl, paginationEl };
     return animesView;
   };
 
@@ -1481,6 +1584,13 @@ export function mountAdminView(container) {
     });
     if (animeNoOstOnly) {
       filtered = filtered.filter(({ anime }) => !(anime.tracks || []).length);
+    }
+    if (view.deleteNoOstBtn) {
+      const showDelete = animeNoOstOnly && filtered.length > 0;
+      view.deleteNoOstBtn.hidden = !showDelete;
+      if (showDelete) {
+        view.deleteNoOstBtn.replaceChildren(icon("delete", "sm"), `Видалити (${filtered.length})`);
+      }
     }
     const paged = paginateItems(filtered, animePage, animePageSize);
     animePage = paged.page;
@@ -1646,6 +1756,11 @@ export function mountAdminView(container) {
                   icon("add", "sm"),
                   "Трек",
                 ),
+                createOpenInCatalogLink({
+                  route: catalogRoute(labelText, { animeId: anime.id }),
+                  title: "Відкрити цей тайтл у каталозі",
+                  ariaLabel: `Відкрити «${labelText}» у каталозі`,
+                }),
                 h(
                   "button",
                   {
@@ -2058,7 +2173,10 @@ export function mountAdminView(container) {
 
           return h(
             "article",
-            { class: `card expander admin-anime-card admin-artist-card${isOpen ? " is-open" : ""}` },
+            {
+              class: `card expander admin-anime-card admin-artist-card${isOpen ? " is-open" : ""}`,
+              dataset: { adminArtistId: art.id },
+            },
             h(
               "div",
               { class: "admin-anime-top" },
@@ -2139,6 +2257,11 @@ export function mountAdminView(container) {
                   icon("add", "sm"),
                   "Реліз",
                 ),
+                createOpenInCatalogLink({
+                  route: artistRoute(art.id),
+                  title: "Відкрити сторінку виконавця у каталозі",
+                  ariaLabel: `Відкрити виконавця «${labelText}» у каталозі`,
+                }),
                 h(
                   "button",
                   {
@@ -2843,43 +2966,165 @@ export function mountAdminView(container) {
     }
   };
 
+  const ADMIN_TAB_DEFS = [
+    { id: "animes", label: t.admin.tabAnimes, iconName: "catalog" },
+    { id: "overview", label: t.admin.tabOstOverview, iconName: "layers" },
+    { id: "rewards", label: "Premium і пелюстки", iconName: "gift" },
+    { id: "achievements", label: "Досягнення", iconName: "trophy" },
+    { id: "artists", label: t.admin.tabArtists, iconName: "mic" },
+    { id: "unbound", label: t.admin.tabUnbound, iconName: "fileMusic" },
+    { id: "cooldowns", label: "Кулдауни / Ніч", iconName: "moon" },
+    { id: "ytm-audit", label: "Аудит YTM", iconName: "ytm" },
+    { id: "server", label: "Сервер", iconName: "globe" },
+    { id: "backups", label: "Бекапи", iconName: "database" },
+    { id: "logs", label: "Логи", iconName: "requests" },
+  ];
+
+  const tabItemMap = new Map();
+  let tabsResizeObserver = null;
+
+  const selectTab = (nextId, { scrollPill = true, focusBtn = false } = {}) => {
+    activeTab = nextId;
+    if (activeTab === "unbound") loadUnbound();
+    renderActiveTab();
+    const entry = tabItemMap.get(nextId);
+    if (!entry) return;
+    if (scrollPill) {
+      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      entry.btn.scrollIntoView({ block: "nearest", inline: "nearest", behavior: reduced ? "auto" : "smooth" });
+    }
+    if (focusBtn) entry.btn.focus();
+  };
+
+  const tabsTrack = h(
+    "div",
+    { class: "settings-anchor-track", role: "tablist", "aria-label": t.nav.admin },
+    ...ADMIN_TAB_DEFS.map((def) => {
+      const countEl = h("span", { class: "count", hidden: true });
+      const btn = h(
+        "button",
+        {
+          type: "button",
+          role: "tab",
+          class: "settings-anchor-link",
+          "aria-selected": "false",
+          tabindex: "-1",
+          onclick: () => selectTab(def.id, { scrollPill: true }),
+        },
+        icon(def.iconName, "sm"),
+        h("span", null, def.label),
+        countEl,
+      );
+      tabItemMap.set(def.id, { btn, countEl, lastCount: null });
+      return btn;
+    }),
+  );
+
+  tabsTrack.addEventListener("keydown", (e) => {
+    const curIdx = ADMIN_TAB_DEFS.findIndex((d) => d.id === activeTab);
+    if (curIdx === -1) return;
+    let nextIdx = -1;
+    if (e.key === "ArrowRight") nextIdx = (curIdx + 1) % ADMIN_TAB_DEFS.length;
+    else if (e.key === "ArrowLeft") nextIdx = (curIdx - 1 + ADMIN_TAB_DEFS.length) % ADMIN_TAB_DEFS.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = ADMIN_TAB_DEFS.length - 1;
+    if (nextIdx === -1) return;
+    e.preventDefault();
+    selectTab(ADMIN_TAB_DEFS[nextIdx].id, { scrollPill: true, focusBtn: true });
+  });
+
+  const prevTabsArrowBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "settings-anchor-arrow",
+      "aria-label": "Прокрутити розділи вліво",
+      title: "Вліво",
+      onclick: () => {
+        tabsTrack.scrollBy({ left: -Math.max(180, Math.round(tabsTrack.clientWidth * 0.6)), behavior: "smooth" });
+      },
+    },
+    icon("chevronRight", "sm"),
+  );
+  const nextTabsArrowBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "settings-anchor-arrow",
+      "aria-label": "Прокрутити розділи вправо",
+      title: "Вправо",
+      onclick: () => {
+        tabsTrack.scrollBy({ left: Math.max(180, Math.round(tabsTrack.clientWidth * 0.6)), behavior: "smooth" });
+      },
+    },
+    icon("chevronRight", "sm"),
+  );
+  const tabsFadeLeft = h("div", { class: "settings-anchor-fade is-left" }, prevTabsArrowBtn);
+  const tabsFadeRight = h("div", { class: "settings-anchor-fade is-right" }, nextTabsArrowBtn);
+
+  const syncTabsScrollFades = () => {
+    const canScroll = tabsTrack.scrollWidth > tabsTrack.clientWidth + 2;
+    const showLeft = canScroll && tabsTrack.scrollLeft > 2;
+    const showRight = canScroll && tabsTrack.scrollLeft + tabsTrack.clientWidth < tabsTrack.scrollWidth - 2;
+    tabsFadeLeft.classList.toggle("is-visible", showLeft);
+    tabsFadeRight.classList.toggle("is-visible", showRight);
+    prevTabsArrowBtn.tabIndex = showLeft ? 0 : -1;
+    nextTabsArrowBtn.tabIndex = showRight ? 0 : -1;
+  };
+
+  tabsTrack.addEventListener("scroll", syncTabsScrollFades, { passive: true });
+  tabsTrack.addEventListener(
+    "wheel",
+    (e) => {
+      if (tabsTrack.scrollWidth <= tabsTrack.clientWidth + 2) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        tabsTrack.scrollLeft += e.deltaY;
+      }
+    },
+    { passive: false },
+  );
+
+  const tabsNav = h(
+    "nav",
+    { class: "settings-anchor-nav admin-tabs-nav", "aria-label": t.nav.admin },
+    tabsTrack,
+    tabsFadeLeft,
+    tabsFadeRight,
+  );
+  if (typeof ResizeObserver === "function") {
+    tabsResizeObserver = new ResizeObserver(syncTabsScrollFades);
+    tabsResizeObserver.observe(tabsTrack);
+  }
+
   const renderTabsHeader = () => {
     const overviewCounts = ostOverview.getCounts();
     const cdCount = countActiveCooldowns();
     const overviewIgnoredTotal = (overviewCounts.ignored || 0) + (overviewCounts.ignoredTracks || 0);
-    const defs = [
-      { id: "animes", label: t.admin.tabAnimes, count: (store.catalog.animes || []).length },
-      { id: "overview", label: t.admin.tabOstOverview, count: overviewIgnoredTotal > 0 ? overviewIgnoredTotal : null },
-      { id: "rewards", label: "Premium і пелюстки", count: null },
-      { id: "achievements", label: "Досягнення", count: null },
-      { id: "artists", label: t.admin.tabArtists, count: (store.catalog.artists || []).length },
-      { id: "unbound", label: t.admin.tabUnbound, count: (unboundData.files || []).length },
-      { id: "cooldowns", label: "Кулдауни / Ніч", count: cdCount > 0 ? cdCount : null },
-      { id: "ytm-audit", label: "Аудит YTM", count: ytmAuditSuspiciousCount > 0 ? ytmAuditSuspiciousCount : null },
-      { id: "server", label: "Сервер", count: null },
-      { id: "backups", label: "Бекапи", count: null },
-      { id: "logs", label: "Логи", count: serverErrorCount > 0 ? serverErrorCount : null },
-    ];
-    tabsWrap.replaceChildren(
-      ...defs.map((d) =>
-        h(
-          "button",
-          {
-            type: "button",
-            role: "tab",
-            "aria-selected": String(activeTab === d.id),
-            onclick: () => {
-              activeTab = d.id;
-              if (activeTab === "unbound") loadUnbound();
-              renderTabsHeader();
-              renderActiveTab();
-            },
-          },
-          d.label,
-          d.count !== null ? h("span", { class: "count" }, String(d.count)) : null,
-        ),
-      ),
-    );
+    const countsById = {
+      animes: (store.catalog.animes || []).length,
+      overview: overviewIgnoredTotal > 0 ? overviewIgnoredTotal : null,
+      artists: (store.catalog.artists || []).length,
+      unbound: (unboundData.files || []).length,
+      cooldowns: cdCount > 0 ? cdCount : null,
+      "ytm-audit": ytmAuditSuspiciousCount > 0 ? ytmAuditSuspiciousCount : null,
+      logs: serverErrorCount > 0 ? serverErrorCount : null,
+    };
+    let sizeMaybeChanged = false;
+    tabItemMap.forEach((entry, id) => {
+      const active = id === activeTab;
+      entry.btn.classList.toggle("is-active", active);
+      entry.btn.setAttribute("aria-selected", String(active));
+      entry.btn.tabIndex = active ? 0 : -1;
+      const nextCount = countsById[id] ?? null;
+      if (nextCount !== entry.lastCount) {
+        entry.lastCount = nextCount;
+        entry.countEl.hidden = nextCount === null;
+        entry.countEl.textContent = nextCount === null ? "" : String(nextCount);
+        sizeMaybeChanged = true;
+      }
+    });
+    if (sizeMaybeChanged) syncTabsScrollFades();
   };
 
   const renderActiveTab = () => {
@@ -3002,16 +3247,17 @@ export function mountAdminView(container) {
         h("h1", null, t.nav.admin),
         h("p", null, "Керування каталогом аніме, парсингом AnimeThemes + Hikka, версіями YTM та локальними файлами"),
       ),
-      tabsWrap,
     ),
+    tabsNav,
     tabContent,
   );
 
   const unsubCatalog = subscribe("catalog", () => {
-    if (tryFocusPendingAnime()) {
+    if (tryFocusPendingAnime() || tryFocusPendingArtist()) {
       renderTabsHeader();
       renderActiveTab();
       flushScrollFocusAnime();
+      flushScrollFocusArtist();
       return;
     }
     if (activeTab === "overview" || activeTab === "cooldowns" || activeTab === "logs" || activeTab === "ytm-audit" || activeTab === "server" || activeTab === "backups") {
@@ -3054,13 +3300,20 @@ export function mountAdminView(container) {
     }
   }, 1000);
   tryFocusPendingAnime();
+  tryFocusPendingArtist();
   loadUnbound();
   refreshLogErrorBadge();
   renderActiveTab();
+  requestAnimationFrame(syncTabsScrollFades);
   flushScrollFocusAnime();
+  flushScrollFocusArtist();
 
   return () => {
     clearInterval(cdTimer);
+    if (tabsResizeObserver) {
+      tabsResizeObserver.disconnect();
+      tabsResizeObserver = null;
+    }
     if (animesView?.animeSortControl) {
       animesView.animeSortControl.destroy();
     }

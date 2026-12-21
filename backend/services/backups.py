@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from backend.config import settings
-from backend.db.models import Anime, Artist, ArtistRelease, Track, TrackArtist
+from backend.db.models import Anime, Artist, ArtistRelease, Track, TrackArtist, new_uuid
 from backend.services.catalog import canonical_track_key, normalize_name
 from backend.services.mood import normalize_mood
 from backend.services.security import ensure_within_dir
@@ -448,6 +448,16 @@ async def import_catalog_sync_payload(
     local_id_to_target_id: dict[str, str] = {}
     anime_title_by_src_id: dict[str, str] = {}
 
+    pending_writes = 0
+
+    async def _flush_batch(force: bool = False) -> None:
+        nonlocal pending_writes
+        if dry_run or pending_writes == 0:
+            return
+        if force or pending_writes >= 400:
+            await session.commit()
+            pending_writes = 0
+
     # 1. Sync Animes
     for row in payload.get("animes") or []:
         if not isinstance(row, dict):
@@ -488,7 +498,7 @@ async def import_catalog_sync_payload(
             continue
 
         new_a = Anime(
-            id=src_id if src_id and src_id not in animes_by_id else None,
+            id=src_id if src_id and src_id not in animes_by_id else new_uuid(),
             mal_id=mal_id if mal_id not in animes_by_mal else None,
             animethemes_id=at_id if at_id not in animes_by_at else None,
             hikka_slug=row.get("hikkaSlug"),
@@ -508,7 +518,6 @@ async def import_catalog_sync_payload(
             has_franchise=row.get("hasFranchise"),
         )
         session.add(new_a)
-        await session.flush()
         animes_by_id[new_a.id] = new_a
         if new_a.mal_id is not None:
             animes_by_mal[int(new_a.mal_id)] = new_a
@@ -516,6 +525,10 @@ async def import_catalog_sync_payload(
             animes_by_at[int(new_a.animethemes_id)] = new_a
         if src_id:
             anime_id_map[src_id] = new_a.id
+        pending_writes += 1
+        await _flush_batch()
+
+    await _flush_batch(force=True)
 
     # 2. Sync Artists
     for row in payload.get("artists") or []:
@@ -550,7 +563,7 @@ async def import_catalog_sync_payload(
             continue
 
         new_ar = Artist(
-            id=src_id if src_id and src_id not in artists_by_id else None,
+            id=src_id if src_id and src_id not in artists_by_id else new_uuid(),
             name=raw_name[:200],
             name_normalized=norm_name[:200],
             alias=(str(row["alias"])[:200] if row.get("alias") else None),
@@ -563,11 +576,14 @@ async def import_catalog_sync_payload(
             link_spotify=(str(row["linkSpotify"])[:500] if row.get("linkSpotify") else None),
         )
         session.add(new_ar)
-        await session.flush()
         artists_by_id[new_ar.id] = new_ar
         artists_by_norm[new_ar.name_normalized] = new_ar
         if src_id:
             artist_id_map[src_id] = new_ar.id
+        pending_writes += 1
+        await _flush_batch()
+
+    await _flush_batch(force=True)
 
     # 3. Sync Artist Releases (personal singles / EPs / albums)
     for row in payload.get("releases") or []:
@@ -613,7 +629,7 @@ async def import_catalog_sync_payload(
             continue
 
         new_rel = ArtistRelease(
-            id=src_id if src_id and src_id not in releases_by_id else None,
+            id=src_id if src_id and src_id not in releases_by_id else new_uuid(),
             artist_id=mapped_artist_id,
             title=raw_title[:255],
             release_type=rel_type,
@@ -622,13 +638,16 @@ async def import_catalog_sync_payload(
             ytm_browse_id=(browse_id[:64] if browse_id else None),
         )
         session.add(new_rel)
-        await session.flush()
         releases_by_id[new_rel.id] = new_rel
         if new_rel.ytm_browse_id:
             releases_by_browse[(new_rel.artist_id, new_rel.ytm_browse_id)] = new_rel
         releases_by_title[(new_rel.artist_id, new_rel.title.strip().lower(), rel_type)] = new_rel
         if src_id:
             release_id_map[src_id] = new_rel.id
+        pending_writes += 1
+        await _flush_batch()
+
+    await _flush_batch(force=True)
 
     # 4. Sync Tracks (update existing + optionally create missing OST and personal artist tracks)
     for row in payload.get("tracks") or []:
@@ -694,7 +713,7 @@ async def import_catalog_sync_payload(
                 dur_val = 180.0
 
             new_tr = Track(
-                id=row_id if row_id and row_id not in by_id else None,
+                id=row_id if row_id and row_id not in by_id else new_uuid(),
                 anime_id=mapped_anime_id if (mapped_anime_id and not mapped_anime_id.startswith("__new_")) else None,
                 release_id=mapped_release_id if (mapped_release_id and not mapped_release_id.startswith("__new_")) else None,
                 track_number=(int(row["trackNumber"]) if row.get("trackNumber") is not None else None),
@@ -725,7 +744,6 @@ async def import_catalog_sync_payload(
                 banned_reason=(str(row["bannedReason"])[:200] if row.get("bannedReason") else None),
             )
             session.add(new_tr)
-            await session.flush()
 
             # Recreate ordered TrackArtist links
             seen_aids: set[str] = set()
@@ -743,6 +761,8 @@ async def import_catalog_sync_payload(
             resulting_vid_by_id[new_tr.id] = new_tr.ytm_video_id
             if row_id:
                 local_id_to_target_id[row_id] = new_tr.id
+            pending_writes += 1
+            await _flush_batch()
             continue
 
         matched += 1
@@ -851,9 +871,9 @@ async def import_catalog_sync_payload(
                     save=False,
                 )
 
-    any_created = animes_created or artists_created or releases_created or tracks_created
     if not dry_run:
-        if any_created or ytm_changed or mood_changed:
+        await _flush_batch(force=True)
+        if session.new or session.dirty or session.deleted:
             await session.commit()
         for vid in invalidated_vids:
             ytm_service.invalidate_stream(vid)

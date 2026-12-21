@@ -9,7 +9,7 @@ import { appendToPersonalQueue } from "../core/audio.js";
 import { isTrackPlayableForPersonal } from "../core/personal-player-logic.js";
 import { showToast } from "../components/toast.js";
 import { hikkaIcon } from "../components/hikka-icon.js";
-import { artistRoute, catalogRoute, navigate, parseCatalogTab, routeHref } from "../core/router.js";
+import { adminRoute, artistRoute, catalogRoute, navigate, parseCatalogAnimeId, parseCatalogTab, routeHref } from "../core/router.js";
 import {
   ANIME_SORT_OPTIONS,
   ARTIST_SORT_OPTIONS,
@@ -167,12 +167,15 @@ function createArtistAvatarEl(artist, className = "artist-catalog-avatar") {
 }
 
 export function mountCatalogView(container) {
-  let activeTab =
-    store.route === "/artists"
-      ? "artists"
-      : store.catalogTab === "artists" || parseCatalogTab() === "artists"
-      ? "artists"
-      : "animes";
+  let pendingFocusAnimeId = parseCatalogAnimeId();
+  let scrollFocusAnimeId = "";
+  let activeTab = pendingFocusAnimeId
+    ? "animes"
+    : store.route === "/artists"
+    ? "artists"
+    : store.catalogTab === "artists" || parseCatalogTab() === "artists"
+    ? "artists"
+    : "animes";
   let filterText = store.catalogQuery || "";
   let filterType = "ALL"; // ALL | OP | ED | OST
   const initAnimeSort = resolveSortSpec(store.catalogAnimeSort, store.catalogAnimeSortDir, ANIME_SORT_OPTIONS);
@@ -980,12 +983,13 @@ export function mountCatalogView(container) {
                 ? h(
                     "a",
                     {
-                      href: routeHref(`/admin?anime=${encodeURIComponent(anime.id)}`),
+                      href: routeHref(adminRoute({ animeId: anime.id })),
                       class: "btn subtle sm",
                       title: "Відкрити цей тайтл в адмінці",
                       onclick: (e) => {
+                        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
                         e.preventDefault();
-                        navigate(`/admin?anime=${encodeURIComponent(anime.id)}`);
+                        navigate(adminRoute({ animeId: anime.id }));
                       },
                     },
                     icon("admin", "sm"),
@@ -1282,6 +1286,23 @@ export function mountCatalogView(container) {
                       { class: "anime-hero-actions" },
                       openPageLink,
                       createFavoriteArtistButton(artist, { size: "sm", withLabel: true, subtle: false }),
+                      store.session.isAdmin
+                        ? h(
+                            "a",
+                            {
+                              href: routeHref(adminRoute({ artistId: artist.id })),
+                              class: "btn subtle sm",
+                              title: "Відкрити цього виконавця в адмінці",
+                              onclick: (e) => {
+                                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                                e.preventDefault();
+                                navigate(adminRoute({ artistId: artist.id }));
+                              },
+                            },
+                            icon("admin", "sm"),
+                            "В адмінці",
+                          )
+                        : null,
                     )
                   : null,
               ),
@@ -1513,13 +1534,44 @@ export function mountCatalogView(container) {
   };
   let lastRadioSig = getRadioSig();
 
+  const tryFocusPendingAnime = () => {
+    if (!pendingFocusAnimeId) return false;
+    const target = (store.catalog.animes || []).find((a) => a.id === pendingFocusAnimeId);
+    if (!target) return false;
+    activeTab = "animes";
+    store.catalogTab = "animes";
+    if (!filterText.trim()) {
+      filterText = target.displayTitle || target.title || "";
+      store.catalogQuery = filterText;
+      if (searchInput.value !== filterText) searchInput.value = filterText;
+    }
+    expandedAnimeIds.add(target.id);
+    scrollFocusAnimeId = target.id;
+    pendingFocusAnimeId = "";
+    return true;
+  };
+
+  const flushScrollFocusAnime = () => {
+    if (!scrollFocusAnimeId) return;
+    const idToScroll = scrollFocusAnimeId;
+    scrollFocusAnimeId = "";
+    queueMicrotask(() => {
+      const cardEl = [...listWrap.querySelectorAll("[data-card-id]")].find(
+        (el) => el.dataset.cardId === `anime:${idToScroll}`,
+      );
+      cardEl?.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+    });
+  };
+
   const unsubs = [
     subscribe("catalog", () => {
       if (store.catalog.catalogVersion !== franchiseCacheVersion) {
         franchiseCache.clear();
         franchiseCacheVersion = store.catalog.catalogVersion;
       }
+      const focused = tryFocusPendingAnime();
       renderListOnly();
+      if (focused) flushScrollFocusAnime();
     }),
     subscribe("radio", () => {
       const nextSig = getRadioSig();
@@ -1538,7 +1590,9 @@ export function mountCatalogView(container) {
     }),
   ];
   const cdTimer = setInterval(() => tickCooldownBadges(listWrap, () => renderListOnly()), 1000);
+  tryFocusPendingAnime();
   renderListOnly();
+  flushScrollFocusAnime();
 
   return () => {
     franchiseReqSeq += 1;

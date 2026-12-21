@@ -3175,7 +3175,7 @@
   opacity: 0.5;
 }
 
-/* Admin header: title row + full-width tabs row */
+/* Admin header: title row + full-width sticky single-row tabs */
 .admin-page-head {
   flex-direction: column;
   align-items: stretch;
@@ -3183,6 +3183,10 @@
 }
 .admin-page-head > .grow {
   min-width: 0;
+}
+.admin-tabs-nav {
+  max-width: none;
+  margin-inline: 0;
 }
 .admin-page-size {
   width: auto;
@@ -3716,7 +3720,7 @@
 }
 .settings-anchor-arrow:hover,
 .settings-anchor-arrow:focus-visible {
-  background: var(--subtle-fill);
+  background: var(--subtle-hover);
   color: var(--accent-text);
 }
 .settings-anchor-fade.is-left .settings-anchor-arrow .icon {
@@ -3727,21 +3731,41 @@
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
+  border: 0;
   border-radius: var(--r-control, 8px);
+  background: transparent;
   font: var(--t-caption);
   font-weight: 600;
   color: var(--text-2);
   text-decoration: none;
   white-space: nowrap;
   flex: none;
+  cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
 }
 .settings-anchor-link:hover {
-  background: var(--subtle-fill);
+  background: var(--subtle-hover);
   color: var(--text-1);
+}
+.settings-anchor-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .settings-anchor-link.is-active {
   background: var(--accent-subtle-strong);
+  color: var(--accent-text);
+}
+.settings-anchor-link .count {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 10px;
+  background: var(--neutral-bg);
+  color: var(--text-2);
+}
+.settings-anchor-link.is-active .count {
+  background: color-mix(in oklch, var(--accent) 18%, transparent);
   color: var(--accent-text);
 }
 .settings-anchor-link .icon,
@@ -14423,12 +14447,76 @@ dialog.hikka-wl-popover.is-expanded .hikka-wl-footer {
 }
 
 /* ── Admin Catalog Sync Diff Preview ── */
+.sync-remote-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border: 1px solid var(--card-stroke);
+  border-radius: var(--r-card);
+  background: var(--card-secondary);
+  font: var(--t-caption);
+  color: var(--text-2);
+}
+.sync-remote-bar.is-warn {
+  justify-content: flex-start;
+  color: var(--caution);
+  border-color: color-mix(in oklch, var(--caution) 40%, var(--card-stroke));
+  background: color-mix(in oklch, var(--caution) 10%, var(--card-secondary));
+}
+.sync-remote-bar-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.sync-remote-bar-title .icon {
+  color: var(--accent-text);
+}
+.sync-remote-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.sync-remote-pill {
+  gap: 4px;
+  background: var(--card);
+  border: 1px solid var(--card-stroke);
+  color: var(--text-1);
+}
+.sync-remote-pill-lbl {
+  color: var(--text-3);
+  font-weight: 500;
+}
 .sync-kpi-sub {
   font: var(--t-caption);
   color: var(--text-3);
 }
 .sync-diff-note {
-  padding: 2px 2px 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--card-stroke);
+  border-radius: var(--r-card);
+  background: var(--card-secondary);
+  font: var(--t-caption);
+  color: var(--text-2);
+}
+.sync-diff-note-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.sync-diff-note-label .icon {
+  color: var(--accent-text);
 }
 .sync-diff-row {
   flex: none;
