@@ -177,7 +177,16 @@ async def pull_catalog_from_remote(
         apply_verified=apply_verified,
         create_missing=create_missing,
     )
-    return {"direction": "pull", "remoteUrl": url, "remoteTrackCount": int(bundle.get("trackCount") or 0), **res}
+    return {
+        "direction": "pull",
+        "remoteUrl": url,
+        "remoteFormat": str(bundle.get("format") or "sakuradio-catalog-sync-v1"),
+        "remoteAnimeCount": len(bundle.get("animes") or []) if isinstance(bundle.get("animes"), list) else None,
+        "remoteArtistCount": len(bundle.get("artists") or []) if isinstance(bundle.get("artists"), list) else None,
+        "remoteReleaseCount": len(bundle.get("releases") or []) if isinstance(bundle.get("releases"), list) else None,
+        "remoteTrackCount": int(bundle.get("trackCount") or 0),
+        **res,
+    }
 
 
 async def push_catalog_to_remote(

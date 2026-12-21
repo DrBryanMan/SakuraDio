@@ -57,6 +57,14 @@ async function authenticatedDownload(path, fallbackFilename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function isLocalHostEnv() {
+  const host = String(window.location?.hostname || "").toLowerCase();
+  if (!host) return false;
+  if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host.endsWith(".local")) return true;
+  if (/^192\.168\.\d+\.\d+$/.test(host) || /^10\.\d+\.\d+\.\d+$/.test(host)) return true;
+  return false;
+}
+
 export function createAdminBackupsController() {
   let destroyed = false;
   let loadedSyncData = null;
@@ -68,30 +76,39 @@ export function createAdminBackupsController() {
   const refreshBtn = h("button", { type: "button", class: "btn sm" }, icon("refresh", "sm"), "Оновити");
   const listHost = h("div", { class: "admin-logs-list" });
 
-  // ── Direct Remote Sync (Local <-> Prod without JSON files) ──
+  // ── Direct Remote Sync (shown locally only, or when REMOTE_SYNC_* is configured) ──
   const remoteUrlInput = h("input", {
-    type: "url",
+    type: "text",
+    name: "sakuradio-sync-url",
     class: "textbox admin-search-input",
     placeholder: "https://sakuradio.okashi.ceo",
     autocomplete: "off",
+    inputmode: "url",
     spellcheck: "false",
+    "data-lpignore": "true",
+    "data-1p-ignore": "true",
     "aria-label": "URL віддаленого сервера",
   });
   const remoteTokenInput = h("input", {
     type: "password",
+    name: "sakuradio-sync-token",
     class: "textbox",
     placeholder: "Admin Token сервера (або REMOTE_SYNC_ADMIN_TOKEN у .env)",
-    autocomplete: "off",
+    autocomplete: "new-password",
+    "data-lpignore": "true",
+    "data-1p-ignore": "true",
     style: { minWidth: "240px", flex: "1 1 240px" },
     "aria-label": "Admin Token віддаленого сервера",
   });
   const remoteHintEl = h("p", { class: "field-hint" }, "Прямий обмін даними сервер ↔ сервер без скачування JSON-файлів.");
+  const remoteWarnEl = h("p", { class: "field-hint", hidden: true, style: { color: "var(--caution)" } });
   const remotePreviewPullBtn = h("button", { type: "button", class: "btn sm" }, "Перевірити ←");
   const remotePullBtn = h("button", { type: "button", class: "btn accent sm" }, "Тягнути з сервера ←");
   const remotePreviewPushBtn = h("button", { type: "button", class: "btn sm" }, "Перевірити →");
   const remotePushBtn = h("button", { type: "button", class: "btn accent sm" }, "Відправити на сервер →");
   const remoteSummaryEl = h("div", { class: "admin-logs-kpis", hidden: true });
   const remoteResultHost = h("div", { class: "admin-logs-list", hidden: true });
+  const remoteSyncSection = h("section", { class: "card admin-logs-card", hidden: !isLocalHostEnv() });
 
   // ── Selective Catalog Sync (JSON) ──
   const exportSyncBtn = h("button", { type: "button", class: "btn accent sm" }, "Експортувати каталог (JSON)");
@@ -168,6 +185,8 @@ export function createAdminBackupsController() {
       if (!remoteUrlInput.value && caps.remoteSyncUrl) {
         remoteUrlInput.value = caps.remoteSyncUrl;
       }
+      const showRemoteSync = isLocalHostEnv() || Boolean(caps.remoteSyncUrl || caps.remoteSyncTokenConfigured);
+      remoteSyncSection.hidden = !showRemoteSync;
       remoteHintEl.textContent = caps.remoteSyncTokenConfigured
         ? "REMOTE_SYNC_ADMIN_TOKEN налаштовано в .env — поле токена можна залишати порожнім."
         : "Вкажіть URL і ADMIN_TOKEN прод-сервера (або задайте REMOTE_SYNC_URL / REMOTE_SYNC_ADMIN_TOKEN у локальному .env).";
@@ -393,6 +412,21 @@ export function createAdminBackupsController() {
         },
       });
       const prefix = `${dryRun ? "Перевірка" : "Застосовано"} (${direction === "pull" ? "← pull" : "→ push"})`;
+      if (direction === "pull" && res.remoteAnimeCount == null) {
+        remoteWarnEl.hidden = false;
+        remoteWarnEl.style.color = "var(--caution)";
+        remoteWarnEl.textContent =
+          `⚠️ Віддалений сервер повернув старий формат (${res.remoteFormat || "v1"}) без списку тайтлів/артистів/релізів. ` +
+          `Оновіть і перезапустіть бекенд-контейнер на хості (docker compose up -d --build).`;
+      } else if (direction === "pull") {
+        remoteWarnEl.hidden = false;
+        remoteWarnEl.style.color = "var(--text-3)";
+        remoteWarnEl.textContent =
+          `Віддалена БД (${res.remoteFormat || "v2"}): аніме ${res.remoteAnimeCount ?? 0} · артисти ${res.remoteArtistCount ?? 0} · ` +
+          `релізи ${res.remoteReleaseCount ?? 0} · треки ${res.remoteTrackCount ?? 0}`;
+      } else {
+        remoteWarnEl.hidden = true;
+      }
       renderSyncDiff(remoteSummaryEl, remoteResultHost, res, prefix);
       if (!dryRun) {
         showToast(
@@ -459,6 +493,39 @@ export function createAdminBackupsController() {
   previewBtn.onclick = () => runSync(true);
   applySyncBtn.onclick = () => runSync(false);
 
+  remoteSyncSection.replaceChildren(
+    h(
+      "div",
+      { class: "admin-logs-header" },
+      h(
+        "div",
+        { class: "grow" },
+        h("h2", { class: "t-subtitle" }, "Пряма синхронізація з віддаленим сервером"),
+        remoteHintEl,
+      ),
+    ),
+    h("div", { class: "admin-logs-toolbar" }, remoteUrlInput, remoteTokenInput),
+    h(
+      "div",
+      { class: "admin-logs-toolbar" },
+      h("label", { class: "check-row" }, applyYtmCheck, "YTM-посилання"),
+      h("label", { class: "check-row" }, applyMoodCheck, "Настрій / BPM"),
+      h("label", { class: "check-row" }, applyVerifiedCheck, "Кеш перевірених"),
+      h("label", { class: "check-row" }, createMissingCheck, "Створювати відсутні тайтли/артистів/треки"),
+    ),
+    h(
+      "div",
+      { class: "row-actions", style: { flexWrap: "wrap" } },
+      remotePreviewPullBtn,
+      remotePullBtn,
+      remotePreviewPushBtn,
+      remotePushBtn,
+    ),
+    remoteWarnEl,
+    remoteSummaryEl,
+    remoteResultHost,
+  );
+
   const el = h(
     "div",
     { class: "ytm-audit-list", style: { maxHeight: "none", overflowY: "visible", gap: "14px" } },
@@ -484,35 +551,7 @@ export function createAdminBackupsController() {
       ),
       listHost,
     ),
-    h(
-      "section",
-      { class: "card admin-logs-card" },
-      h(
-        "div",
-        { class: "admin-logs-header" },
-        h(
-          "div",
-          { class: "grow" },
-          h("h2", { class: "t-subtitle" }, "Пряма синхронізація з віддаленим сервером"),
-          remoteHintEl,
-        ),
-      ),
-      h("div", { class: "admin-logs-toolbar" }, remoteUrlInput, remoteTokenInput),
-      h(
-        "div",
-        { class: "admin-logs-toolbar" },
-        h("label", { class: "check-row" }, applyYtmCheck, "YTM-посилання"),
-        h("label", { class: "check-row" }, applyMoodCheck, "Настрій / BPM"),
-        h("label", { class: "check-row" }, applyVerifiedCheck, "Кеш перевірених"),
-        h("label", { class: "check-row" }, createMissingCheck, "Створювати відсутні тайтли/артистів/треки"),
-        remotePreviewPullBtn,
-        remotePullBtn,
-        remotePreviewPushBtn,
-        remotePushBtn,
-      ),
-      remoteSummaryEl,
-      remoteResultHost,
-    ),
+    remoteSyncSection,
     h(
       "section",
       { class: "card admin-logs-card" },

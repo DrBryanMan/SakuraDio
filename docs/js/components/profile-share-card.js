@@ -53,7 +53,7 @@ function resolveShareImageSrc(rawUrl, username, kind) {
   return mediaUrl(rawUrl);
 }
 
-function drawCoverImage(ctx, img, w, h, xFocus = 0.5, yFocus = 0.45, dx = 0, dy = 0) {
+function drawCoverImage(ctx, img, w, h, { xFocus = 0.5, yFocus = 0.45, dx = 0, dy = 0 } = {}) {
   const ir = img.width / img.height;
   const cr = w / h;
   let sx = 0, sy = 0, sw = img.width, sh = img.height;
@@ -115,7 +115,7 @@ async function renderShareCardCanvas(canvas, profileData) {
         coverPosition: user.coverPosition,
       }),
     ) || { x: 50, y: 42 };
-    drawCoverImage(ctx, bgImg, W, H, pos.x / 100, pos.y / 100);
+    drawCoverImage(ctx, bgImg, W, H, { xFocus: pos.x / 100, yFocus: pos.y / 100 });
   } else {
     const grad = ctx.createLinearGradient(0, 0, W, H);
     grad.addColorStop(0, `hsl(${hue} 36% 16%)`);
@@ -177,7 +177,7 @@ async function renderShareCardCanvas(canvas, profileData) {
   ctx.arc(avX, avY, avR, 0, Math.PI * 2);
   ctx.clip();
   if (avImg) {
-    drawCoverImage(ctx, avImg, avR * 2, avR * 2, 0.5, avX - avR, avY - avR);
+    drawCoverImage(ctx, avImg, avR * 2, avR * 2, { xFocus: 0.5, yFocus: 0.5, dx: avX - avR, dy: avY - avR });
   } else {
     ctx.fillStyle = "rgba(255,255,255,0.14)";
     ctx.fillRect(avX - avR, avY - avR, avR * 2, avR * 2);
