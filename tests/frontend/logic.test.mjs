@@ -2727,3 +2727,103 @@ test("catalog changes preserve order, nested tracks and untouched groups", async
   patch.order = [3, 4];
   assert.throws(() => mergeCatalogChanges(base, delta));
 });
+
+test("profile-logic: showcase picker aggregation, pluralization, stale pruning, toggle, reorder, and filter/sort", async () => {
+  const {
+    MAX_SHOWCASE_SLOTS,
+    buildShowcaseAnimeChoices,
+    filterAndSortShowcaseChoices,
+    formatShowcaseTracksCount,
+    moveShowcaseSlot,
+    normalizeShowcaseSelection,
+    toggleShowcaseAnime,
+  } = await import("../../docs/js/core/profile-logic.js");
+
+  assert.equal(MAX_SHOWCASE_SLOTS, 3);
+  assert.equal(formatShowcaseTracksCount(0), "0 треків");
+  assert.equal(formatShowcaseTracksCount(1), "1 трек");
+  assert.equal(formatShowcaseTracksCount(2), "2 треки");
+  assert.equal(formatShowcaseTracksCount(4), "4 треки");
+  assert.equal(formatShowcaseTracksCount(5), "5 треків");
+  assert.equal(formatShowcaseTracksCount(11), "11 треків");
+  assert.equal(formatShowcaseTracksCount(12), "12 треків");
+  assert.equal(formatShowcaseTracksCount(14), "14 треків");
+  assert.equal(formatShowcaseTracksCount(20), "20 треків");
+  assert.equal(formatShowcaseTracksCount(21), "21 трек");
+  assert.equal(formatShowcaseTracksCount(22), "22 треки");
+
+  const favorites = [
+    { id: "t1", animeId: "a1", animeTitle: "Пожирач душ", animeOriginalTitle: "Soul Eater", animeTitleJa: "ソウルイーター", animePoster: null, title: "Resonance" },
+    { id: "t2", animeId: "a1", animeTitle: "Пожирач душ", animeOriginalTitle: "Soul Eater", animePoster: "poster-se.webp", title: "Paper Moon" },
+    { id: "t3", animeId: "a1", animeTitle: "Пожирач душ", animeOriginalTitle: "Soul Eater", animePoster: "poster-se-2.webp", title: "Resonance" },
+    { id: "t4", animeId: "a2", animeTitle: "Алдноа.Зеро", animeOriginalTitle: "Aldnoah.Zero", animePoster: "poster-az.webp", title: "heavenly blue" },
+    { id: "t5", animeId: "a3", animeTitle: "Безвладдя школи Сенґоку", animeOriginalTitle: "Sengoku Youko", animePoster: null, title: "HIBANA" },
+    { id: "t6", animeId: "a4", animeTitle: "91 день", animeOriginalTitle: "91 Days", animePoster: "poster-91.webp", title: "Signal" },
+    { id: "t7", animeId: null, animeTitle: "Реліз без аніме", title: "Single" },
+    { id: "t8", animeId: "a5", animeTitle: "Заблоковане", title: "Banned", isBanned: true },
+  ];
+
+  const choices = buildShowcaseAnimeChoices(favorites);
+  assert.equal(choices.length, 4);
+  const se = choices.find((c) => c.animeId === "a1");
+  assert.equal(se.tracksCount, 3);
+  assert.equal(se.animePoster, "poster-se.webp");
+  assert.deepEqual(se.trackTitles, ["Resonance", "Paper Moon"]);
+  assert.match(se.searchText, /soul eater/);
+  assert.match(se.searchText, /ソウルイーター/);
+  assert.match(se.searchText, /paper moon/);
+
+  assert.deepEqual(
+    normalizeShowcaseSelection(["stale", "a2", "a1", "a2", "a3", "a4"], choices),
+    ["a2", "a1", "a3"],
+  );
+  assert.deepEqual(normalizeShowcaseSelection([" a1 ", "", "a2", "a2"], null, 3), ["a1", "a2"]);
+
+  const base = ["a1", "a2"];
+  const added = toggleShowcaseAnime(base, "a3");
+  assert.deepEqual(added, { nextIds: ["a1", "a2", "a3"], changed: true, action: "added" });
+  assert.deepEqual(base, ["a1", "a2"]);
+  const limit = toggleShowcaseAnime(added.nextIds, "a4");
+  assert.deepEqual(limit, { nextIds: ["a1", "a2", "a3"], changed: false, action: "limit" });
+  const removed = toggleShowcaseAnime(added.nextIds, "a2");
+  assert.deepEqual(removed, { nextIds: ["a1", "a3"], changed: true, action: "removed" });
+
+  assert.deepEqual(moveShowcaseSlot(["a1", "a2", "a3"], 0, 2), ["a2", "a3", "a1"]);
+  assert.deepEqual(moveShowcaseSlot(["a1", "a2", "a3"], 2, 0), ["a3", "a1", "a2"]);
+  assert.deepEqual(moveShowcaseSlot(["a1", "a2"], 1, 1), ["a1", "a2"]);
+  assert.deepEqual(moveShowcaseSlot(["a1", "a2"], -1, 1), ["a1", "a2"]);
+  assert.deepEqual(moveShowcaseSlot(["a1", "a2"], 0, 5), ["a1", "a2"]);
+
+  assert.deepEqual(
+    filterAndSortShowcaseChoices(choices, { query: "пожирач" }).map((c) => c.animeId),
+    ["a1"],
+  );
+  assert.deepEqual(
+    filterAndSortShowcaseChoices(choices, { query: "aldnoah" }).map((c) => c.animeId),
+    ["a2"],
+  );
+  assert.deepEqual(
+    filterAndSortShowcaseChoices(choices, { query: "ソウルイーター" }).map((c) => c.animeId),
+    ["a1"],
+  );
+  assert.deepEqual(
+    filterAndSortShowcaseChoices(choices, { query: "hibana" }).map((c) => c.animeId),
+    ["a3"],
+  );
+  assert.deepEqual(
+    filterAndSortShowcaseChoices(choices, { sort: "tracks" }).map((c) => c.animeId),
+    ["a1", "a4", "a2", "a3"],
+  );
+  assert.deepEqual(
+    filterAndSortShowcaseChoices(choices, { sort: "title" }).map((c) => c.animeId),
+    ["a4", "a2", "a3", "a1"],
+  );
+  assert.deepEqual(
+    filterAndSortShowcaseChoices(choices, { sort: "selected", selectedIds: ["a3", "a2"] }).map((c) => c.animeId),
+    ["a3", "a2", "a1", "a4"],
+  );
+  assert.deepEqual(
+    filterAndSortShowcaseChoices([{ animeId: "x", animeTitle: "Custom Title", animeOriginalTitle: "Orig", tracksCount: 1 }], { query: "orig" }).map((c) => c.animeId),
+    ["x"],
+  );
+});

@@ -22,6 +22,7 @@ import {
   renderBannerPresetPicker,
 } from "../components/profile-banners.js";
 import { invalidateHovercardCache } from "../components/profile-hovercard.js";
+import { createShowcasePicker } from "../components/showcase-picker.js";
 import { openAuthDialog, startHikkaOAuthRedirect } from "../components/auth-dialog.js";
 import { hikkaIcon } from "../components/hikka-icon.js";
 import { showToast } from "../components/toast.js";
@@ -177,24 +178,6 @@ export function mountProfileEditView(container) {
       : user.pinnedTrackId
       ? { id: user.pinnedTrackId, title: "Закріплений трек", artistDisplay: "", animeTitle: "" }
       : null;
-
-    const chosenShowcaseIds = new Set(Array.isArray(user.showcaseAnimeIds) ? user.showcaseAnimeIds.slice(0, 3) : []);
-
-    const favAnimesMap = new Map();
-    for (const tr of favorites) {
-      if (!tr?.animeId) continue;
-      const prev = favAnimesMap.get(tr.animeId);
-      if (prev) prev.tracksCount += 1;
-      else {
-        favAnimesMap.set(tr.animeId, {
-          animeId: tr.animeId,
-          animeTitle: tr.animeTitle || tr.animeOriginalTitle || "Без назви",
-          animePoster: tr.animePoster || null,
-          tracksCount: 1,
-        });
-      }
-    }
-    const favAnimeChoices = Array.from(favAnimesMap.values());
 
     // Inputs
     const nickInput = h("input", {
@@ -665,46 +648,11 @@ export function mountProfileEditView(container) {
     renderPinnedPicker();
 
     // Top-3 Favorite Animes Showcase Picker
-    const showcaseHost = h("div", { class: "profile-showcase-picker" });
-    const renderShowcasePicker = () => {
-      if (!favAnimeChoices.length) {
-        showcaseHost.replaceChildren(
-          h("p", { class: "muted", style: { fontSize: "0.84rem", margin: 0 } }, "Додайте треки в «Обране», щоб обирати їхні тайтли на вітрину (до 3)."),
-        );
-        return;
-      }
-      showcaseHost.replaceChildren(
-        h("div", { class: "muted", style: { fontSize: "0.78rem", marginBottom: "8px" } }, `Обрано на вітрину: ${chosenShowcaseIds.size} / 3 (лише аніме з вашого «Обраного»)`),
-        h(
-          "div",
-          { class: "profile-showcase-chips" },
-          ...favAnimeChoices.map((an) => {
-            const selected = chosenShowcaseIds.has(an.animeId);
-            return h(
-              "button",
-              {
-                type: "button",
-                class: `profile-showcase-chip${selected ? " is-selected" : ""}`,
-                onclick: () => {
-                  if (selected) chosenShowcaseIds.delete(an.animeId);
-                  else {
-                    if (chosenShowcaseIds.size >= 3) {
-                      showToast("Можна обрати щонайбільше 3 тайтли на вітрину", "info");
-                      return;
-                    }
-                    chosenShowcaseIds.add(an.animeId);
-                  }
-                  renderShowcasePicker();
-                },
-              },
-              h("span", { class: "truncate" }, an.animeTitle),
-              h("span", { class: "count num" }, String(an.tracksCount)),
-            );
-          }),
-        ),
-      );
-    };
-    renderShowcasePicker();
+    const showcasePicker = createShowcasePicker({
+      favorites,
+      initialSelectedIds: user.showcaseAnimeIds,
+      onLimitReached: () => showToast("Можна обрати щонайбільше 3 тайтли на вітрину", "info"),
+    });
 
     // Helper for fluent toggle switch rows
     const makeSwitchRow = ({ title, desc, checked, disabled = false, badge = null, onToggle }) => {
@@ -766,7 +714,7 @@ export function mountProfileEditView(container) {
           hideHistory: Boolean(hideHistory),
           hideFavorites: Boolean(hideFavorites),
         };
-        const showcaseArr = Array.from(chosenShowcaseIds);
+        const showcaseArr = showcasePicker.getSelectedIds();
 
         let res;
         if (avFile || covFile) {
@@ -1073,7 +1021,7 @@ export function mountProfileEditView(container) {
             "div",
             { class: "profile-edit-block profile-edit-divider" },
             h("strong", { class: "profile-edit-sublabel" }, icon("star", "sm"), " Вітрина улюблених тайтлів (до 3)"),
-            showcaseHost,
+            showcasePicker.el,
           ),
         ),
       ),

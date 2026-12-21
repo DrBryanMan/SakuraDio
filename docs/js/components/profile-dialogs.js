@@ -24,6 +24,7 @@ import {
   renderBannerPresetPicker,
 } from "./profile-banners.js";
 import { openFluentDialog } from "./dialog.js";
+import { createShowcasePicker } from "./showcase-picker.js";
 import { startHikkaOAuthRedirect } from "./auth-dialog.js";
 import { hikkaIcon } from "./hikka-icon.js";
 import { showToast } from "./toast.js";
@@ -64,26 +65,6 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
     : user.pinnedTrackId
     ? { id: user.pinnedTrackId, title: "Закріплений трек", artistDisplay: "", animeTitle: "" }
     : null;
-
-  const chosenShowcaseIds = new Set(Array.isArray(user.showcaseAnimeIds) ? user.showcaseAnimeIds.slice(0, 3) : []);
-
-  // Collect unique animes from user's favorites for Top-3 Showcase picker
-  const favAnimesMap = new Map();
-  for (const tr of favorites || []) {
-    if (!tr?.animeId) continue;
-    const prev = favAnimesMap.get(tr.animeId);
-    if (prev) {
-      prev.tracksCount += 1;
-    } else {
-      favAnimesMap.set(tr.animeId, {
-        animeId: tr.animeId,
-        animeTitle: tr.animeTitle || tr.animeOriginalTitle || "Без назви",
-        animePoster: tr.animePoster || null,
-        tracksCount: 1,
-      });
-    }
-  }
-  const favAnimeChoices = Array.from(favAnimesMap.values());
 
   // Inputs
   const nickInput = h("input", {
@@ -512,47 +493,11 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
   renderPinnedPicker();
 
   // Top-3 Favorite Animes Showcase Picker
-  const showcaseHost = h("div", { class: "profile-showcase-picker" });
-  const renderShowcasePicker = () => {
-    if (!favAnimeChoices.length) {
-      showcaseHost.replaceChildren(
-        h("p", { class: "muted", style: { fontSize: "0.82rem" } }, "Додайте треки в «Обране», щоб обирати їхні тайтли на вітрину (до 3)."),
-      );
-      return;
-    }
-    showcaseHost.replaceChildren(
-      h("div", { class: "muted", style: { fontSize: "0.78rem", marginBottom: "6px" } }, `Обрано на вітрину: ${chosenShowcaseIds.size} / 3 (лише аніме з вашого «Обраного»)`),
-      h(
-        "div",
-        { class: "profile-showcase-chips" },
-        ...favAnimeChoices.map((an) => {
-          const selected = chosenShowcaseIds.has(an.animeId);
-          return h(
-            "button",
-            {
-              type: "button",
-              class: `profile-showcase-chip${selected ? " is-selected" : ""}`,
-              onclick: () => {
-                if (selected) {
-                  chosenShowcaseIds.delete(an.animeId);
-                } else {
-                  if (chosenShowcaseIds.size >= 3) {
-                    showToast("Можна обрати щонайбільше 3 тайтли на вітрину", "info");
-                    return;
-                  }
-                  chosenShowcaseIds.add(an.animeId);
-                }
-                renderShowcasePicker();
-              },
-            },
-            h("span", { class: "truncate" }, an.animeTitle),
-            h("span", { class: "count num" }, String(an.tracksCount)),
-          );
-        }),
-      ),
-    );
-  };
-  renderShowcasePicker();
+  const showcasePicker = createShowcasePicker({
+    favorites,
+    initialSelectedIds: user.showcaseAnimeIds,
+    onLimitReached: () => showToast("Можна обрати щонайбільше 3 тайтли на вітрину", "info"),
+  });
 
   // Tab Panels
   const tabAppearance = h(
@@ -658,7 +603,7 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
     "div",
     { class: "profile-edit-pane" },
     h("div", { class: "field" }, h("label", null, icon("pin", "sm"), " Трек-візитівка"), pinnedHost),
-    h("div", { class: "field" }, h("label", null, icon("star", "sm"), " Вітрина улюблених тайтлів (до 3)"), showcaseHost),
+    h("div", { class: "field" }, h("label", null, icon("star", "sm"), " Вітрина улюблених тайтлів (до 3)"), showcasePicker.el),
     h(
       "div",
       { class: "profile-social-inputs-grid" },
@@ -787,7 +732,7 @@ export function openEditProfileDialog(user, { favorites = [], pinnedTrack = null
         hideHistory: Boolean(hideHistoryCheck.checked),
         hideFavorites: Boolean(hideFavoritesCheck.checked),
       };
-      const showcaseArr = Array.from(chosenShowcaseIds);
+      const showcaseArr = showcasePicker.getSelectedIds();
 
       let res;
       if (avFile || covFile) {

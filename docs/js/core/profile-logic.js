@@ -555,3 +555,154 @@ export function pickRandomAvailableTrack(tracks, radioState, nowMs = Date.now(),
   const idx = Math.floor(Math.max(0, Math.min(0.999999, rng())) * candidates.length);
   return candidates[idx] || candidates[0];
 }
+
+export const MAX_SHOWCASE_SLOTS = 3;
+const UK_COLLATOR = new Intl.Collator("uk");
+
+export function formatShowcaseTracksCount(count) {
+  const n = Math.max(0, Math.floor(Number(count) || 0));
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return `${n} трек`;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${n} треки`;
+  return `${n} треків`;
+}
+
+export function buildShowcaseAnimeChoices(favorites = []) {
+  const byAnime = new Map();
+  for (const tr of favorites || []) {
+    if (!tr?.animeId || tr.isBanned) continue;
+    const animeId = String(tr.animeId).trim();
+    if (!animeId) continue;
+    let entry = byAnime.get(animeId);
+    if (!entry) {
+      entry = {
+        animeId,
+        animeTitle: tr.animeTitle || tr.animeOriginalTitle || "Без назви",
+        animeOriginalTitle: tr.animeOriginalTitle || "",
+        animeTitleJa: tr.animeTitleJa || "",
+        animePoster: tr.animePoster || null,
+        tracksCount: 0,
+        trackTitles: [],
+        _trackTitleSet: new Set(),
+      };
+      byAnime.set(animeId, entry);
+    } else if (!entry.animePoster && tr.animePoster) {
+      entry.animePoster = tr.animePoster;
+    }
+    entry.tracksCount += 1;
+    const trackTitle = String(tr.title || "").trim();
+    if (trackTitle && !entry._trackTitleSet.has(trackTitle)) {
+      entry._trackTitleSet.add(trackTitle);
+      entry.trackTitles.push(trackTitle);
+    }
+  }
+  const out = [];
+  for (const entry of byAnime.values()) {
+    const searchText = normalizeQuery(
+      [entry.animeTitle, entry.animeOriginalTitle, entry.animeTitleJa, ...entry.trackTitles]
+        .filter(Boolean)
+        .join(" "),
+    );
+    out.push({
+      animeId: entry.animeId,
+      animeTitle: entry.animeTitle,
+      animeOriginalTitle: entry.animeOriginalTitle,
+      animeTitleJa: entry.animeTitleJa,
+      animePoster: entry.animePoster,
+      tracksCount: entry.tracksCount,
+      trackTitles: entry.trackTitles,
+      searchText,
+    });
+  }
+  return out;
+}
+
+export function normalizeShowcaseSelection(rawIds, choices = null, maxSlots = MAX_SHOWCASE_SLOTS) {
+  if (!Array.isArray(rawIds)) return [];
+  const validIds = Array.isArray(choices) ? new Set(choices.map((c) => String(c.animeId))) : null;
+  const seen = new Set();
+  const out = [];
+  for (const raw of rawIds) {
+    const id = String(raw || "").trim();
+    if (!id || seen.has(id)) continue;
+    if (validIds && !validIds.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= maxSlots) break;
+  }
+  return out;
+}
+
+export function toggleShowcaseAnime(selectedIds = [], animeId, maxSlots = MAX_SHOWCASE_SLOTS) {
+  const id = String(animeId || "").trim();
+  const list = Array.isArray(selectedIds) ? [...selectedIds] : [];
+  if (!id) return { nextIds: list, changed: false, action: "noop" };
+  const idx = list.indexOf(id);
+  if (idx !== -1) {
+    list.splice(idx, 1);
+    return { nextIds: list, changed: true, action: "removed" };
+  }
+  if (list.length >= maxSlots) {
+    return { nextIds: list, changed: false, action: "limit" };
+  }
+  list.push(id);
+  return { nextIds: list, changed: true, action: "added" };
+}
+
+export function moveShowcaseSlot(selectedIds = [], fromIndex, toIndex) {
+  const list = Array.isArray(selectedIds) ? [...selectedIds] : [];
+  if (
+    !Number.isInteger(fromIndex) ||
+    !Number.isInteger(toIndex) ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= list.length ||
+    toIndex >= list.length ||
+    fromIndex === toIndex
+  ) {
+    return list;
+  }
+  const [item] = list.splice(fromIndex, 1);
+  list.splice(toIndex, 0, item);
+  return list;
+}
+
+export function filterAndSortShowcaseChoices(
+  choices = [],
+  { query = "", sort = "tracks", selectedIds = [] } = {},
+) {
+  const needle = normalizeQuery(query);
+  const filtered = [];
+  for (const item of choices || []) {
+    if (!item) continue;
+    if (needle) {
+      const hay =
+        typeof item.searchText === "string"
+          ? item.searchText
+          : normalizeQuery(
+              [item.animeTitle, item.animeOriginalTitle, item.animeTitleJa, ...(item.trackTitles || [])]
+                .filter(Boolean)
+                .join(" "),
+            );
+      if (!hay.includes(needle)) continue;
+    }
+    filtered.push(item);
+  }
+  const selectedRank = new Map();
+  if (sort === "selected") {
+    (selectedIds || []).forEach((id, idx) => selectedRank.set(String(id), idx));
+  }
+  filtered.sort((a, b) => {
+    if (sort === "title") {
+      return UK_COLLATOR.compare(a.animeTitle, b.animeTitle);
+    }
+    if (sort === "selected") {
+      const ra = selectedRank.has(a.animeId) ? selectedRank.get(a.animeId) : 9999;
+      const rb = selectedRank.has(b.animeId) ? selectedRank.get(b.animeId) : 9999;
+      if (ra !== rb) return ra - rb;
+    }
+    return b.tracksCount - a.tracksCount || UK_COLLATOR.compare(a.animeTitle, b.animeTitle);
+  });
+  return filtered;
+}
