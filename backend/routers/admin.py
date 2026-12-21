@@ -1675,12 +1675,19 @@ async def admin_get_logs(
     q: str = Query(default=""),
     limit: int = Query(default=200, ge=1, le=1000),
     sinceId: int = Query(default=0, ge=0),
+    includePlayback: bool = Query(default=True),
 ) -> dict:
     from backend.config import settings
     from backend.services.live_stream import live_stream_hub
     from backend.services.logs import log_service
 
-    data = log_service.query(level=level, q=q, limit=limit, since_id=sinceId)
+    data = log_service.query(
+        level=level,
+        q=q,
+        limit=limit,
+        since_id=sinceId,
+        include_playback=includePlayback,
+    )
     db_url = settings.database_url.split("://", 1)[0] if "://" in settings.database_url else "unknown"
     data["system"] = {
         "poolSize": radio_engine.pool_size,
@@ -1719,10 +1726,11 @@ async def admin_test_logs_telegram() -> dict:
 async def admin_export_logs(
     level: str = Query(default="ALL"),
     q: str = Query(default=""),
+    includePlayback: bool = Query(default=True),
 ) -> PlainTextResponse:
     from backend.services.logs import log_service
 
-    body = log_service.export_text(level=level, q=q)
+    body = log_service.export_text(level=level, q=q, include_playback=includePlayback)
     return PlainTextResponse(
         content=body,
         media_type="text/plain; charset=utf-8",

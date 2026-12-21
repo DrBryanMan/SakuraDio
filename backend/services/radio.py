@@ -3181,13 +3181,62 @@ class RadioEngine:
         }
         await self._fanout(lambda _: payload)
 
+    _PUBLIC_NOW_PLAYING_CURRENT_KEYS = (
+        "id",
+        "animeId",
+        "animeTitle",
+        "animeOriginalTitle",
+        "animeTitleJa",
+        "animePoster",
+        "releaseId",
+        "releaseTitle",
+        "releaseType",
+        "releaseYear",
+        "trackNumber",
+        "title",
+        "artistIds",
+        "artists",
+        "artistDisplay",
+        "type",
+        "typeNumber",
+        "typeLabel",
+        "themeType",
+        "episode",
+        "part",
+        "partLabel",
+        "partTitle",
+        "album",
+        "links",
+        "audioSource",
+        "playable",
+        "audioUrl",
+        "previewUrl",
+        "hasTvAudio",
+        "videoUrl",
+        "tvVideo",
+        "duration",
+        "mood",
+        "energy",
+        "bpm",
+        "startedAt",
+        "requestedBy",
+        "requestedByUsername",
+        "requestedByAvatar",
+        "target",
+        "message",
+    )
+
     async def build_now_playing_payload(self, queue_limit: int = 5) -> dict[str, Any]:
         """Lightweight public now-playing snapshot for /api/now-playing and embed widgets."""
         now_ms = int(time.time() * 1000)
         current_out = None
         if self.current is not None:
             elapsed = max(0.0, (now_ms - int(self.current["startedAt"])) / 1000.0)
-            current_out = {k: v for k, v in self.current.items() if k not in ("playLogId", "meterId")}
+            current_out = {
+                k: self.current[k]
+                for k in self._PUBLIC_NOW_PLAYING_CURRENT_KEYS
+                if k in self.current
+            }
             current_out["elapsed"] = round(elapsed, 2)
 
         queue_out: list[dict[str, Any]] = []

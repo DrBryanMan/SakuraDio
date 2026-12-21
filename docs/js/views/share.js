@@ -1,7 +1,9 @@
-/** Dedicated Share / Widgets & External Stream view (/share). */
+/** Dedicated Share / Widgets, External Stream & Hikka User Integration view (/share, /share/hikka). */
 
 import { h, icon } from "../core/dom.js";
 import { getApiBaseUrl } from "../core/config.js";
+import { navigate } from "../core/router.js";
+import { store, subscribe } from "../core/store.js";
 import { ACCENT_PRESETS, getAccentHue, getEffectiveScheme } from "../core/theme.js";
 import { showToast } from "../components/toast.js";
 
@@ -114,6 +116,184 @@ const WIDGET_SCHEMATICS = {
     <rect x="150" y="30" width="2.2" height="5" rx="1" fill="var(--accent)"/>
     <rect x="157" y="30" width="14" height="4" rx="2" fill="var(--accent)" fill-opacity="0.55"/>
   </svg>`,
+  pill: `<svg viewBox="0 0 180 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect x="16" y="18" width="148" height="28" rx="14" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-opacity="0.18"/>
+    <circle cx="31" cy="32" r="9" fill="var(--accent)" fill-opacity="0.45"/>
+    <circle cx="38" cy="38" r="3" fill="#22c55e"/>
+    <rect x="46" y="26" width="60" height="5" rx="2.5" fill="currentColor" fill-opacity="0.6"/>
+    <rect x="46" y="34" width="48" height="3.5" rx="1.75" fill="var(--accent)" fill-opacity="0.8"/>
+    <rect x="136" y="28" width="18" height="8" rx="4" fill="var(--accent)" fill-opacity="0.28"/>
+  </svg>`,
+  order: `<svg viewBox="0 0 180 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect x="18" y="8" width="144" height="48" rx="9" fill="currentColor" fill-opacity="0.06" stroke="currentColor" stroke-opacity="0.16"/>
+    <rect x="27" y="14" width="52" height="4" rx="2" fill="currentColor" fill-opacity="0.45"/>
+    <rect x="124" y="13.5" width="29" height="5" rx="2.5" fill="var(--accent)" fill-opacity="0.7"/>
+    <rect x="27" y="24" width="126" height="24" rx="6" fill="currentColor" fill-opacity="0.08"/>
+    <rect x="33" y="29" width="14" height="14" rx="3.5" fill="var(--accent)" fill-opacity="0.4"/>
+    <rect x="53" y="30" width="58" height="4.5" rx="2" fill="currentColor" fill-opacity="0.6"/>
+    <rect x="53" y="37" width="42" height="3" rx="1.5" fill="currentColor" fill-opacity="0.28"/>
+    <rect x="115" y="42" width="32" height="2" rx="1" fill="var(--accent)"/>
+  </svg>`,
+  mini: `<svg viewBox="0 0 180 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect x="18" y="5" width="144" height="54" rx="9" fill="currentColor" fill-opacity="0.06" stroke="currentColor" stroke-opacity="0.16"/>
+    <circle cx="35" cy="18" r="8" fill="var(--accent)" fill-opacity="0.45"/>
+    <rect x="49" y="13" width="48" height="4.5" rx="2" fill="currentColor" fill-opacity="0.62"/>
+    <rect x="49" y="20" width="38" height="3" rx="1.5" fill="currentColor" fill-opacity="0.28"/>
+    <rect x="126" y="13" width="26" height="10" rx="5" fill="var(--accent)"/>
+    <rect x="27" y="31" width="126" height="21" rx="6" fill="currentColor" fill-opacity="0.08"/>
+    <rect x="33" y="35.5" width="12" height="12" rx="3" fill="var(--accent)" fill-opacity="0.4"/>
+    <rect x="51" y="36.5" width="54" height="4" rx="2" fill="currentColor" fill-opacity="0.56"/>
+    <rect x="51" y="43" width="40" height="3" rx="1.5" fill="currentColor" fill-opacity="0.26"/>
+  </svg>`,
+  bento: `<svg viewBox="0 0 180 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect x="60" y="3" width="60" height="58" rx="8" fill="currentColor" fill-opacity="0.06" stroke="currentColor" stroke-opacity="0.18"/>
+    <rect x="66" y="8" width="18" height="3.5" rx="1.75" fill="var(--accent)" fill-opacity="0.7"/>
+    <rect x="66" y="15" width="48" height="20" rx="4" fill="var(--accent)" fill-opacity="0.32"/>
+    <rect x="66" y="39" width="14" height="9" rx="2.5" fill="currentColor" fill-opacity="0.1"/>
+    <rect x="83" y="39" width="14" height="9" rx="2.5" fill="currentColor" fill-opacity="0.1"/>
+    <rect x="100" y="39" width="14" height="9" rx="2.5" fill="currentColor" fill-opacity="0.1"/>
+    <rect x="66" y="51" width="48" height="6" rx="3" fill="currentColor" fill-opacity="0.12"/>
+  </svg>`,
+  profile: `<svg viewBox="0 0 180 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect x="44" y="2" width="92" height="60" rx="8" fill="currentColor" fill-opacity="0.06" stroke="currentColor" stroke-opacity="0.18"/>
+    <circle cx="57" cy="12" r="5.5" fill="var(--accent)" fill-opacity="0.48"/>
+    <rect x="66" y="9" width="38" height="3.5" rx="1.75" fill="currentColor" fill-opacity="0.6"/>
+    <rect x="66" y="14" width="26" height="2.5" rx="1.25" fill="currentColor" fill-opacity="0.28"/>
+    <rect x="51" y="21" width="78" height="12" rx="3.5" fill="currentColor" fill-opacity="0.08"/>
+    <rect x="51" y="36" width="18" height="7" rx="2" fill="currentColor" fill-opacity="0.08"/>
+    <rect x="71" y="36" width="18" height="7" rx="2" fill="currentColor" fill-opacity="0.08"/>
+    <rect x="91" y="36" width="18" height="7" rx="2" fill="currentColor" fill-opacity="0.08"/>
+    <rect x="111" y="36" width="18" height="7" rx="2" fill="currentColor" fill-opacity="0.08"/>
+    <rect x="51" y="46" width="78" height="4" rx="2" fill="currentColor" fill-opacity="0.12"/>
+    <rect x="51" y="52" width="24" height="6" rx="2" fill="var(--accent)" fill-opacity="0.28"/>
+    <rect x="78" y="52" width="24" height="6" rx="2" fill="var(--accent)" fill-opacity="0.22"/>
+    <rect x="105" y="52" width="24" height="6" rx="2" fill="var(--accent)" fill-opacity="0.18"/>
+  </svg>`,
+};
+
+const HIKKA_WIDGET_STYLES = [
+  {
+    id: "pill",
+    title: "Status Pill",
+    desc: "Ультракомпактна плашка біля ніку у шапці профілю Hikka",
+    width: 300,
+    height: 52,
+  },
+  {
+    id: "order",
+    title: "Active Order Card",
+    desc: "Фокус на поточному замовленні користувача (в етері або в черзі)",
+    width: 380,
+    height: 132,
+  },
+  {
+    id: "mini",
+    title: "Mini Profile + Order",
+    desc: "Аватар, рівень, серія днів + поточне замовлення та кнопка етеру",
+    width: 380,
+    height: 152,
+  },
+  {
+    id: "bento",
+    title: "Compact Bento Tile",
+    desc: "Вертикальна плитка для сайдбару: обкладинка та ключові цифри",
+    width: 260,
+    height: 246,
+  },
+  {
+    id: "banner",
+    title: "Wide Profile Banner",
+    desc: "Широкий горизонтальний банер для вкладки або шапки профілю",
+    width: 680,
+    height: 94,
+  },
+  {
+    id: "profile",
+    title: "Full Hikka Profile Block",
+    desc: "Повна картка: замовлення, статистика, останні треки та топ-3 аніме",
+    width: 430,
+    height: 492,
+  },
+];
+
+const HIKKA_SAMPLE_JSON = {
+  linked: true,
+  user: {
+    username: "SakuraListener",
+    avatar: "https://...",
+    profileUrl: "https://.../u/SakuraListener",
+    presence: "listening",
+    lastSeenAt: 1766335000000,
+    isPremium: true,
+    blossomRank: 1,
+    profileAccentHue: 355,
+    level: { level: 10, title: "Хранитель OST", xp: 1420 },
+  },
+  activeOrder: {
+    status: "queued",
+    position: 2,
+    votesCount: 3,
+    isRequester: true,
+    trackId: "trk_...",
+    title: "Yuusha",
+    artistDisplay: "YOASOBI",
+    animeId: "an_...",
+    animeTitle: "Фрірен, яка проводжає в останню путь",
+    animePoster: "https://...",
+    hikkaSlug: "sousou-no-frieren",
+    malId: 52991,
+    typeLabel: "OP1",
+    target: null,
+    message: "Топ опенинг!",
+    duration: 195,
+  },
+  recentOrders: [],
+  pinnedTrack: null,
+  topOrderedAnimes: [],
+  stats: {
+    ordersCount: 42,
+    playedOrdersCount: 37,
+    listensCount: 128,
+    totalListenSeconds: 24120,
+    uniqueAnimesCount: 19,
+    uniqueTracksCount: 31,
+    orderStreak: 5,
+  },
+  historyHidden: false,
+  favoritesHidden: false,
+  radio: { broadcastPaused: false, listenersCount: 18, listenUrl: "https://..." },
+};
+
+const NOW_PLAYING_SAMPLE_JSON = {
+  serverTime: 1766335000000,
+  broadcastPaused: false,
+  listenersCount: 18,
+  current: {
+    id: "trk_...",
+    title: "Yuusha",
+    artistDisplay: "YOASOBI",
+    animeTitle: "Фрірен, яка проводжає в останню путь",
+    animePoster: "https://...",
+    typeLabel: "OP1",
+    duration: 195,
+    elapsed: 72.4,
+    startedAt: 1766334928000,
+    requestedBy: "SakuraListener",
+    target: null,
+    message: null,
+  },
+  upcoming: null,
+  queue: [],
+  activePlaylist: null,
+  stream: {
+    enabled: true,
+    bitrate: 192,
+    listenersCount: 3,
+    mp3Url: "https://.../stream.mp3",
+    m3uUrl: "https://.../stream.m3u",
+    plsUrl: "https://.../stream.pls",
+    xspfUrl: "https://.../stream.xspf",
+  },
 };
 
 const PLAYER_ICONS = {
@@ -319,14 +499,23 @@ function createFluentToggle(label, checked, onChange) {
 
 export function mountShareView(container) {
   let destroyed = false;
+  const activeTab = store.route === "/share/hikka" ? "hikka" : "radio";
+  const initialRef = String(store.session?.user?.hikkaReference || "").trim();
 
   const state = {
     style: "card",
+    hikkaStyle: "order",
+    hikkaRef: initialRef,
+    hikkaRefDraft: initialRef,
+    hikkaSampleJson: null,
+    hikkaSampleStatus: "",
     theme: getEffectiveScheme() === "light" ? "light" : "dark",
     hue: getAccentHue(),
     transparent: false,
     controls: true,
     streamInfo: null,
+    nowPlayingData: null,
+    nowPlayingStatus: "",
   };
 
   const backendOrigin = getBackendOrigin();
@@ -349,33 +538,105 @@ export function mountShareView(container) {
     return `${embedBase}?${params.toString()}`;
   };
 
-  const getActivePreset = () => WIDGET_STYLES.find((s) => s.id === state.style) || WIDGET_STYLES[1];
+  const buildHikkaEmbedUrl = (refValue = state.hikkaRef) => {
+    const params = new URLSearchParams();
+    params.set("mode", "hikka");
+    params.set("ref", refValue || "{hikka_reference}");
+    params.set("style", state.hikkaStyle);
+    params.set("theme", state.theme);
+    params.set("hue", String(state.hue));
+    if (state.transparent) params.set("transparent", "1");
+    const configuredApi = getApiBaseUrl();
+    if (configuredApi && configuredApi.replace(/\/+$/, "") !== window.location.origin.replace(/\/+$/, "")) {
+      params.set("server", configuredApi.replace(/\/+$/, ""));
+    }
+    return `${embedBase}?${params.toString()}`;
+  };
 
-  const buildIframeSnippet = () => {
-    const preset = getActivePreset();
-    const radius = state.style === "badge" ? 999 : state.style === "ticker" ? 10 : 14;
-    const radiusCss = state.style === "vinyl" ? "" : `border-radius:${radius}px;`;
+  const getActivePreset = () => WIDGET_STYLES.find((s) => s.id === state.style) || WIDGET_STYLES[1];
+  const getActiveHikkaPreset = () =>
+    HIKKA_WIDGET_STYLES.find((s) => s.id === state.hikkaStyle) || HIKKA_WIDGET_STYLES[1];
+
+  const buildIframeSnippet = (src, preset, styleId) => {
+    const radius = styleId === "badge" || styleId === "pill" ? 999 : styleId === "ticker" ? 10 : 14;
+    const radiusCss = styleId === "vinyl" ? "" : `border-radius:${radius}px;`;
     return [
       `<iframe`,
-      `  src="${buildEmbedUrl()}"`,
+      `  src="${src}"`,
       `  width="${preset.width}"`,
       `  height="${preset.height}"`,
       `  frameborder="0"`,
-      `  allow="autoplay"`,
+      styleId === "vinyl" || activeTab === "radio" ? `  allow="autoplay"` : null,
       `  style="border:0;${radiusCss}overflow:hidden;"`,
       `></iframe>`,
-    ].join("\n");
+    ]
+      .filter(Boolean)
+      .join("\n");
+  };
+
+  const fetchHikkaJsonSample = async (ref) => {
+    const clean = String(ref || "").trim();
+    if (!clean) {
+      state.hikkaSampleJson = null;
+      state.hikkaSampleStatus = "";
+      render();
+      return;
+    }
+    state.hikkaSampleStatus = "Завантаження…";
+    render();
+    try {
+      const res = await fetch(
+        `${backendOrigin}/api/integrations/hikka/users/${encodeURIComponent(clean)}?recentLimit=5`,
+        { cache: "no-store" },
+      );
+      if (destroyed) return;
+      if (res.status === 404) {
+        state.hikkaSampleJson = { error: "Користувача з таким hikka_reference не знайдено" };
+        state.hikkaSampleStatus = "HTTP 404";
+      } else if (!res.ok) {
+        state.hikkaSampleJson = { error: `Помилка запиту (${res.status})` };
+        state.hikkaSampleStatus = `HTTP ${res.status}`;
+      } else {
+        state.hikkaSampleJson = await res.json();
+        state.hikkaSampleStatus = "HTTP 200";
+      }
+    } catch {
+      if (destroyed) return;
+      state.hikkaSampleJson = { error: "Не вдалося підключитися до API" };
+      state.hikkaSampleStatus = "Помилка";
+    }
+    render();
   };
 
   let streamBadgeEl = null;
   let streamUrlInputEl = null;
+  let nowPlayingPreEl = null;
+  let nowPlayingHeadEl = null;
+
+  const updateNowPlayingDom = () => {
+    if (nowPlayingPreEl) {
+      nowPlayingPreEl.textContent = JSON.stringify(state.nowPlayingData || NOW_PLAYING_SAMPLE_JSON, null, 2);
+    }
+    if (nowPlayingHeadEl) {
+      nowPlayingHeadEl.textContent = state.nowPlayingData
+        ? `Відповідь API (${state.nowPlayingStatus || "жива"})`
+        : state.nowPlayingStatus || "Приклад структури JSON";
+    }
+  };
 
   const loadStreamMeta = async () => {
+    if (nowPlayingHeadEl && !state.nowPlayingData) {
+      nowPlayingHeadEl.textContent = "Завантаження…";
+    }
     try {
       const res = await fetch(`${backendOrigin}/api/now-playing`, { cache: "no-store" });
+      if (destroyed) return;
       if (res.ok) {
         const data = await res.json();
-        if (!destroyed && data?.stream) {
+        if (destroyed) return;
+        state.nowPlayingData = data;
+        state.nowPlayingStatus = "HTTP 200";
+        if (data?.stream) {
           state.streamInfo = data.stream;
           if (streamBadgeEl) {
             const enabled = Boolean(data.stream.enabled);
@@ -387,15 +648,500 @@ export function mountShareView(container) {
             streamUrlInputEl.value = data.stream.mp3Url;
           }
         }
+        updateNowPlayingDom();
+      } else {
+        state.nowPlayingStatus = `HTTP ${res.status}`;
+        updateNowPlayingDom();
       }
-    } catch {}
+    } catch {
+      if (!destroyed) {
+        state.nowPlayingStatus = "Приклад структури JSON";
+        updateNowPlayingDom();
+      }
+    }
+  };
+
+  const renderApiDocSection = ({
+    id,
+    title,
+    hint,
+    cacheBadge,
+    endpoint,
+    rows,
+    noteNodes,
+    jsonLabel,
+    jsonText,
+    onRefresh,
+    onMountRefs,
+  }) => {
+    const headSpan = h("span", null, jsonLabel);
+    const preEl = h("pre", { class: "share-pre share-json-pre" }, jsonText);
+    if (onMountRefs) onMountRefs({ headSpan, preEl });
+
+    return h(
+      "section",
+      { id, class: "card share-section" },
+      h(
+        "div",
+        { class: "card-head share-card-head" },
+        h(
+          "div",
+          { class: "share-head-copy" },
+          h("h2", null, icon("link"), title),
+          h("p", { class: "share-hint" }, hint),
+        ),
+        h("span", { class: "badge accent num" }, cacheBadge),
+      ),
+      h(
+        "div",
+        { class: "share-endpoint-bar" },
+        h("span", { class: "share-http-method" }, "GET"),
+        h("span", null, endpoint),
+        h(
+          "button",
+          {
+            type: "button",
+            class: "btn sm",
+            style: { marginLeft: "auto" },
+            onclick: () => copyText(endpoint, "Посилання на API скопійовано!"),
+          },
+          icon("copy", "sm"),
+          "Копіювати",
+        ),
+      ),
+      h(
+        "div",
+        { class: "share-api-grid" },
+        h(
+          "div",
+          { class: "share-api-col" },
+          h(
+            "table",
+            { class: "share-api-table" },
+            h(
+              "thead",
+              null,
+              h("tr", null, h("th", null, "Поле / Код"), h("th", null, "Опис")),
+            ),
+            h(
+              "tbody",
+              null,
+              ...rows.map(([code, desc]) =>
+                h(
+                  "tr",
+                  null,
+                  h("td", null, h("code", { class: "share-code-inline" }, code)),
+                  h("td", null, desc),
+                ),
+              ),
+            ),
+          ),
+          noteNodes ? h("p", { class: "share-obs-tip" }, ...noteNodes) : null,
+        ),
+        h(
+          "div",
+          { class: "share-code-block" },
+          h(
+            "div",
+            { class: "share-code-head" },
+            headSpan,
+            h(
+              "div",
+              { class: "share-inline-actions" },
+              onRefresh
+                ? h("button", { type: "button", class: "btn sm", onclick: onRefresh }, "Оновити")
+                : null,
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: "btn subtle sm",
+                  onclick: () => copyText(preEl.textContent || jsonText, "JSON скопійовано!"),
+                },
+                icon("copy", "sm"),
+                "Копіювати",
+              ),
+            ),
+          ),
+          preEl,
+        ),
+      ),
+    );
+  };
+
+  const renderPageHeader = () =>
+    h(
+      "header",
+      { class: "page-head share-page-head" },
+      h(
+        "div",
+        { class: "grow" },
+        h(
+          "h1",
+          null,
+          activeTab === "hikka" ? "Інтеграція з Hikka" : "Віджети та зовнішній стрім",
+        ),
+        h(
+          "p",
+          null,
+          activeTab === "hikka"
+            ? "Публічний JSON API та готові віджети профілю користувача, прив'язаного через hikka_reference."
+            : "Вбудуй живий плеєр sakuradio. на свій сайт чи в OBS, або підключи радіопотік у VLC, AIMP, foobar2000 та інші програвачі.",
+        ),
+      ),
+      h(
+        "nav",
+        { class: "share-subtabs", "aria-label": "Підрозділи сторінки віджетів" },
+        h(
+          "button",
+          {
+            type: "button",
+            class: `share-subtab${activeTab === "radio" ? " is-active" : ""}`,
+            "aria-current": activeTab === "radio" ? "page" : undefined,
+            onclick: () => {
+              if (activeTab !== "radio") navigate("/share");
+            },
+          },
+          "Віджети етеру",
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            class: `share-subtab${activeTab === "hikka" ? " is-active" : ""}`,
+            "aria-current": activeTab === "hikka" ? "page" : undefined,
+            onclick: () => {
+              if (activeTab !== "hikka") navigate("/share/hikka");
+            },
+          },
+          "Інтеграція з Hikka",
+        ),
+      ),
+    );
+
+  const renderHikkaTab = () => {
+    const preset = getActiveHikkaPreset();
+    const embedUrl = buildHikkaEmbedUrl();
+    const iframeCode = buildIframeSnippet(embedUrl, preset, state.hikkaStyle);
+    const endpointTemplate = `${backendOrigin}/api/integrations/hikka/users/{hikka_reference}?recentLimit=5`;
+    const activeEndpoint = state.hikkaRef
+      ? `${backendOrigin}/api/integrations/hikka/users/${encodeURIComponent(state.hikkaRef)}?recentLimit=5`
+      : endpointTemplate;
+    const userObj = store.session?.user || null;
+    const isLinkedSelf = Boolean(userObj?.hikkaReference);
+    const hasLinkedHikka = Boolean(userObj?.hasHikka || userObj?.hikkaUsername || isLinkedSelf);
+    const linkedHikkaHandle = userObj?.hikkaUsername ? `@${userObj.hikkaUsername}` : "";
+    const jsonText = JSON.stringify(state.hikkaSampleJson || HIKKA_SAMPLE_JSON, null, 2);
+
+    const previewFrame = state.hikkaRef
+      ? h("iframe", {
+          src: embedUrl,
+          width: String(preset.width),
+          height: String(preset.height),
+          title: `Прев'ю Hikka-віджета (${preset.title})`,
+          class: "share-preview-iframe",
+          style: {
+            width: `${preset.width}px`,
+            height: `${preset.height}px`,
+            borderRadius: state.hikkaStyle === "pill" ? "999px" : "14px",
+          },
+        })
+      : h(
+          "p",
+          { class: "share-obs-tip" },
+          hasLinkedHikka
+            ? `Акаунт Hikka${linkedHikkaHandle ? ` (${linkedHikkaHandle})` : ""} прив'язано, але /api/session не повернув hikka_reference — перезапусти бекенд і онови сторінку, або введи reference вручну.`
+            : [
+                "Введи свій ",
+                h("code", { class: "share-code-inline" }, "hikka_reference"),
+                " вище (або прив'яжи Hikka у профілі), щоб побачити живе прев'ю віджета.",
+              ],
+        );
+
+    return [
+      // ── SECTION 1: HIKKA USER WIDGET BUILDER ──
+      h(
+        "section",
+        { class: "card share-section" },
+        h(
+          "div",
+          { class: "card-head share-card-head" },
+          h(
+            "div",
+            { class: "share-head-copy" },
+            h("h2", null, icon("widget"), "Віджети профілю Hikka"),
+            h(
+              "p",
+              { class: "share-hint" },
+              "Відображають поточне замовлення (в етері або в черзі), статистику та останні треки користувача.",
+            ),
+          ),
+          h("span", { class: "badge accent num" }, `${preset.width} × ${preset.height} px`),
+        ),
+
+        // hikka_reference input bar
+        h(
+          "div",
+          { class: "share-hikka-ref-bar" },
+          h("label", { class: "share-ctrl-label" }, "Ідентифікатор користувача (hikka_reference):"),
+          h(
+            "div",
+            { class: "share-url-row" },
+            h("input", {
+              type: "text",
+              class: "textbox share-url-input",
+              placeholder: "Наприклад: c4b9a8d2-... (із профілю Hikka)",
+              value: state.hikkaRefDraft,
+              oninput: (e) => {
+                state.hikkaRefDraft = e.target.value;
+              },
+              onkeydown: (e) => {
+                if (e.key === "Enter") {
+                  state.hikkaRef = state.hikkaRefDraft.trim();
+                  fetchHikkaJsonSample(state.hikkaRef);
+                }
+              },
+            }),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "btn accent",
+                onclick: () => {
+                  state.hikkaRef = state.hikkaRefDraft.trim();
+                  fetchHikkaJsonSample(state.hikkaRef);
+                },
+              },
+              "Застосувати",
+            ),
+          ),
+          h(
+            "p",
+            { class: "share-hikka-ref-hint" },
+            isLinkedSelf
+              ? "Підставлено твій прив'язаний hikka_reference — можна одразу копіювати код або тестувати будь-який інший."
+              : hasLinkedHikka
+                ? `Акаунт Hikka${linkedHikkaHandle ? ` (${linkedHikkaHandle})` : ""} уже прив'язано, але сервер не повернув hikka_reference — перезапусти бекенд (без --reload зміни в backend/ ще не застосовані) та онови сторінку.`
+                : "Прив'яжи Hikka у своєму профілі, щоб hikka_reference підставлявся автоматично.",
+          ),
+        ),
+
+        // 6 Hikka style cards
+        h(
+          "div",
+          { class: "share-style-grid" },
+          ...HIKKA_WIDGET_STYLES.map((item) =>
+            h(
+              "button",
+              {
+                type: "button",
+                class: `share-style-card${state.hikkaStyle === item.id ? " is-active" : ""}`,
+                "aria-pressed": String(state.hikkaStyle === item.id),
+                onclick: () => {
+                  state.hikkaStyle = item.id;
+                  render();
+                },
+              },
+              createSvgNode(WIDGET_SCHEMATICS[item.id] || "", "share-style-schematic"),
+              h(
+                "div",
+                { class: "share-style-meta" },
+                h("div", { class: "share-style-title" }, item.title),
+                h("span", { class: "share-style-dim num" }, `${item.width}×${item.height}`),
+              ),
+              h("div", { class: "share-style-desc" }, item.desc),
+            ),
+          ),
+        ),
+
+        // Controls bar
+        h(
+          "div",
+          { class: "share-controls-bar" },
+          h(
+            "div",
+            { class: "share-ctrl-group" },
+            h("span", { class: "share-ctrl-label" }, "Тема"),
+            h(
+              "div",
+              { class: "segmented", role: "radiogroup", "aria-label": "Тема віджета" },
+              ...[
+                { id: "dark", label: "Темна" },
+                { id: "light", label: "Світла" },
+                { id: "auto", label: "Авто" },
+              ].map((opt) =>
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    role: "radio",
+                    "aria-checked": String(state.theme === opt.id),
+                    onclick: () => {
+                      state.theme = opt.id;
+                      render();
+                    },
+                  },
+                  opt.label,
+                ),
+              ),
+            ),
+          ),
+          h(
+            "div",
+            { class: "share-ctrl-group" },
+            h("span", { class: "share-ctrl-label" }, "Акцент"),
+            h(
+              "div",
+              { class: "swatch-row share-swatch-row" },
+              ...ACCENT_PRESETS.map((sw) =>
+                h("button", {
+                  type: "button",
+                  class: "swatch share-swatch-sm",
+                  title: sw.name,
+                  "aria-label": sw.name,
+                  "aria-pressed": String(Number(state.hue) === Number(sw.hue)),
+                  style: { background: `oklch(0.68 0.16 ${sw.hue})` },
+                  onclick: () => {
+                    state.hue = Number(sw.hue);
+                    render();
+                  },
+                }),
+              ),
+            ),
+          ),
+          h(
+            "div",
+            { class: "share-toggles-group" },
+            createFluentToggle("Прозорий фон", state.transparent, (val) => {
+              state.transparent = val;
+              render();
+            }),
+          ),
+        ),
+
+        // Live preview stage
+        h(
+          "div",
+          { class: `share-preview-stage${state.transparent ? " is-checker" : ""}` },
+          previewFrame,
+        ),
+
+        // Embed snippet + direct link
+        h(
+          "div",
+          { class: "share-code-grid" },
+          h(
+            "div",
+            { class: "share-code-block" },
+            h(
+              "div",
+              { class: "share-code-head" },
+              h("span", null, "HTML-код для вставки"),
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: "btn accent sm",
+                  onclick: () => copyText(iframeCode, "HTML-код віджета скопійовано!"),
+                },
+                icon("copy", "sm"),
+                "Копіювати код",
+              ),
+            ),
+            h("pre", { class: "share-pre" }, iframeCode),
+          ),
+          h(
+            "div",
+            { class: "share-code-block" },
+            h(
+              "div",
+              { class: "share-code-head" },
+              h("span", null, "Пряме посилання віджета"),
+              h(
+                "div",
+                { class: "share-inline-actions" },
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn sm",
+                    onclick: () => copyText(embedUrl, "Посилання на віджет скопійовано!"),
+                  },
+                  icon("copy", "sm"),
+                  "Копіювати URL",
+                ),
+                state.hikkaRef
+                  ? h(
+                      "a",
+                      {
+                        href: embedUrl,
+                        target: "_blank",
+                        rel: "noopener noreferrer",
+                        class: "btn subtle sm",
+                      },
+                      icon("open", "sm"),
+                      "Відкрити",
+                    )
+                  : null,
+              ),
+            ),
+            h("input", {
+              type: "text",
+              class: "textbox share-url-input",
+              value: embedUrl,
+              readOnly: true,
+              onclick: (e) => e.target.select(),
+            }),
+            h(
+              "p",
+              { class: "share-obs-tip" },
+              "Віджет автоматично оновлюється кожні 15 с, плавно рухає прогрес-бар і поважає налаштування приватності профілю.",
+            ),
+          ),
+        ),
+      ),
+
+      // ── SECTION 2: HIKKA JSON API DOCUMENTATION ──
+      renderApiDocSection({
+        id: "hikka-api-doc",
+        title: "API для інтеграції профілю Hikka",
+        hint: "Легкий публічний JSON для підтягування поточних і останніх замовлень користувача без авторизації.",
+        cacheBadge: "Cache-Control: 5s",
+        endpoint: activeEndpoint,
+        rows: [
+          ["hikka_reference", "Унікальний ідентифікатор користувача в Hikka (проіндексований у БД)."],
+          ["recentLimit", "Опційно: 0–10 останніх замовлень (типово 5)."],
+          ["200 OK", "Повертає activeOrder, recentOrders, pinnedTrack, topOrderedAnimes, stats і radio."],
+          ["404 Not Found", "Користувача з таким hikka_reference немає або акаунт не прив'язаний."],
+          ["429 Too Many", "Ліміт 60 запитів/хв на IP."],
+        ],
+        noteNodes: [
+          h("strong", null, "Приватні поля не віддаються: "),
+          "login, hikka_reference, user.id, blossomBalance, Telegram та токени виключені. Треки й аніме містять ",
+          h("code", { class: "share-code-inline" }, "hikkaSlug"),
+          " і ",
+          h("code", { class: "share-code-inline" }, "malId"),
+          " для прямих посилань на Hikka.",
+        ],
+        jsonLabel: state.hikkaSampleJson
+          ? `Відповідь API (${state.hikkaSampleStatus || "жива"})`
+          : "Приклад структури JSON",
+        jsonText,
+        onRefresh: state.hikkaRef ? () => fetchHikkaJsonSample(state.hikkaRef) : null,
+      }),
+    ];
   };
 
   const render = () => {
     if (destroyed) return;
+    if (activeTab === "hikka") {
+      container.replaceChildren(h("div", { class: "share-view" }, renderPageHeader(), ...renderHikkaTab()));
+      return;
+    }
+
     const preset = getActivePreset();
     const embedUrl = buildEmbedUrl();
-    const iframeCode = buildIframeSnippet();
+    const iframeCode = buildIframeSnippet(embedUrl, preset, state.style);
 
     const mp3Url = state.streamInfo?.mp3Url || `${backendOrigin}/stream.mp3`;
     const m3uUrl = state.streamInfo?.m3uUrl || `${backendOrigin}/stream.m3u`;
@@ -423,21 +1169,7 @@ export function mountShareView(container) {
     const page = h(
       "div",
       { class: "share-view" },
-      // Standard sakuradio. page header
-      h(
-        "header",
-        { class: "page-head" },
-        h(
-          "div",
-          { class: "grow" },
-          h("h1", null, "Віджети та зовнішній стрім"),
-          h(
-            "p",
-            null,
-            "Вбудуй живий плеєр sakuradio. на свій сайт чи в OBS, або підключи радіопотік у VLC, AIMP, foobar2000 та інші програвачі.",
-          ),
-        ),
-      ),
+      renderPageHeader(),
 
       // ── SECTION 1: WIDGET BUILDER ──
       h(
@@ -722,10 +1454,12 @@ export function mountShareView(container) {
             {
               type: "button",
               class: "btn subtle",
-              onclick: () => copyText(nowPlayingUrl, "Посилання на JSON API скопійовано!"),
+              onclick: () => {
+                document.getElementById("now-playing-api")?.scrollIntoView({ behavior: "smooth", block: "start" });
+              },
             },
             icon("link", "sm"),
-            "API /api/now-playing",
+            "Документація /api/now-playing",
           ),
         ),
 
@@ -761,15 +1495,73 @@ export function mountShareView(container) {
           }),
         ),
       ),
+
+      // ── SECTION 3: NOW PLAYING JSON API DOCUMENTATION ──
+      renderApiDocSection({
+        id: "now-playing-api",
+        title: "JSON API стану етеру (/api/now-playing)",
+        hint: "Публічний ендпоінт для власних віджетів, Discord-ботів, OBS-скриптів та зовнішніх інтеграцій.",
+        cacheBadge: "Cache-Control: 2s",
+        endpoint: nowPlayingUrl,
+        rows: [
+          ["current", "Поточний трек: title, artistDisplay, animeTitle, animePoster, elapsed, duration, requestedBy, target, message."],
+          ["upcoming", "Наступний трек (перший із черги або автодобірки, якщо етер не на паузі)."],
+          ["queue", "Перші 5 треків у черзі зі зваженим votesCount і ніком замовника."],
+          ["listenersCount", "Кількість активних слухачів (сайт + зовнішній MP3-стрім)."],
+          ["broadcastPaused", "Чи поставлено етер на паузу (boolean)."],
+          ["activePlaylist", "Активний тематичний плейлист або null."],
+          ["stream", "Статус MP3-потоку, бітрейт і прямі URL (.mp3, .m3u, .pls, .xspf)."],
+        ],
+        noteNodes: [
+          h("strong", null, "Потрібні дані конкретного користувача? "),
+          "Цей ендпоінт віддає лише стан етеру (без внутрішніх UUID на кшталт requestedByUserId). Для замовлень, статистики та профілю прив'язаного користувача використовуй підрозділ ",
+          h(
+            "button",
+            {
+              type: "button",
+              class: "btn subtle sm",
+              style: { display: "inline-flex", verticalAlign: "baseline", padding: "1px 6px" },
+              onclick: () => navigate("/share/hikka"),
+            },
+            "Інтеграція з Hikka →",
+          ),
+        ],
+        jsonLabel: state.nowPlayingData
+          ? `Відповідь API (${state.nowPlayingStatus || "жива"})`
+          : state.nowPlayingStatus || "Приклад структури JSON",
+        jsonText: JSON.stringify(state.nowPlayingData || NOW_PLAYING_SAMPLE_JSON, null, 2),
+        onRefresh: () => loadStreamMeta(),
+        onMountRefs: ({ headSpan, preEl }) => {
+          nowPlayingHeadEl = headSpan;
+          nowPlayingPreEl = preEl;
+        },
+      }),
     );
 
     container.replaceChildren(page);
   };
 
+  const unsubSession = subscribe("session", () => {
+    if (destroyed || activeTab !== "hikka") return;
+    const nextRef = String(store.session?.user?.hikkaReference || "").trim();
+    if (nextRef && !state.hikkaRef && !state.hikkaRefDraft) {
+      state.hikkaRef = nextRef;
+      state.hikkaRefDraft = nextRef;
+      fetchHikkaJsonSample(nextRef);
+    } else {
+      render();
+    }
+  });
+
   render();
-  loadStreamMeta();
+  if (activeTab === "radio") {
+    loadStreamMeta();
+  } else if (state.hikkaRef) {
+    fetchHikkaJsonSample(state.hikkaRef);
+  }
 
   return () => {
     destroyed = true;
+    unsubSession();
   };
 }

@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["stream"])
 
 
-def _resolve_public_origin(request: Request) -> str:
+def resolve_public_origin(request: Request) -> str:
     """Resolve the public-facing base URL for playlist links and ICY headers."""
     if settings.public_app_url:
         return settings.public_app_url.rstrip("/")
@@ -45,7 +45,7 @@ def _resolve_public_origin(request: Request) -> str:
 @router.get("/api/now-playing")
 async def get_now_playing(request: Request) -> JSONResponse:
     """Lightweight public now-playing JSON for embed widgets, Discord bots, OBS scripts, and integrations."""
-    origin = _resolve_public_origin(request)
+    origin = resolve_public_origin(request)
     payload = await radio_engine.build_now_playing_payload(queue_limit=5)
     payload["stream"] = {
         "enabled": settings.live_stream_enabled and live_stream_hub.ffmpeg_available(),
@@ -66,7 +66,7 @@ async def get_now_playing(request: Request) -> JSONResponse:
 
 @router.get("/stream.m3u")
 async def download_m3u_playlist(request: Request) -> PlainTextResponse:
-    origin = _resolve_public_origin(request)
+    origin = resolve_public_origin(request)
     body = build_m3u_playlist(f"{origin}/stream.mp3", station_name=STATION_NAME)
     return PlainTextResponse(
         content=body,
@@ -80,7 +80,7 @@ async def download_m3u_playlist(request: Request) -> PlainTextResponse:
 
 @router.get("/stream.pls")
 async def download_pls_playlist(request: Request) -> PlainTextResponse:
-    origin = _resolve_public_origin(request)
+    origin = resolve_public_origin(request)
     body = build_pls_playlist(f"{origin}/stream.mp3", station_name=STATION_NAME)
     return PlainTextResponse(
         content=body,
@@ -94,7 +94,7 @@ async def download_pls_playlist(request: Request) -> PlainTextResponse:
 
 @router.get("/stream.xspf")
 async def download_xspf_playlist(request: Request) -> Response:
-    origin = _resolve_public_origin(request)
+    origin = resolve_public_origin(request)
     body = build_xspf_playlist(f"{origin}/stream.mp3", station_name=STATION_NAME, site_url=origin)
     return Response(
         content=body,
@@ -114,7 +114,7 @@ async def stream_live_mp3(request: Request) -> Response:
         raise HTTPException(status_code=503, detail="Зовнішній радіострім вимкнено в налаштуваннях сервера")
 
     wants_icy = request.headers.get("icy-metadata", "").strip() == "1"
-    origin = _resolve_public_origin(request)
+    origin = resolve_public_origin(request)
 
     headers = {
         "icy-name": STATION_NAME,

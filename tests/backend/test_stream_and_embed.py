@@ -136,11 +136,21 @@ async def test_playlist_and_now_playing_endpoints(test_env, monkeypatch):
         "animeTitle": "Зіркова дитина",
         "startedAt": 1700000000000,
         "duration": 213.0,
+        "requestedBy": "SakuraFan",
+        "requestedByUserId": "secret-user-uuid",
+        "playLogId": 42,
+        "meterId": "m_99",
+        "streamRevision": 123,
     }
     res_np = await client.get("/api/now-playing")
     assert res_np.status_code == 200
     data = res_np.json()
     assert data["current"]["title"] == "Idol"
+    assert data["current"]["requestedBy"] == "SakuraFan"
+    assert "requestedByUserId" not in data["current"]
+    assert "playLogId" not in data["current"]
+    assert "meterId" not in data["current"]
+    assert "streamRevision" not in data["current"]
     assert data["stream"]["mp3Url"] == "https://sakuradio.okashi.ceo/stream.mp3"
     assert data["stream"]["m3uUrl"] == "https://sakuradio.okashi.ceo/stream.m3u"
     assert data["stream"]["bitrate"] == settings.live_stream_bitrate

@@ -9069,6 +9069,139 @@ canvas.vs-canvas {
   }
 }
 
+/* ── /share subpage tabs & Hikka integration docs ── */
+.share-page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.share-subtabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--ctl);
+  border: 1px solid var(--card-stroke);
+}
+
+.share-subtab {
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font: var(--t-body-strong);
+  font-size: 13px;
+  padding: 8px 14px;
+  border-radius: 7px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  transition: background 140ms var(--ease-out), color 140ms var(--ease-out);
+  white-space: nowrap;
+}
+
+.share-subtab:hover {
+  color: var(--text-1);
+  background: var(--subtle-hover);
+}
+
+.share-subtab.is-active {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.share-hikka-ref-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: var(--r-card);
+  background: var(--layer);
+  border: 1px solid var(--divider);
+}
+
+.share-hikka-ref-hint {
+  margin: 0;
+  font: var(--t-caption);
+  color: var(--text-2);
+  line-height: 1.45;
+}
+
+.share-endpoint-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--r-card);
+  background: var(--layer-alt);
+  border: 1px solid var(--card-stroke);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.share-http-method {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: var(--success-bg);
+  color: var(--success);
+  flex-shrink: 0;
+}
+
+.share-api-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 14px;
+}
+
+@media (width < 920px) {
+  .share-api-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.share-api-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.share-api-table {
+  width: 100%;
+  border-collapse: collapse;
+  font: var(--t-caption);
+}
+
+.share-api-table th,
+.share-api-table td {
+  text-align: left;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--divider);
+  vertical-align: top;
+  color: var(--text-2);
+}
+
+.share-api-table th {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+}
+
+.share-json-pre {
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre;
+}
+
 /* Admin OST Album Picker Modal */
 .ost-album-picker {
   display: flex;

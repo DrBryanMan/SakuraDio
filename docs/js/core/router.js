@@ -4,7 +4,7 @@ import { emit, hasPremiumAccess, store } from "./store.js";
 import { t } from "../i18n/uk.js";
 import { showToast } from "../components/toast.js";
 
-const STATIC_ROUTES = new Set(["/", "/catalog", "/artists", "/playlists", "/chat", "/requests", "/users", "/admin", "/settings", "/settings/visualizer", "/settings/timer", "/profile", "/profile/edit", "/profile/history", "/premium", "/share", "/partners", "/auth/hikka"]);
+const STATIC_ROUTES = new Set(["/", "/catalog", "/artists", "/playlists", "/chat", "/requests", "/users", "/admin", "/settings", "/settings/visualizer", "/settings/timer", "/profile", "/profile/edit", "/profile/history", "/premium", "/share", "/share/hikka", "/partners", "/auth/hikka"]);
 const TOP_SEGMENTS = new Set(["catalog", "artists", "playlists", "chat", "requests", "users", "admin", "settings", "profile", "premium", "share", "partners", "u", "artist", "auth"]);
 let basePath = "";
 

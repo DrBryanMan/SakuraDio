@@ -7,8 +7,9 @@ import logging
 import re
 from collections.abc import Callable
 from datetime import datetime, timezone
+import time
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 from fastapi import HTTPException, UploadFile
@@ -368,6 +369,7 @@ def serialize_user_brief(
         from backend.services.telegram import parse_user_notification_prefs, serialize_telegram_status
 
         data["login"] = user.login
+        data["hikkaReference"] = user.hikka_reference
         mode = user.hikka_watchlist_mode if user.hikka_watchlist_mode in VALID_HIKKA_WATCHLIST_MODES else "ask"
         data["hikkaWatchlistMode"] = mode
         data["hikkaWatchlistReady"] = get_valid_hikka_watchlist_token(user) is not None
@@ -888,6 +890,137 @@ async def remove_favorite_artist(session: AsyncSession, user_id: str, artist_id:
     return False
 
 
+async def _load_user_request_counts(session: AsyncSession, user_id: str) -> tuple[int, int, int, int, int, int]:
+    """Return (direct_orders, direct_votes, total_orders, played_orders, unique_tracks, unique_animes)."""
+    req_counts_row = (
+        await session.execute(
+            select(
+                func.sum(case((RequestLog.event_type == "order", 1), else_=0)),
+                func.sum(case((RequestLog.event_type == "vote", 1), else_=0)),
+                func.sum(case((RequestLog.event_type == "played", 1), else_=0)),
+                func.count(
+                    func.distinct(
+                        case((RequestLog.event_type.in_(QUEUE_ACTION_EVENTS), RequestLog.track_id), else_=None)
+                    )
+                ),
+                func.count(
+                    func.distinct(
+                        case((RequestLog.event_type.in_(QUEUE_ACTION_EVENTS), RequestLog.anime_id), else_=None)
+                    )
+                ),
+            ).where(RequestLog.user_id == user_id)
+        )
+    ).one()
+    direct_orders = int(req_counts_row[0] or 0)
+    direct_votes = int(req_counts_row[1] or 0)
+    total_orders = direct_orders + direct_votes
+    played_orders = int(req_counts_row[2] or 0)
+    unique_tracks = int(req_counts_row[3] or 0)
+    unique_animes = int(req_counts_row[4] or 0)
+    return direct_orders, direct_votes, total_orders, played_orders, unique_tracks, unique_animes
+
+
+async def _load_user_listen_metrics(session: AsyncSession, user_id: str) -> tuple[int, int, int, int, int]:
+    """Return (total_listens, total_listen_seconds, measured_ms, starts, qualified)."""
+    from backend.db.models import ListeningTime
+
+    total_listens = int(
+        (await session.scalar(select(func.count(ListenLog.id)).where(ListenLog.user_id == user_id))) or 0
+    )
+    ms, starts, qualified = (
+        await session.execute(
+            select(
+                func.sum(ListeningTime.milliseconds),
+                func.count(),
+                func.sum(case((ListeningTime.qualified, 1), else_=0)),
+            ).where(ListeningTime.user_id == user_id)
+        )
+    ).one()
+    legacy = await session.scalar(
+        select(func.sum(Track.duration))
+        .select_from(ListenLog)
+        .join(PlayLog, PlayLog.id == ListenLog.play_log_id)
+        .join(Track, Track.id == ListenLog.track_id)
+        .where(ListenLog.user_id == user_id, PlayLog.metered.is_(False))
+    )
+    total_listen_seconds = round((ms or 0) / 1000 + (legacy or 0))
+    return total_listens, total_listen_seconds, int(ms or 0), int(starts or 0), int(qualified or 0)
+
+
+async def build_active_order(
+    session: AsyncSession,
+    user_id: str,
+    *,
+    current_track: dict[str, Any] | None,
+    sorted_queue: list[QueueItem],
+    now_ms: int | None = None,
+) -> dict[str, Any] | None:
+    """Build normalized activeOrder (playing or queued) with Hikka/MAL IDs and weighted votesCount."""
+    if now_ms is None:
+        now_ms = int(time.time() * 1000)
+
+    if current_track and current_track.get("requestedByUserId") == user_id:
+        anime_id = current_track.get("animeId")
+        hikka_slug = current_track.get("hikkaSlug")
+        mal_id = current_track.get("malId")
+        if anime_id and hikka_slug is None and mal_id is None:
+            row = (
+                await session.execute(
+                    select(Anime.hikka_slug, Anime.mal_id).where(Anime.id == str(anime_id))
+                )
+            ).one_or_none()
+            if row is not None:
+                hikka_slug, mal_id = row[0], row[1]
+        started_at = current_track.get("startedAt")
+        elapsed = (
+            round(max(0.0, (now_ms - int(started_at)) / 1000.0), 2)
+            if started_at is not None
+            else None
+        )
+        return {
+            "status": "playing",
+            "trackId": current_track.get("id"),
+            "title": current_track.get("title"),
+            "artistDisplay": current_track.get("artistDisplay"),
+            "animeId": anime_id,
+            "animeTitle": current_track.get("animeTitle"),
+            "animePoster": current_track.get("animePoster"),
+            "hikkaSlug": hikka_slug,
+            "malId": int(mal_id) if mal_id is not None else None,
+            "typeLabel": current_track.get("typeLabel"),
+            "target": current_track.get("target"),
+            "message": current_track.get("message"),
+            "startedAt": started_at,
+            "elapsed": elapsed,
+            "duration": current_track.get("duration"),
+        }
+
+    for idx, q_item in enumerate(sorted_queue, start=1):
+        if any(v.user_id == user_id for v in q_item.votes):
+            ser = serialize_track(q_item.track)
+            first_vote = min(q_item.votes, key=lambda v: v.voted_at)
+            anime = q_item.track.anime if q_item.track else None
+            return {
+                "status": "queued",
+                "position": idx,
+                "votesCount": sum(int(v.weight or 1) for v in q_item.votes),
+                "isRequester": first_vote.user_id == user_id,
+                "trackId": ser["id"],
+                "title": ser["title"],
+                "artistDisplay": ser["artistDisplay"],
+                "animeId": ser.get("animeId"),
+                "animeTitle": ser["animeTitle"],
+                "animePoster": ser["animePoster"],
+                "hikkaSlug": anime.hikka_slug if anime else None,
+                "malId": int(anime.mal_id) if (anime and anime.mal_id is not None) else None,
+                "typeLabel": ser["typeLabel"],
+                "target": q_item.target,
+                "message": q_item.message,
+                "duration": ser.get("duration"),
+            }
+    return None
+
+
 async def build_user_profile_payload(
     session: AsyncSession,
     user: User,
@@ -900,41 +1033,12 @@ async def build_user_profile_payload(
     active_playlist_id: str | None = None,
 ) -> dict[str, Any]:
     """Assemble full public/own profile payload: Overview (Active Order + Recent Orders), Favorites, Achievements."""
-    active_order: dict[str, Any] | None = None
-    if current_track and current_track.get("requestedByUserId") == user.id:
-        active_order = {
-            "status": "playing",
-            "trackId": current_track.get("id"),
-            "title": current_track.get("title"),
-            "artistDisplay": current_track.get("artistDisplay"),
-            "animeTitle": current_track.get("animeTitle"),
-            "animePoster": current_track.get("animePoster"),
-            "typeLabel": current_track.get("typeLabel"),
-            "target": current_track.get("target"),
-            "message": current_track.get("message"),
-            "startedAt": current_track.get("startedAt"),
-            "duration": current_track.get("duration"),
-        }
-    else:
-        for idx, q_item in enumerate(sorted_queue, start=1):
-            if any(v.user_id == user.id for v in q_item.votes):
-                ser = serialize_track(q_item.track)
-                first_vote = min(q_item.votes, key=lambda v: v.voted_at)
-                active_order = {
-                    "status": "queued",
-                    "position": idx,
-                    "votesCount": len(q_item.votes),
-                    "isRequester": first_vote.user_id == user.id,
-                    "trackId": ser["id"],
-                    "title": ser["title"],
-                    "artistDisplay": ser["artistDisplay"],
-                    "animeTitle": ser["animeTitle"],
-                    "animePoster": ser["animePoster"],
-                    "typeLabel": ser["typeLabel"],
-                    "target": q_item.target,
-                    "message": q_item.message,
-                }
-                break
+    active_order = await build_active_order(
+        session,
+        user.id,
+        current_track=current_track,
+        sorted_queue=sorted_queue,
+    )
 
     async def _load_recent_requests(event_type: str) -> list[RequestLog]:
         return list(
@@ -953,42 +1057,11 @@ async def build_user_profile_payload(
     order_rows = await _load_recent_requests("order")
     vote_rows = await _load_recent_requests("vote")
 
-    req_counts_row = (
-        await session.execute(
-            select(
-                func.sum(case((RequestLog.event_type == "order", 1), else_=0)),
-                func.sum(case((RequestLog.event_type == "vote", 1), else_=0)),
-                func.sum(case((RequestLog.event_type == "played", 1), else_=0)),
-                func.count(
-                    func.distinct(
-                        case((RequestLog.event_type.in_(QUEUE_ACTION_EVENTS), RequestLog.track_id), else_=None)
-                    )
-                ),
-                func.count(
-                    func.distinct(
-                        case((RequestLog.event_type.in_(QUEUE_ACTION_EVENTS), RequestLog.anime_id), else_=None)
-                    )
-                ),
-            ).where(RequestLog.user_id == user.id)
-        )
-    ).one()
-    direct_orders = int(req_counts_row[0] or 0)
-    direct_votes = int(req_counts_row[1] or 0)
-    total_orders = direct_orders + direct_votes
-    played_orders = int(req_counts_row[2] or 0)
-    unique_tracks = int(req_counts_row[3] or 0)
-    unique_animes = int(req_counts_row[4] or 0)
+    direct_orders, direct_votes, total_orders, played_orders, unique_tracks, unique_animes = (
+        await _load_user_request_counts(session, user.id)
+    )
 
-    from backend.db.models import ListeningTime, PlayLog
-    total_listens = await session.scalar(select(func.count(ListenLog.id)).where(ListenLog.user_id == user.id))
-    ms, starts, qualified = (await session.execute(select(
-        func.sum(ListeningTime.milliseconds), func.count(), func.sum(case((ListeningTime.qualified, 1), else_=0))
-    ).where(ListeningTime.user_id == user.id))).one()
-    legacy = await session.scalar(select(func.sum(Track.duration)).select_from(ListenLog)
-                                  .join(PlayLog, PlayLog.id == ListenLog.play_log_id)
-                                  .join(Track, Track.id == ListenLog.track_id)
-                                  .where(ListenLog.user_id == user.id, PlayLog.metered.is_(False)))
-    total_listen_seconds = round((ms or 0) / 1000 + (legacy or 0))
+    total_listens, total_listen_seconds, ms, starts, qualified = await _load_user_listen_metrics(session, user.id)
 
     # Leaderboard rank (matching /api/users primary ordering: ordersCount DESC, listensCount DESC)
     total_users_count = int(
@@ -1332,6 +1405,210 @@ async def build_user_profile_payload(
         "playlists": user_playlists,
         "likedPlaylists": liked_playlists,
         "achievements": [],
+    }
+
+
+async def build_hikka_user_integration_payload(
+    session: AsyncSession,
+    user: User,
+    *,
+    presence: str,
+    current_track: dict[str, Any] | None,
+    sorted_queue: list[QueueItem],
+    broadcast_paused: bool,
+    listeners_count: int,
+    public_origin: str,
+    recent_limit: int = 5,
+) -> dict[str, Any]:
+    """Lightweight public payload for Hikka profile integration lookup by hikka_reference."""
+    eff_priv = effective_privacy(user)
+    blossom_rank = user_blossom_rank(user)
+    from backend.services.rewards import premium_payload
+
+    prem = premium_payload(user)
+    is_premium = bool(prem["premiumTier"] or user.role == "admin")
+    history_hidden = bool(eff_priv["hideHistory"])
+    favorites_hidden = bool(eff_priv["hideFavorites"])
+    visible_presence = "hidden" if eff_priv["hidePresence"] else presence
+    visible_last_seen = None if eff_priv["hidePresence"] else _dt_to_ms(user.last_seen_at)
+    visible_hue = user.profile_accent_hue if (blossom_rank >= 1 and user.profile_accent_hue is not None) else None
+
+    active_order = await build_active_order(
+        session,
+        user.id,
+        current_track=current_track,
+        sorted_queue=sorted_queue,
+    )
+
+    direct_orders, direct_votes, total_orders, played_orders, unique_tracks, unique_animes = (
+        await _load_user_request_counts(session, user.id)
+    )
+
+    total_listens, total_listen_seconds, _, _, _ = await _load_user_listen_metrics(session, user.id)
+    level_info = await compute_user_level_info(
+        session,
+        user.id,
+        direct_orders=direct_orders,
+        direct_votes=direct_votes,
+        played_orders=played_orders,
+        listens_count=total_listens,
+    )
+    order_streak, _ = await compute_order_streak_and_heatmap(session, user.id, include_heatmap=False)
+
+    recent_rows: list[RequestLog] = []
+    if not history_hidden and recent_limit > 0:
+        recent_rows = list(
+            (
+                await session.execute(
+                    select(RequestLog)
+                    .where(RequestLog.user_id == user.id, RequestLog.event_type == "order")
+                    .order_by(desc(RequestLog.requested_at), desc(RequestLog.id))
+                    .limit(max(1, min(int(recent_limit), 10)))
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    anime_cnt_expr = func.count(RequestLog.id).label("cnt")
+    anime_last_expr = func.max(RequestLog.requested_at).label("last_at")
+    top_anime_rows = (
+        await session.execute(
+            select(
+                RequestLog.anime_id,
+                func.max(RequestLog.anime_title).label("anime_title"),
+                anime_cnt_expr,
+                anime_last_expr,
+            )
+            .where(
+                RequestLog.user_id == user.id,
+                RequestLog.event_type.in_(QUEUE_ACTION_EVENTS),
+                RequestLog.anime_id.is_not(None),
+            )
+            .group_by(RequestLog.anime_id)
+            .order_by(desc(anime_cnt_expr), desc(anime_last_expr))
+            .limit(3)
+        )
+    ).all()
+
+    track_ids_to_load = list({str(r.track_id) for r in recent_rows if r.track_id})
+    animes_by_id: dict[str, Anime] = {}
+    animes_by_track_id: dict[str, Anime] = {}
+    if track_ids_to_load:
+        t_rows = (
+            await session.execute(
+                select(Track).where(Track.id.in_(track_ids_to_load)).options(selectinload(Track.anime))
+            )
+        ).scalars().all()
+        for tr in t_rows:
+            if tr.anime:
+                animes_by_id[tr.anime.id] = tr.anime
+                animes_by_track_id[tr.id] = tr.anime
+
+    missing_anime_ids = [
+        str(r.anime_id) for r in top_anime_rows if r.anime_id and str(r.anime_id) not in animes_by_id
+    ]
+    if missing_anime_ids:
+        a_rows = (await session.execute(select(Anime).where(Anime.id.in_(missing_anime_ids)))).scalars().all()
+        for an in a_rows:
+            animes_by_id[an.id] = an
+
+    recent_orders: list[dict[str, Any]] = []
+    for r in recent_rows:
+        an = animes_by_track_id.get(str(r.track_id)) if r.track_id else None
+        if an is None and r.anime_id:
+            an = animes_by_id.get(str(r.anime_id))
+        recent_orders.append(
+            {
+                "trackId": r.track_id,
+                "title": r.track_title,
+                "artistDisplay": r.artist_display,
+                "animeId": r.anime_id or (an.id if an else None),
+                "animeTitle": (an.title_ua or an.title) if an else r.anime_title,
+                "animePoster": an.poster if an else None,
+                "hikkaSlug": an.hikka_slug if an else None,
+                "malId": int(an.mal_id) if (an and an.mal_id is not None) else None,
+                "target": r.target,
+                "message": r.message,
+                "requestedAt": _dt_to_ms(r.requested_at),
+            }
+        )
+
+    top_ordered_animes: list[dict[str, Any]] = []
+    for r in top_anime_rows:
+        aid = str(r.anime_id)
+        an = animes_by_id.get(aid)
+        top_ordered_animes.append(
+            {
+                "animeId": aid,
+                "animeTitle": (an.title_ua or an.title) if an else (r.anime_title or ""),
+                "animePoster": an.poster if an else None,
+                "hikkaSlug": an.hikka_slug if an else None,
+                "malId": int(an.mal_id) if (an and an.mal_id is not None) else None,
+                "ordersCount": int(r.cnt or 0),
+                "lastRequestedAt": _dt_to_ms(r.last_at),
+            }
+        )
+
+    pinned_track: dict[str, Any] | None = None
+    if user.pinned_track_id:
+        pinned_tr_obj = await load_track_with_relations(session, user.pinned_track_id)
+        if pinned_tr_obj and not pinned_tr_obj.is_banned:
+            ser_pin = serialize_track(pinned_tr_obj)
+            an_pin = pinned_tr_obj.anime
+            pinned_track = {
+                "id": ser_pin["id"],
+                "title": ser_pin["title"],
+                "artistDisplay": ser_pin["artistDisplay"],
+                "typeLabel": ser_pin["typeLabel"],
+                "animeId": ser_pin.get("animeId"),
+                "animeTitle": ser_pin["animeTitle"],
+                "animePoster": ser_pin["animePoster"],
+                "hikkaSlug": an_pin.hikka_slug if an_pin else None,
+                "malId": int(an_pin.mal_id) if (an_pin and an_pin.mal_id is not None) else None,
+                "duration": ser_pin.get("duration"),
+            }
+
+    base_origin = public_origin.rstrip("/")
+    profile_url = f"{base_origin}/u/{quote(user.username, safe='')}" if base_origin else f"/u/{quote(user.username, safe='')}"
+
+    return {
+        "linked": True,
+        "user": {
+            "username": user.username,
+            "avatar": user.avatar,
+            "profileUrl": profile_url,
+            "presence": visible_presence,
+            "lastSeenAt": visible_last_seen,
+            "isPremium": is_premium,
+            "blossomRank": blossom_rank,
+            "profileAccentHue": visible_hue,
+            "level": {
+                "level": level_info["level"],
+                "title": level_info["title"],
+                "xp": level_info["xp"],
+            },
+        },
+        "activeOrder": active_order,
+        "recentOrders": recent_orders,
+        "pinnedTrack": pinned_track,
+        "topOrderedAnimes": top_ordered_animes,
+        "stats": {
+            "ordersCount": total_orders,
+            "playedOrdersCount": played_orders,
+            "listensCount": total_listens,
+            "totalListenSeconds": total_listen_seconds,
+            "uniqueAnimesCount": unique_animes,
+            "uniqueTracksCount": unique_tracks,
+            "orderStreak": int(order_streak.get("current") or 0) if isinstance(order_streak, dict) else int(order_streak or 0),
+        },
+        "historyHidden": history_hidden,
+        "favoritesHidden": favorites_hidden,
+        "radio": {
+            "broadcastPaused": broadcast_paused,
+            "listenersCount": listeners_count,
+            "listenUrl": base_origin or "/",
+        },
     }
 
 

@@ -47,6 +47,21 @@ _TELEGRAM_MAX_LEN = 3800
 _TELEGRAM_QUEUE_SIZE = 50
 
 
+_PLAYBACK_LOG_PREFIXES = (
+    "Now playing:",
+    "YTM strict match accepted ",
+    "Auto-resolved YTM for track ",
+)
+
+
+def _is_playback_log(entry: dict[str, Any]) -> bool:
+    """Identify routine INFO playback / auto-resolve entries so UI can toggle them cleanly."""
+    if entry.get("level") != "INFO":
+        return False
+    msg = str(entry.get("message") or "")
+    return msg.startswith(_PLAYBACK_LOG_PREFIXES)
+
+
 def _is_benign_proactor_reset(record: logging.LogRecord) -> bool:
     """Ignore harmless Windows ProactorEventLoop socket shutdown noise when a client disconnects abruptly."""
     if record.name != "asyncio":
@@ -410,6 +425,7 @@ class LogService:
         q: str = "",
         limit: int = 200,
         since_id: int = 0,
+        include_playback: bool = True,
     ) -> dict[str, Any]:
         lvl_filter = str(level or "ALL").strip().upper()
         needle = str(q or "").strip().lower()
@@ -433,6 +449,7 @@ class LogService:
         counts = {"CRITICAL": 0, "ERROR": 0, "WARNING": 0, "INFO": 0, "DEBUG": 0}
         items: list[dict[str, Any]] = []
         matched = 0
+        hidden_playback = 0
 
         min_rank: int | None = None
         if lvl_filter == "ERRORS":
@@ -448,6 +465,9 @@ class LogService:
             if lvl in counts:
                 counts[lvl] += 1
             if since_id and entry["id"] <= since_id:
+                continue
+            if not include_playback and _is_playback_log(entry):
+                hidden_playback += 1
                 continue
             if min_rank is not None:
                 entry_rank = _LEVEL_RANK.get(lvl, logging.INFO)
@@ -471,14 +491,15 @@ class LogService:
             "stats": {
                 "total": len(snapshot),
                 "maxBuffer": self._max_entries,
+                "hiddenPlayback": hidden_playback,
                 "counts": counts,
                 "telegram": tg_stats,
                 "uptimeSec": int(max(0.0, time.time() - self._started_at)),
             },
         }
 
-    def export_text(self, *, level: str = "ALL", q: str = "") -> str:
-        data = self.query(level=level, q=q, limit=self._max_entries)
+    def export_text(self, *, level: str = "ALL", q: str = "", include_playback: bool = True) -> str:
+        data = self.query(level=level, q=q, limit=self._max_entries, include_playback=include_playback)
         lines: list[str] = []
         for item in reversed(data["items"]):
             lines.append(f"{item['ts']} {item['level']:<8} [{item['logger']}] {item['message']}")

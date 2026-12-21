@@ -11,12 +11,14 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.database import get_session
 from backend.db.models import User, UserFollow
 from backend.routers.media import _get_shared_media_client
+from backend.routers.stream import resolve_public_origin
 from backend.services.notifications import (
     clear_read_notifications,
     create_notification,
@@ -61,6 +63,7 @@ from backend.services.security import extract_session, get_client_ip, rate_limit
 from backend.services.users import (
     add_favorite_artist,
     add_favorite_track,
+    build_hikka_user_integration_payload,
     build_user_profile_payload,
     get_favorite_artist_ids,
     get_favorite_artists,
@@ -436,6 +439,52 @@ async def get_profile_share_image(
             raise HTTPException(status_code=502, detail="Не вдалося завантажити зображення") from exc
 
     raise HTTPException(status_code=502, detail="Забагато редіректів зображення")
+
+
+@router.get("/integrations/hikka/users/{hikka_reference}")
+async def get_hikka_user_integration(
+    hikka_reference: str,
+    request: Request,
+    recentLimit: int = Query(default=5, ge=0, le=10),
+    session: AsyncSession = Depends(get_session),
+) -> JSONResponse:
+    """Lightweight public integration endpoint returning radio orders & profile summary for a linked Hikka user."""
+    ip = get_client_ip(request)
+    rate_limiter.enforce(f"hikka_integration_user:{ip}", limit=60, window_seconds=60)
+
+    ref = (hikka_reference or "").strip()
+    if not ref or len(ref) > 64:
+        raise HTTPException(status_code=400, detail="Некоректний hikka_reference")
+
+    user = (
+        await session.execute(select(User).where(User.hikka_reference == ref))
+    ).scalar_one_or_none()
+    if not user:
+        raise HTTPException(
+            status_code=404,
+            detail="Користувача з таким hikka_reference не знайдено",
+        )
+
+    sorted_queue = await radio_engine.load_sorted_queue(session)
+    presence = radio_engine.get_user_presence(user.id)
+    origin = resolve_public_origin(request)
+    data = await build_hikka_user_integration_payload(
+        session,
+        user,
+        presence=presence,
+        current_track=radio_engine.current,
+        sorted_queue=sorted_queue,
+        broadcast_paused=radio_engine.broadcast_paused,
+        listeners_count=radio_engine.listeners_count,
+        public_origin=origin,
+        recent_limit=recentLimit,
+    )
+    return JSONResponse(
+        data,
+        headers={
+            "Cache-Control": "public, max-age=5",
+        },
+    )
 
 
 @router.get("/users/{username}")

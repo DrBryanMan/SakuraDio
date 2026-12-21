@@ -223,3 +223,21 @@ def test_benign_windows_proactor_reset_is_filtered():
     )
     handler.emit(real_err)
     assert svc.query()["stats"]["total"] == 1
+
+
+def test_playback_logs_toggle_hides_routine_info_only():
+    svc = LogService(max_entries=50)
+    svc.record(level="INFO", logger_name="backend.services.radio", message="Now playing: MAGIC — Rina Aiuchi", notify_telegram=False)
+    svc.record(level="INFO", logger_name="backend.services.ytm", message="YTM strict match accepted abc123 ('MAGIC')", notify_telegram=False)
+    svc.record(level="INFO", logger_name="backend.services.radio", message="Auto-resolved YTM for track 123", notify_telegram=False)
+    svc.record(level="WARNING", logger_name="backend.services.radio", message="Now playing: warning test", notify_telegram=False)
+    svc.record(level="INFO", logger_name="sakuradio", message="Started OK", notify_telegram=False)
+
+    shown = svc.query(include_playback=True)
+    assert shown["matched"] == 5
+    assert shown["stats"]["hiddenPlayback"] == 0
+
+    hidden = svc.query(include_playback=False)
+    assert hidden["stats"]["total"] == 5  # still logged in buffer
+    assert hidden["matched"] == 2  # warning + non-playback INFO remain visible
+    assert hidden["stats"]["hiddenPlayback"] == 3

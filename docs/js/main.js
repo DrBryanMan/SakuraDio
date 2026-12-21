@@ -178,6 +178,7 @@ async function mountActiveRoute() {
         loader = viewLoaders.premium;
         break;
       case "/share":
+      case "/share/hikka":
         loader = viewLoaders.share;
         break;
       case "/partners":

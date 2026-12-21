@@ -40,8 +40,15 @@ function levelBadgeClass(level) {
 }
 
 export function createAdminLogsController({ onErrorCountChanged } = {}) {
+  const PLAYBACK_PREF_KEY = "sakuradio.adminLogs.showPlayback";
   let levelFilter = "ALL";
   let searchQuery = "";
+  let showPlaybackLogs = false;
+  try {
+    showPlaybackLogs = window.localStorage?.getItem(PLAYBACK_PREF_KEY) === "1";
+  } catch {
+    showPlaybackLogs = false;
+  }
   let autoRefresh = true;
   let pollTimer = null;
   let destroyed = false;
@@ -87,6 +94,20 @@ export function createAdminLogsController({ onErrorCountChanged } = {}) {
       searchQuery = searchInput.value.trim();
       refresh();
     }, 220);
+  });
+
+  const playbackCheck = h("input", {
+    type: "checkbox",
+    checked: showPlaybackLogs,
+    onchange: () => {
+      showPlaybackLogs = playbackCheck.checked;
+      try {
+        window.localStorage?.setItem(PLAYBACK_PREF_KEY, showPlaybackLogs ? "1" : "0");
+      } catch {
+        // ignore storage restrictions
+      }
+      refresh();
+    },
   });
 
   const autoCheck = h("input", {
@@ -141,7 +162,11 @@ export function createAdminLogsController({ onErrorCountChanged } = {}) {
       onclick: async () => {
         exportBtn.disabled = true;
         try {
-          const qs = new URLSearchParams({ level: levelFilter, q: searchQuery });
+          const qs = new URLSearchParams({
+            level: levelFilter,
+            q: searchQuery,
+            includePlayback: showPlaybackLogs ? "true" : "false",
+          });
           const headers = new Headers({
             "X-Client-Id": store.clientId,
             "ngrok-skip-browser-warning": "1",
@@ -278,8 +303,8 @@ export function createAdminLogsController({ onErrorCountChanged } = {}) {
     testTgBtn.disabled = !tg.configured;
   };
 
-  const renderEntries = (items, matched) => {
-    countEl.textContent = `Показано: ${items.length} з ${matched}`;
+  const renderEntries = (items, matched, hiddenPlayback = 0) => {
+    countEl.textContent = `Показано: ${items.length} з ${matched}${hiddenPlayback > 0 ? ` (приховано етеру: ${hiddenPlayback})` : ""}`;
     if (!items.length) {
       listHost.replaceChildren(
         h(
@@ -369,11 +394,16 @@ export function createAdminLogsController({ onErrorCountChanged } = {}) {
         level: levelFilter,
         q: searchQuery,
         limit: "250",
+        includePlayback: showPlaybackLogs ? "true" : "false",
       });
       const data = await apiRequest(`/api/admin/logs?${qs.toString()}`);
       if (destroyed) return;
       renderKpis(data);
-      renderEntries(Array.isArray(data?.items) ? data.items : [], Number(data?.matched || 0));
+      renderEntries(
+        Array.isArray(data?.items) ? data.items : [],
+        Number(data?.matched || 0),
+        Number(data?.stats?.hiddenPlayback || 0),
+      );
     } catch (err) {
       if (destroyed) return;
       listHost.replaceChildren(
@@ -422,6 +452,7 @@ export function createAdminLogsController({ onErrorCountChanged } = {}) {
       { class: "admin-logs-toolbar" },
       levelSelect,
       searchInput,
+      h("label", { class: "check-row", title: "Показувати звичайні INFO-записи «Now playing» і автопідбору YTM (вони все одно пишуться в буфер і файл)" }, playbackCheck, "Показувати етер"),
       countEl,
     ),
     listHost,
