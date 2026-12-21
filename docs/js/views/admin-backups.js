@@ -90,7 +90,7 @@ export function createAdminBackupsController() {
   const remotePullBtn = h("button", { type: "button", class: "btn accent sm" }, "Тягнути з сервера ←");
   const remotePreviewPushBtn = h("button", { type: "button", class: "btn sm" }, "Перевірити →");
   const remotePushBtn = h("button", { type: "button", class: "btn accent sm" }, "Відправити на сервер →");
-  const remoteSummaryEl = h("div", { class: "field-hint", hidden: true });
+  const remoteSummaryEl = h("div", { class: "admin-logs-kpis", hidden: true });
   const remoteResultHost = h("div", { class: "admin-logs-list", hidden: true });
 
   // ── Selective Catalog Sync (JSON) ──
@@ -101,10 +101,11 @@ export function createAdminBackupsController() {
   const applyYtmCheck = h("input", { type: "checkbox", checked: true });
   const applyMoodCheck = h("input", { type: "checkbox", checked: true });
   const applyVerifiedCheck = h("input", { type: "checkbox", checked: true });
+  const createMissingCheck = h("input", { type: "checkbox", checked: true });
   const previewBtn = h("button", { type: "button", class: "btn sm", disabled: true }, "Перевірити зміни");
   const applySyncBtn = h("button", { type: "button", class: "btn accent sm", disabled: true }, "Застосувати на сервері");
   const syncResultHost = h("div", { class: "admin-logs-list", hidden: true });
-  const syncSummaryEl = h("div", { class: "field-hint", hidden: true });
+  const syncSummaryEl = h("div", { class: "admin-logs-kpis", hidden: true });
 
   const renderBackupsList = (items) => {
     if (!items.length) {
@@ -246,33 +247,112 @@ export function createAdminBackupsController() {
   };
 
   const renderSyncDiff = (summaryEl, hostEl, res, labelPrefix) => {
-    summaryEl.hidden = false;
-    summaryEl.textContent =
-      `${labelPrefix}: збіглося треків ${res.matched}, не знайдено ${res.unmatched} · ` +
-      `YTM: ${res.ytmChanged} · настрій: ${res.moodChanged} · кеш перевірених: ${res.verifiedMerged}`;
+    const matched = Number(res.matched || 0);
+    const unmatched = Number(res.unmatched || 0);
+    const animesCreated = Number(res.animesCreated || 0);
+    const artistsCreated = Number(res.artistsCreated || 0);
+    const releasesCreated = Number(res.releasesCreated || 0);
+    const tracksCreated = Number(res.tracksCreated || 0);
+    const ytmChanged = Number(res.ytmChanged || 0);
+    const moodChanged = Number(res.moodChanged || 0);
+    const verifiedMerged = Number(res.verifiedMerged || 0);
     const preview = Array.isArray(res.preview) ? res.preview : [];
+    const totalCreated = animesCreated + artistsCreated + releasesCreated + tracksCreated;
+    const totalDiffItems = totalCreated + ytmChanged + moodChanged;
+
+    summaryEl.hidden = false;
+    summaryEl.replaceChildren(
+      h(
+        "div",
+        { class: "ach-forge-kpi" },
+        h("span", { class: "ach-forge-kpi-lbl" }, labelPrefix),
+        h("strong", { class: "ach-forge-kpi-val admin-logs-kpi-val is-ok" }, String(matched)),
+        h("span", { class: "sync-kpi-sub" }, "збіглося треків"),
+      ),
+      h(
+        "div",
+        { class: "ach-forge-kpi" },
+        h("span", { class: "ach-forge-kpi-lbl" }, "Нові аніме / артисти"),
+        h("strong", { class: `ach-forge-kpi-val${(animesCreated + artistsCreated) ? " admin-logs-kpi-val is-ok" : ""}` }, `+${animesCreated} / +${artistsCreated}`),
+        releasesCreated ? h("span", { class: "sync-kpi-sub" }, `релізів: +${releasesCreated}`) : null,
+      ),
+      h(
+        "div",
+        { class: "ach-forge-kpi" },
+        h("span", { class: "ach-forge-kpi-lbl" }, "Нові треки"),
+        h("strong", { class: `ach-forge-kpi-val${tracksCreated ? " admin-logs-kpi-val is-ok" : ""}` }, `+${tracksCreated}`),
+        unmatched ? h("span", { class: "sync-kpi-sub" }, `пропущено: ${unmatched}`) : null,
+      ),
+      h(
+        "div",
+        { class: "ach-forge-kpi" },
+        h("span", { class: "ach-forge-kpi-lbl" }, "YTM-посилання"),
+        h("strong", { class: `ach-forge-kpi-val${ytmChanged ? " admin-logs-kpi-val is-warn" : ""}` }, String(ytmChanged)),
+      ),
+      h(
+        "div",
+        { class: "ach-forge-kpi" },
+        h("span", { class: "ach-forge-kpi-lbl" }, "Настрій / BPM"),
+        h("strong", { class: `ach-forge-kpi-val${moodChanged ? " admin-logs-kpi-val is-warn" : ""}` }, String(moodChanged)),
+      ),
+      h(
+        "div",
+        { class: "ach-forge-kpi" },
+        h("span", { class: "ach-forge-kpi-lbl" }, "Кеш перевірених"),
+        h("strong", { class: "ach-forge-kpi-val" }, String(verifiedMerged)),
+      ),
+    );
+
     hostEl.hidden = false;
-    if (preview.length) {
-      hostEl.replaceChildren(
-        ...preview.map((row) =>
-          h(
-            "article",
-            { class: "admin-logs-row" },
-            h(
-              "div",
-              { class: "admin-logs-row-head" },
-              h("strong", { class: "admin-logs-logger" }, row.title),
-              h("span", { class: "field-hint" }, row.anime || ""),
-              h("span", { class: "admin-logs-msg" }, (row.changes || []).join(" · ")),
-            ),
-          ),
-        ),
-      );
-    } else {
+    if (!preview.length) {
       hostEl.replaceChildren(
         h("div", { class: "admin-logs-empty" }, h("p", null, "Змін не виявлено — каталог уже синхронізовано.")),
       );
+      return;
     }
+
+    const noteEl = h(
+      "div",
+      { class: "field-hint sync-diff-note" },
+      totalDiffItems > preview.length
+        ? `Показано перші ${preview.length} записів (усього операцій: ${totalDiffItems}).`
+        : `Записів зі змінами: ${preview.length}.`,
+    );
+
+    hostEl.replaceChildren(
+      noteEl,
+      ...preview.map((row) => {
+        const changes = Array.isArray(row.changes) ? row.changes : [];
+        return h(
+          "article",
+          { class: "sync-diff-row" },
+          h(
+            "div",
+            { class: "sync-diff-head" },
+            h("strong", { class: "sync-diff-title" }, row.title),
+            row.anime ? h("span", { class: "sync-diff-anime" }, row.anime) : null,
+          ),
+          h(
+            "div",
+            { class: "sync-diff-changes" },
+            ...changes.map((chg) => {
+              const raw = String(chg);
+              const isCreate = raw.startsWith("create:");
+              const isMood = raw.startsWith("mood:");
+              const badgeCls = isCreate ? "badge success" : isMood ? "badge accent" : "badge caution";
+              const badgeLbl = isCreate ? "Нове" : isMood ? "Настрій" : "YTM";
+              const clean = raw.replace(/^(?:create|mood|YTM):\s*/i, "").trim();
+              return h(
+                "div",
+                { class: "sync-diff-change" },
+                h("span", { class: badgeCls }, badgeLbl),
+                h("code", { class: "sync-diff-code" }, clean),
+              );
+            }),
+          ),
+        );
+      }),
+    );
   };
 
   const setRemoteButtonsDisabled = (flag) => {
@@ -309,12 +389,17 @@ export function createAdminBackupsController() {
           applyYtm: applyYtmCheck.checked,
           applyMood: applyMoodCheck.checked,
           applyVerified: applyVerifiedCheck.checked,
+          createMissing: createMissingCheck.checked,
         },
       });
       const prefix = `${dryRun ? "Перевірка" : "Застосовано"} (${direction === "pull" ? "← pull" : "→ push"})`;
       renderSyncDiff(remoteSummaryEl, remoteResultHost, res, prefix);
       if (!dryRun) {
-        showToast(`${prefix}: YTM ${res.ytmChanged}, настрій ${res.moodChanged}, кеш ${res.verifiedMerged}`, "ok", 4500);
+        showToast(
+          `${prefix}: +${res.animesCreated || 0} аніме, +${res.artistsCreated || 0} артистів, +${res.tracksCreated || 0} треків, YTM ${res.ytmChanged}`,
+          "ok",
+          4500,
+        );
         if (direction === "pull") await fetchCatalog();
       }
     } catch (err) {
@@ -351,11 +436,16 @@ export function createAdminBackupsController() {
           applyYtm: applyYtmCheck.checked,
           applyMood: applyMoodCheck.checked,
           applyVerified: applyVerifiedCheck.checked,
+          createMissing: createMissingCheck.checked,
         },
       });
       renderSyncDiff(syncSummaryEl, syncResultHost, res, dryRun ? "Попередній перегляд" : "Застосовано");
       if (!dryRun) {
-        showToast(`Синхронізацію виконано (YTM: ${res.ytmChanged}, настрій: ${res.moodChanged})`, "ok", 4500);
+        showToast(
+          `Синхронізацію виконано (+${res.animesCreated || 0} аніме, +${res.artistsCreated || 0} артистів, +${res.tracksCreated || 0} треків, YTM ${res.ytmChanged})`,
+          "ok",
+          4500,
+        );
         await fetchCatalog();
       }
     } catch (err) {
@@ -414,6 +504,7 @@ export function createAdminBackupsController() {
         h("label", { class: "check-row" }, applyYtmCheck, "YTM-посилання"),
         h("label", { class: "check-row" }, applyMoodCheck, "Настрій / BPM"),
         h("label", { class: "check-row" }, applyVerifiedCheck, "Кеш перевірених"),
+        h("label", { class: "check-row" }, createMissingCheck, "Створювати відсутні тайтли/артистів/треки"),
         remotePreviewPullBtn,
         remotePullBtn,
         remotePreviewPushBtn,

@@ -1992,6 +1992,7 @@ async def admin_import_catalog_sync(
     apply_ytm = bool(body.get("applyYtm", True))
     apply_mood = bool(body.get("applyMood", True))
     apply_verified = bool(body.get("applyVerified", True))
+    create_missing = bool(body.get("createMissing", False))
     try:
         res = await import_catalog_sync_payload(
             session,
@@ -2000,13 +2001,22 @@ async def admin_import_catalog_sync(
             apply_ytm=apply_ytm,
             apply_mood=apply_mood,
             apply_verified=apply_verified,
+            create_missing=create_missing,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    if not dry_run and (res["ytmChanged"] or res["moodChanged"]):
+    any_change = (
+        res["ytmChanged"]
+        or res["moodChanged"]
+        or res["animesCreated"]
+        or res["artistsCreated"]
+        or res["releasesCreated"]
+        or res["tracksCreated"]
+    )
+    if not dry_run and any_change:
         await radio_engine.on_catalog_changed(
-            f"catalog sync import (ytm={res['ytmChanged']}, mood={res['moodChanged']})"
+            f"catalog sync import (+{res['tracksCreated']} tracks, ytm={res['ytmChanged']}, mood={res['moodChanged']})"
         )
     return {"ok": True, **res}
 
@@ -2029,15 +2039,24 @@ async def admin_remote_sync_pull(
             apply_ytm=bool(payload.get("applyYtm", True)),
             apply_mood=bool(payload.get("applyMood", True)),
             apply_verified=bool(payload.get("applyVerified", True)),
+            create_missing=bool(payload.get("createMissing", False)),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    if not dry_run and (res["ytmChanged"] or res["moodChanged"]):
+    any_change = (
+        res["ytmChanged"]
+        or res["moodChanged"]
+        or res["animesCreated"]
+        or res["artistsCreated"]
+        or res["releasesCreated"]
+        or res["tracksCreated"]
+    )
+    if not dry_run and any_change:
         await radio_engine.on_catalog_changed(
-            f"remote sync pull (ytm={res['ytmChanged']}, mood={res['moodChanged']})"
+            f"remote sync pull (+{res['tracksCreated']} tracks, ytm={res['ytmChanged']}, mood={res['moodChanged']})"
         )
     return {"ok": True, **res}
 
@@ -2059,6 +2078,7 @@ async def admin_remote_sync_push(
             apply_ytm=bool(payload.get("applyYtm", True)),
             apply_mood=bool(payload.get("applyMood", True)),
             apply_verified=bool(payload.get("applyVerified", True)),
+            create_missing=bool(payload.get("createMissing", False)),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

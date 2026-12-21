@@ -81,7 +81,7 @@ async def test_manual_backup_list_download_and_catalog_sync(test_env, monkeypatc
     r_exp = await client.get("/api/admin/sync/export-catalog", headers=headers)
     assert r_exp.status_code == 200
     bundle = r_exp.json()
-    assert bundle["format"] == "sakuradio-catalog-sync-v1"
+    assert bundle["format"] == "sakuradio-catalog-sync-v2"
     assert bundle["trackCount"] == 1
 
     # Simulate local edit in exported bundle (replace YTM + mood + verified cache)
@@ -259,3 +259,122 @@ async def test_remote_pull_and_push_endpoints(test_env, monkeypatch):
     assert captured_calls[0][0] == "GET"
     assert captured_calls[1][0] == "POST"
     assert captured_calls[1][2]["data"]["tracks"][0]["ytmVideoId"] == "newVid00002"
+
+
+@pytest.mark.asyncio
+async def test_catalog_sync_creates_missing_animes_artists_releases_and_tracks(test_env):
+    from sqlalchemy import select
+    from backend.db.models import Artist, ArtistRelease, TrackArtist
+
+    client = test_env["client"]
+    sf = test_env["session_factory"]
+    login = await client.post("/api/auth/login", json={"password": "secret123"})
+    headers = {"X-CSRF-Token": login.json()["csrfToken"]}
+
+    # Existing track with resolved videoId must NOT be downgraded to not_found for the same videoId
+    async with sf() as s:
+        existing_a = Anime(title="Existing Anime", mal_id=111)
+        s.add(existing_a)
+        await s.flush()
+        existing_tr = Track(
+            anime_id=existing_a.id,
+            title="Startear",
+            type="ED",
+            ytm_video_id="apihZDgqkIQ",
+            ytm_status="resolved",
+        )
+        s.add(existing_tr)
+        await s.commit()
+        existing_tid = existing_tr.id
+
+    bundle = {
+        "format": "sakuradio-catalog-sync-v2",
+        "animes": [
+            {"id": "an_new_1", "malId": 55501, "title": "New Synced Anime", "titleUa": "Нове аніме", "year": 2025},
+        ],
+        "artists": [
+            {"id": "ar_new_1", "name": "BECCA", "nameNormalized": "becca", "alias": "Becca"},
+        ],
+        "releases": [
+            {"id": "rel_new_1", "artistId": "ar_new_1", "title": "Alive Single", "releaseType": "single", "year": 2008},
+        ],
+        "tracks": [
+            {
+                "id": existing_tid,
+                "malId": 111,
+                "title": "Startear",
+                "type": "ED",
+                "ytmVideoId": "apihZDgqkIQ",
+                "ytmStatus": "not_found",
+            },
+            {
+                "id": "tr_ost_1",
+                "animeId": "an_new_1",
+                "malId": 55501,
+                "title": "New OST OP",
+                "type": "OP",
+                "typeNumber": 1,
+                "ytmVideoId": "ostVid00001",
+                "ytmStatus": "resolved",
+                "mood": "energetic",
+                "artistIds": ["ar_new_1"],
+            },
+            {
+                "id": "tr_personal_1",
+                "releaseId": "rel_new_1",
+                "trackNumber": 1,
+                "title": "I'm ALIVE! (Solo)",
+                "ytmVideoId": "soloVid0001",
+                "ytmStatus": "resolved",
+                "artistIds": ["ar_new_1"],
+            },
+        ],
+        "verifiedCache": {
+            "tr_personal_1": {"videoId": "soloVid0001", "source": "ok", "audioChecked": False},
+        },
+    }
+
+    # 1. Dry-run creates nothing in DB
+    r_dry = await client.post(
+        "/api/admin/sync/import-catalog",
+        json={"data": bundle, "dryRun": True, "createMissing": True},
+        headers=headers,
+    )
+    assert r_dry.status_code == 200
+    d = r_dry.json()
+    assert d["animesCreated"] == 1
+    assert d["artistsCreated"] == 1
+    assert d["releasesCreated"] == 1
+    assert d["tracksCreated"] == 2
+    assert d["ytmChanged"] == 0  # resolved -> not_found guard prevented downgrade!
+    assert d["verifiedMerged"] == 1
+
+    async with sf() as s:
+        assert await s.get(Anime, "an_new_1") is None
+
+    # 2. Real apply creates all entities + TrackArtist links + preserves resolved status
+    ytm_verified_store.clear()
+    r_real = await client.post(
+        "/api/admin/sync/import-catalog",
+        json={"data": bundle, "dryRun": False, "createMissing": True},
+        headers=headers,
+    )
+    assert r_real.status_code == 200
+    r_data = r_real.json()
+    assert r_data["animesCreated"] == 1
+    assert r_data["artistsCreated"] == 1
+    assert r_data["releasesCreated"] == 1
+    assert r_data["tracksCreated"] == 2
+
+    async with sf() as s:
+        assert (await s.get(Track, existing_tid)).ytm_status == "resolved"
+        assert (await s.get(Anime, "an_new_1")).title_ua == "Нове аніме"
+        assert (await s.get(Artist, "ar_new_1")).name == "BECCA"
+        assert (await s.get(ArtistRelease, "rel_new_1")).title == "Alive Single"
+        tr_personal = await s.get(Track, "tr_personal_1")
+        assert tr_personal is not None and tr_personal.release_id == "rel_new_1"
+        links = (await s.execute(select(TrackArtist).where(TrackArtist.track_id == "tr_personal_1"))).scalars().all()
+        assert len(links) == 1 and links[0].artist_id == "ar_new_1"
+
+    assert ytm_verified_store.is_verified("tr_personal_1", "soloVid0001") is True
+    ytm_verified_store.clear()

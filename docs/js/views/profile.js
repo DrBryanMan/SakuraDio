@@ -1,6 +1,6 @@
 /** Participant Profile view (/profile and /u/:username):
- *  Hero (classic/tall artistic banners, Blossom avatar rings, bare gender icon, Level/XP, unified social links, Share Card PNG),
- *  Overview (Pinned Track, Annual Monthly Heatmap + Daily Streak, Top-3 Favorite Animes Showcase, Top Tracks/Animes/Artists, Recent Orders + Full History),
+ *  Hero (classic/tall artistic banners, Blossom avatar rings, bare gender icon, Pinned Track, Level/XP, unified social links, Share Card PNG),
+ *  Overview (Annual Monthly Heatmap + Daily Streak, Top-3 Favorite Animes Showcase, Top Tracks/Animes/Artists, Recent Orders + Full History),
  *  Favorites (type/mood/shared filters, total duration, random order),
  *  Playlists (Created / Liked),
  *  Wall & Dedications, Achievements.
@@ -439,7 +439,7 @@ export function mountProfileView(container, routeUsername = null) {
           "div",
           { class: "row-actions" },
           createPreviewButton(track, { size: "sm" }),
-          renderOrderAction(track, avail),
+          renderOrderAction(track, avail, true),
           createFavoriteButton(track, { size: "sm" }),
         ),
       ),
@@ -617,7 +617,6 @@ export function mountProfileView(container, routeUsername = null) {
     const uniqueAnimesCount = profileData.stats?.uniqueAnimesCount ?? topAnimes.length;
     const uniqueArtistsCount = profileData.stats?.uniqueArtistsCount ?? topArtists.length;
     const activeBanner = renderActiveOrderBanner(profileData.activeOrder);
-    const pinnedCard = renderPinnedTrackCard(profileData.pinnedTrack);
     const activityStreakRow = renderActivityAndStreakRow();
     const showcaseCard = renderShowcaseAnimesCard();
 
@@ -933,7 +932,6 @@ export function mountProfileView(container, routeUsername = null) {
       { class: "profile-tab-stack" },
       rewardsCards,
       activeBanner,
-      pinnedCard,
       discoveries,
       activityStreakRow,
       showcaseCard,
@@ -1891,6 +1889,7 @@ export function mountProfileView(container, routeUsername = null) {
       memberSince ? h("span", { class: "profile-member-since" }, `· На радіо з ${memberSince}`) : null,
     );
 
+    const pinnedCard = renderPinnedTrackCard(profileData.pinnedTrack);
     const heroTopBlock = isTallOrFull
       ? h(
           "div",
@@ -1912,6 +1911,7 @@ export function mountProfileView(container, routeUsername = null) {
                 presenceMetaRow,
               ),
             ),
+            pinnedCard,
             renderLevelCard(profileData.levelInfo, { onDark: true, username: user.username }),
           ),
         )
@@ -1938,6 +1938,7 @@ export function mountProfileView(container, routeUsername = null) {
                 presenceMetaRow,
               ),
             ),
+            pinnedCard,
             renderLevelCard(profileData.levelInfo, { onDark: false, username: user.username }),
           ),
         );
@@ -2165,6 +2166,11 @@ export function mountProfileView(container, routeUsername = null) {
     container.replaceChildren(scopeEl);
   };
 
+  const refreshPinnedCard = () => {
+    const card = container.querySelector(".profile-pinned-card");
+    if (card && profileData?.pinnedTrack) card.replaceWith(renderPinnedTrackCard(profileData.pinnedTrack));
+  };
+
   // Listener count updates also emit "radio", but don't change profile actions.
   const radioSignature = () => {
     const { current, queue, cooldowns, animeCooldowns, nightMode, stats, catalogVersion } = store.radio;
@@ -2193,6 +2199,7 @@ export function mountProfileView(container, routeUsername = null) {
       lastRadioSignature = next;
       if (!profileData) return;
       if (activeTab === "favorites" && favListHost) {
+        refreshPinnedCard();
         renderFavoritesListOnly();
       } else {
         scheduleRefresh();
@@ -2218,6 +2225,7 @@ export function mountProfileView(container, routeUsername = null) {
       tickCooldownBadges(container, render);
       return;
     }
+    if (profileData?.pinnedTrack) tickCooldownBadges(container.querySelector(".profile-pinned-card"), refreshPinnedCard);
     if (activeTab !== "favorites" || !favListHost) return;
     tickCooldownBadges(favListHost, renderFavoritesListOnly);
   }, 1000);

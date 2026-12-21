@@ -4541,6 +4541,8 @@
 .profile-hero {
   overflow: hidden;
   display: grid;
+  container: profile-hero / inline-size;
+  grid-template-columns: minmax(0, 1fr);
 }
 .profile-cover {
   height: 132px;
@@ -11711,7 +11713,9 @@ dialog.hikka-wl-popover.is-expanded .hikka-wl-footer {
   display: grid;
   gap: 6px;
 }
-.profile-level-card.is-on-dark {
+.profile-level-card.is-on-dark,
+.profile-tall-content .profile-pinned-card {
+  color-scheme: dark;
   border-color: rgb(255 255 255 / 0.22);
   background: rgb(0 0 0 / 0.46);
   color: #ffffff;
@@ -11991,9 +11995,12 @@ dialog.hikka-wl-popover.is-expanded .hikka-wl-footer {
 
 /* ── Pinned Signature Track Card ── */
 .profile-pinned-card {
-  padding: 14px 18px;
+  flex: 1 1 340px;
+  padding: 10px 12px;
   display: grid;
-  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  border-radius: 12px;
   border-color: color-mix(in oklch, var(--accent) 34%, var(--card-stroke));
 }
 .profile-pinned-head {
@@ -12005,8 +12012,27 @@ dialog.hikka-wl-popover.is-expanded .hikka-wl-footer {
 .profile-pinned-body {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 8px;
   flex-wrap: wrap;
+}
+.profile-pinned-body .thumb.poster {
+  width: 30px;
+  height: 42px;
+}
+.profile-pinned-body .row-main {
+  flex-basis: 110px;
+}
+.profile-pinned-body .row-actions {
+  margin-inline-start: auto;
+}
+@container profile-hero (width < 976px) {
+  :is(.profile-tall-identity, .profile-classic-identity):has(+ .profile-pinned-card) {
+    flex-basis: 100%;
+  }
+  .profile-pinned-card + .profile-level-card {
+    flex-grow: 1;
+    width: 100%;
+  }
 }
 
 /* ── Annual Monthly Heatmap + Streak Side-by-Side Row ── */
@@ -13901,6 +13927,56 @@ dialog.hikka-wl-popover.is-expanded .hikka-wl-footer {
 .ytm-audit-actions {
   padding-top: 2px;
   flex-wrap: wrap;
+}
+
+/* ── Admin Catalog Sync Diff Preview ── */
+.sync-kpi-sub {
+  font: var(--t-caption);
+  color: var(--text-3);
+}
+.sync-diff-note {
+  padding: 2px 2px 4px;
+}
+.sync-diff-row {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px;
+  border: 1px solid var(--card-stroke);
+  border-radius: 10px;
+  background: var(--card-secondary);
+}
+.sync-diff-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sync-diff-title {
+  color: var(--text-1);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.sync-diff-anime {
+  color: var(--text-3);
+  font: var(--t-caption);
+}
+.sync-diff-changes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sync-diff-change {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sync-diff-code {
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
 }
 
 /* ── Sleep Timer ── */
