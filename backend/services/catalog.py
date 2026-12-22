@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -59,7 +60,13 @@ from backend.services.theme_sources import (
     sanitize_tv_video_filename,
     titles_match_fuzzy,
 )
-from backend.services.ytm import extract_video_id, fetch_artist_metadata, ytm_watch_url
+from backend.services.ytm import (
+    extract_video_id,
+    extract_ytm_channel_id,
+    fetch_artist_metadata,
+    ytm_service,
+    ytm_watch_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -283,6 +290,17 @@ def serialize_artist(artist: Artist, track_ids: list[str] | None = None) -> dict
     return data
 
 
+def review_version(track: Track) -> str:
+    """Only changes to the recording or its identifying metadata invalidate listener feedback."""
+    fields = (
+        track.id, track.anime_id, track.release_id, track.title, track.type, track.type_number,
+        track.episode, track.part, track.part_label, track.album, track.audio_file_id,
+        track.ytm_video_id or extract_video_id(track.link_youtube_music), track.tv_audio,
+        track.link_spotify, [(link.artist_id, link.artist.name) for link in track.artist_links if link.artist],
+    )
+    return hashlib.blake2s(json.dumps(fields, ensure_ascii=False).encode(), digest_size=16).hexdigest()
+
+
 def serialize_track(
     track: Track,
     anime: Anime | None = None,
@@ -330,9 +348,12 @@ def serialize_track(
     resolved_clip_id = track.ytm_clip_video_id or resolved_video_id
     has_tv_video = (not is_banned) and bool(track.tv_video_hq or track.tv_video_mq)
     has_preview = (not is_banned) and bool(track.tv_audio or track.audio_file_id or resolved_video_id or track.title)
+    version = review_version(track)
 
     return {
         "id": track.id,
+        "reviewVersion": version,
+        "verified": track.verified_version == version,
         "animeId": track.anime_id,
         "animeTitle": anime_display,
         "animeOriginalTitle": anime_orig,
@@ -461,7 +482,10 @@ async def load_full_catalog(
     session: AsyncSession,
     *,
     include_banned: bool = False,
+    track_ids: set[str] | None = None,
+    artist_ids: set[str] | None = None,
 ) -> dict[str, Any]:
+    """Load complete rows, optionally restricted to parents and artists of edited tracks."""
     animes_stmt = (
         select(Anime)
         .options(
@@ -470,6 +494,8 @@ async def load_full_catalog(
         )
         .order_by(Anime.title.asc())
     )
+    if track_ids is not None:
+        animes_stmt = animes_stmt.where(Anime.id.in_(select(Track.anime_id).where(Track.id.in_(track_ids))))
     animes = (await session.execute(animes_stmt)).scalars().all()
 
     releases_stmt = (
@@ -480,10 +506,19 @@ async def load_full_catalog(
         )
         .order_by(ArtistRelease.year.desc().nullslast(), ArtistRelease.title.asc())
     )
+    if track_ids is not None:
+        releases_stmt = releases_stmt.where(
+            ArtistRelease.id.in_(select(Track.release_id).where(Track.id.in_(track_ids)))
+        )
     releases = (await session.execute(releases_stmt)).scalars().all()
 
     hidden_banned_track_ids: set[str] = set()
-    if not include_banned:
+    if track_ids is not None and artist_ids and not include_banned:
+        # An artist may have hidden tracks outside the edited anime or release.
+        hidden_banned_track_ids = set(await session.scalars(
+            select(Track.id).where(Track.is_banned.is_(True), Track.ban_visible.is_(False))
+        ))
+    elif track_ids is None and not include_banned:
         for a in animes:
             for tr in a.tracks or []:
                 if tr.is_banned and not tr.ban_visible:
@@ -494,7 +529,9 @@ async def load_full_catalog(
                     hidden_banned_track_ids.add(tr.id)
 
     artists_stmt = select(Artist).options(selectinload(Artist.track_links)).order_by(Artist.name.asc())
-    artists = (await session.execute(artists_stmt)).scalars().all()
+    if artist_ids is not None:
+        artists_stmt = artists_stmt.where(Artist.id.in_(artist_ids))
+    artists = (await session.execute(artists_stmt)).scalars().all() if artist_ids != set() else []
 
     return {
         "animes": [serialize_anime(a, include_tracks=True, include_banned=include_banned) for a in animes],
@@ -644,6 +681,22 @@ async def set_track_artists(session: AsyncSession, track: Track, artists: list[A
         session.add(TrackArtist(track_id=track.id, artist_id=artist.id, position=pos))
     await session.flush()
     session.expire(track, ["artist_links"])
+
+
+def set_track_recording(track: Track, video_id: str, stream: dict) -> None:
+    track.ytm_video_id = video_id
+    track.link_youtube_music = ytm_watch_url(video_id)
+    track.ytm_status = "resolved"
+    if not track.audio_file_id:
+        track.duration = normalize_playable_duration(stream.get("duration"))
+
+
+async def replace_track_artists(session: AsyncSession, track: Track, names: str) -> set[str]:
+    affected = {link.artist_id for link in track.artist_links}
+    artists = await resolve_artist_list(session, extra_artists=parse_artist_names_csv(names))
+    affected.update(artist.id for artist in artists)
+    await set_track_artists(session, track, artists)
+    return affected
 
 
 async def save_uploaded_image(session: AsyncSession, upload: UploadFile) -> str:
@@ -1431,11 +1484,30 @@ async def import_anime_from_animethemes_entry(
         if poster and not anime.poster:
             anime.poster = poster
 
+    # Apply any rich metadata already supplied on the overview/import entry (avoids redundant HTTP calls)
+    inline_meta = {
+        "year": entry.get("year"),
+        "season": entry.get("season"),
+        "mediaType": entry.get("mediaType"),
+        "status": entry.get("animeStatus") or entry.get("status"),
+        "episodes": entry.get("episodes"),
+        "score": entry.get("score"),
+        "studio": entry.get("studio"),
+        "genres": entry.get("genres"),
+        "hasFranchise": entry.get("hasFranchise"),
+    }
+    if any(v is not None for v in inline_meta.values()):
+        apply_anime_external_metadata(anime, inline_meta, force=False, allow_mal_id=False)
+
     need_authoritative_themes = mal_id is not None and (
         not (entry.get("themes") or []) or str(entry.get("source") or "").strip().lower() == "hikka"
     )
     if need_authoritative_themes:
-        fetched = await fetch_anime_by_mal_id(int(mal_id))
+        fetched = (
+            entry.get("_prefetchedThemes")
+            if "_prefetchedThemes" in entry
+            else await fetch_anime_by_mal_id(int(mal_id))
+        )
         if fetched and fetched.get("themes"):
             entry = {**entry, "themes": fetched["themes"]}
             if not title_ua and fetched.get("titleUa"):
@@ -1447,7 +1519,17 @@ async def import_anime_from_animethemes_entry(
 
     sync_res = await sync_themes_into_anime(session, anime, entry)
     try:
-        await enrich_anime_metadata(session, anime, force=False)
+        if "_prefetchedMeta" in entry:
+            pref_meta = entry.get("_prefetchedMeta")
+            if isinstance(pref_meta, dict):
+                apply_anime_external_metadata(anime, pref_meta, force=False, allow_mal_id=False)
+        elif not (
+            anime.genres_json
+            and anime.year is not None
+            and anime.studio
+            and anime.episodes is not None
+        ):
+            await enrich_anime_metadata(session, anime, force=False)
     except Exception as exc:
         logger.debug("Best-effort anime metadata enrich skipped for %s: %s", anime.id, exc)
     await remove_ignored_matching(
@@ -2213,9 +2295,10 @@ def apply_anime_external_metadata(
                     changed = True
 
     _set_if("year", fetched.get("year"))
-    _set_if("season", fetched.get("season"))
-    _set_if("media_type", fetched.get("mediaType"))
-    _set_if("status", fetched.get("status"))
+    raw_season = str(fetched.get("season") or "").strip().lower()
+    _set_if("season", raw_season if raw_season in {"winter", "spring", "summer", "fall"} else None)
+    _set_if("media_type", str(fetched.get("mediaType") or "").strip().lower() or None)
+    _set_if("status", str(fetched.get("status") or "").strip().lower() or None)
     _set_if("episodes", fetched.get("episodes"))
     _set_if("score", fetched.get("score"))
     _set_if("studio", clean_optional_str(fetched.get("studio"), 200))
@@ -2264,18 +2347,33 @@ async def enrich_anime_metadata(
 async def fetch_artist_external_metadata(
     name: str,
     alias: str | None = None,
+    *,
+    ytm_channel_id: str | None = None,
+    include_hikka: bool = True,
 ) -> dict[str, Any]:
-    """Fetch artist metadata using waterfall: YTM (photo/banner/bio/subs) -> Hikka `/people` -> AniList Staff."""
-    ytm_res, hikka_res = await asyncio.gather(
-        fetch_artist_metadata(name, alias=alias),
-        search_hikka_person_metadata(name, alias=alias),
-        return_exceptions=True,
+    """Fetch artist metadata using waterfall: YTM (by channel_id if known, else search) -> Hikka `/people` -> AniList Staff."""
+    resolved_cid = extract_ytm_channel_id(ytm_channel_id)
+    ytm_coro = (
+        ytm_service.fetch_artist_metadata_by_channel(resolved_cid)
+        if resolved_cid
+        else fetch_artist_metadata(name, alias=alias)
     )
+    if include_hikka:
+        ytm_res, hikka_res = await asyncio.gather(
+            ytm_coro,
+            search_hikka_person_metadata(name, alias=alias),
+            return_exceptions=True,
+        )
+    else:
+        ytm_res = await asyncio.gather(ytm_coro, return_exceptions=True)
+        ytm_res = ytm_res[0]
+        hikka_res = None
+
     ytm = ytm_res if isinstance(ytm_res, dict) else {}
     hikka = hikka_res if isinstance(hikka_res, dict) else {}
 
     photo = ytm.get("photo") or hikka.get("photo")
-    if not photo:
+    if not photo and include_hikka:
         try:
             photo = await fetch_anilist_staff_photo(name, alias=alias)
         except Exception:
@@ -2292,6 +2390,7 @@ async def fetch_artist_external_metadata(
         "subscribers": ytm.get("subscribers"),
         "ytmChannelId": ytm.get("ytmChannelId"),
         "linkYoutubeMusic": ytm.get("linkYoutubeMusic"),
+        "ytmFound": bool(ytm),
     }
 
 
@@ -2300,24 +2399,34 @@ def apply_artist_external_metadata(
     fetched: dict[str, Any],
     *,
     force: bool = False,
+    replace_source: bool = False,
+    overwrite_manual_media: bool = False,
 ) -> bool:
-    """Apply fetched artist metadata while preserving manual `/media/` uploads and Ukrainian bios."""
+    """Apply fetched artist metadata while preserving manual `/media/` uploads and Ukrainian bios (unless replacing source)."""
     changed = False
 
     for media_attr, key in (("photo", "photo"), ("banner", "banner")):
-        val = fetched.get(key)
-        if val and isinstance(val, str) and val.startswith(("http://", "https://")):
-            cur = getattr(artist, media_attr)
-            if cur and cur.startswith("/media/"):
-                continue
-            if not cur or force:
-                if cur != val:
-                    setattr(artist, media_attr, val)
-                    changed = True
+        raw_val = fetched.get(key)
+        val = raw_val if (isinstance(raw_val, str) and raw_val.startswith(("http://", "https://"))) else None
+        cur = getattr(artist, media_attr)
+        if cur and cur.startswith("/media/") and not overwrite_manual_media:
+            continue
+        if replace_source:
+            if cur != val:
+                setattr(artist, media_attr, val)
+                changed = True
+        elif val and (not cur or force):
+            if cur != val:
+                setattr(artist, media_attr, val)
+                changed = True
 
     incoming_bio = clean_optional_str(fetched.get("bio"), 3000)
-    if incoming_bio:
-        cur_bio = artist.bio or ""
+    cur_bio = artist.bio or ""
+    if replace_source:
+        if artist.bio != incoming_bio:
+            artist.bio = incoming_bio
+            changed = True
+    elif incoming_bio:
         cur_has_cyr = bool(_CYRILLIC_RE.search(cur_bio))
         inc_has_cyr = bool(_CYRILLIC_RE.search(incoming_bio))
         if not cur_bio:
@@ -2333,10 +2442,12 @@ def apply_artist_external_metadata(
         ("link_youtube_music", "linkYoutubeMusic", 500),
     ):
         val = clean_optional_str(fetched.get(key), limit)
-        if not val:
-            continue
         cur = getattr(artist, attr)
-        if not cur or force:
+        if replace_source:
+            if cur != val:
+                setattr(artist, attr, val)
+                changed = True
+        elif val and (not cur or force):
             if cur != val:
                 setattr(artist, attr, val)
                 changed = True
@@ -2350,5 +2461,9 @@ async def enrich_artist_metadata(
     *,
     force: bool = False,
 ) -> bool:
-    fetched = await fetch_artist_external_metadata(artist.name, alias=artist.alias)
+    channel_id = artist.ytm_channel_id or extract_ytm_channel_id(artist.link_youtube_music)
+    kwargs: dict[str, Any] = {"alias": artist.alias}
+    if channel_id:
+        kwargs["ytm_channel_id"] = channel_id
+    fetched = await fetch_artist_external_metadata(artist.name, **kwargs)
     return apply_artist_external_metadata(artist, fetched, force=force)

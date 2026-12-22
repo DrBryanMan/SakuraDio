@@ -9,8 +9,8 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
-from sqlalchemy import delete, or_, select, func
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import delete, or_, select, func, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from backend.db.database import get_session
@@ -21,6 +21,7 @@ from backend.schemas.api import (
     ArtistLinkTrackRequest,
     ArtistReleaseCreateRequest,
     ArtistReleaseUpdateRequest,
+    ArtistYtmSourceRequest,
     CooldownSettingsRequest,
     FileRenameRequest,
     MoodAnalyzeBatchRequest,
@@ -32,6 +33,7 @@ from backend.schemas.api import (
     TrackBindFileRequest,
     TrackCooldownRequest,
     TrackUpsertRequest,
+    TrackReviewRequest,
     TrackYtmVersionRequest,
     AdminBlossomRequest,
     AdminPremiumRequest,
@@ -43,6 +45,7 @@ from backend.schemas.api import (
     PromoCampaignRequest,
     ReleaseTrackInput,
 )
+from backend.services import track_reviews
 from backend.services.animethemes import fetch_anime_by_mal_id
 from backend.services.audio_meta import normalize_playable_duration
 from backend.services.catalog import (
@@ -63,7 +66,7 @@ from backend.services.catalog import (
     load_track_with_relations,
     normalize_name,
     normalize_track_fields,
-    parse_artist_names_csv,
+    replace_track_artists,
     remove_ignored_matching,
     rename_audio_file,
     resolve_artist_list,
@@ -75,6 +78,7 @@ from backend.services.catalog import (
     serialize_audio_file,
     serialize_track,
     set_track_artists,
+    set_track_recording,
     sync_themes_into_anime,
     unban_track_visible,
     upsert_anime_track,
@@ -89,7 +93,7 @@ from backend.services.proposals import (
 )
 from backend.services.radio import radio_engine
 from backend.services.security import clean_optional_str, require_admin, validate_optional_url
-from backend.services.ytm import extract_video_id, ytm_service, ytm_watch_url
+from backend.services.ytm import extract_video_id, extract_ytm_channel_id, ytm_service, ytm_watch_url
 from backend.services.rewards import add_ledger, refund_tracks, grant_premium, premium_payload
 from backend.services.achievements import (
     CUSTOM_HANDLERS,
@@ -171,6 +175,44 @@ async def admin_create_promo(body: PromoCampaignRequest, session: AsyncSession =
 
 
 # ── Proposals moderation ──────────────────────────────────────────────────────
+@router.post("/tracks/{track_id}/verify")
+async def verify_track(track_id: str, body: TrackReviewRequest,
+                       session: AsyncSession = Depends(get_session)) -> dict:
+    await session.execute(text("BEGIN IMMEDIATE"))
+    track = await track_reviews.review_track(session, track_id, body.version)
+    changed = track.verified_version != body.version
+    track.verified_version = body.version
+    await session.commit()
+    if changed:
+        await radio_engine.on_track_verified(track_id, body.version)
+    return {"ok": True, "catalogVersion": radio_engine.catalog_version}
+
+
+@router.post("/track-reports/{report_id}/approve")
+async def approve_track_report(report_id: str, session: AsyncSession = Depends(get_session),
+                               admin: dict = Depends(require_admin)) -> dict:
+    result = await track_reviews.moderate_report(session, report_id, True, ytm_service, moderator_id=admin.get("uid"))
+    if result:
+        track, swap, artist_ids, reward = result
+        if swap:
+            await radio_engine.hot_swap_track_version(track.id, artist_ids=artist_ids)
+        else:
+            await radio_engine.on_catalog_changed(
+                f"track corrected {track.id}", track_ids=[track.id], artist_ids=artist_ids,
+            )
+        if reward:
+            author_id, notification = reward
+            await radio_engine.send_to_user(author_id, {"type": "rewards_changed"})
+            await radio_engine.send_to_user(author_id, {"type": "notification", "notification": notification})
+    return {"ok": True, "catalogVersion": radio_engine.catalog_version}
+
+
+@router.post("/track-reports/{report_id}/reject")
+async def reject_track_report(report_id: str, session: AsyncSession = Depends(get_session)) -> dict:
+    await track_reviews.moderate_report(session, report_id, False, ytm_service)
+    return {"ok": True}
+
+
 @router.post("/proposals/{proposal_id}/approve")
 async def admin_approve_proposal(
     proposal_id: str,
@@ -618,6 +660,8 @@ async def update_track(
     if not track:
         raise HTTPException(status_code=404, detail="Трек не знайдено")
 
+    original_anime_id = track.anime_id
+    artist_ids = {link.artist_id for link in track.artist_links}
     if body.animeId and body.animeId != track.anime_id:
         target_anime = await session.get(Anime, body.animeId)
         if not target_anime:
@@ -682,8 +726,13 @@ async def update_track(
     await session.commit()
     reloaded = await load_track_with_relations(session, track.id)
     assert reloaded is not None
-    await radio_engine.on_catalog_changed(f"track updated {track.id}")
-    return {"ok": True, "item": serialize_track(reloaded)}
+    artist_ids.update(link.artist_id for link in reloaded.artist_links)
+    await radio_engine.on_catalog_changed(
+        f"track updated {track.id}",
+        track_ids=[track.id] if original_anime_id == track.anime_id else (),
+        artist_ids=artist_ids,
+    )
+    return {"ok": True, "item": serialize_track(reloaded), "catalogVersion": radio_engine.catalog_version}
 
 
 @router.delete("/tracks/{track_id}")
@@ -783,10 +832,6 @@ async def replace_track_ytm_version(
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """Admin-only: replace YouTube Music version and/or fix track title/artists, updating live air if playing."""
-    track = await load_track_with_relations(session, track_id)
-    if not track:
-        raise HTTPException(status_code=404, detail="Трек не знайдено")
-
     raw_version = (body.videoId or body.url or "").strip()
     raw_clip = (body.clipVideoId or body.clipUrl or "").strip()
     has_clip_update = bool(raw_clip or body.clearClip)
@@ -799,25 +844,40 @@ async def replace_track_ytm_version(
             detail="Вкажіть коректний YouTube / YouTube Music ID, посилання на кліп або нові метадані треку",
         )
 
-    version_changed = False
+    if raw_version or raw_clip:
+        if not await session.scalar(select(Track.id).where(Track.id == track_id)):
+            raise HTTPException(status_code=404, detail="Трек не знайдено")
+        # Release the DB connection during network I/O. Preview and save can share the same stream.
+        await session.rollback()
+
+    version_changed = bool(raw_version)
     if raw_version:
         vid = extract_video_id(raw_version)
         if not vid:
             raise HTTPException(status_code=400, detail="Вкажіть коректний YouTube / YouTube Music ID або посилання")
 
-        stream = await ytm_service.extract_stream_info(vid, force=True)
+        stream = await ytm_service.extract_stream_info(vid)
         if not stream:
             raise HTTPException(
                 status_code=422,
                 detail="Не вдалося отримати аудіопотік для цієї версії на YouTube. Оберіть інший варіант.",
             )
 
-        track.ytm_video_id = vid
-        track.link_youtube_music = ytm_watch_url(vid)
-        track.ytm_status = "resolved"
-        if not track.audio_file_id:
-            track.duration = normalize_playable_duration(stream.get("duration"))
-        version_changed = True
+    if raw_clip and not body.clearClip:
+        clip_vid = extract_video_id(raw_clip)
+        if not clip_vid:
+            raise HTTPException(status_code=400, detail="Вкажіть коректний YouTube ID або посилання на кліп")
+        if not await ytm_service.extract_video_stream_info(clip_vid):
+            raise HTTPException(
+                status_code=422,
+                detail="Не вдалося отримати відеопотік для обраного кліпу на YouTube. Оберіть інший варіант.",
+            )
+
+    track = await load_track_with_relations(session, track_id)
+    if not track:
+        raise HTTPException(status_code=404, detail="Трек не знайдено")
+    if raw_version:
+        set_track_recording(track, vid, stream)
 
     clip_changed = False
     if body.clearClip:
@@ -826,15 +886,6 @@ async def replace_track_ytm_version(
             track.ytm_clip_video_id = None
             clip_changed = True
     elif raw_clip:
-        clip_vid = extract_video_id(raw_clip)
-        if not clip_vid:
-            raise HTTPException(status_code=400, detail="Вкажіть коректний YouTube ID або посилання на кліп")
-        v_stream = await ytm_service.extract_video_stream_info(clip_vid, force=True)
-        if not v_stream:
-            raise HTTPException(
-                status_code=422,
-                detail="Не вдалося отримати відеопотік для обраного кліпу на YouTube. Оберіть інший варіант.",
-            )
         if track.ytm_clip_video_id != clip_vid:
             old_clip = track.ytm_clip_video_id
             if old_clip and old_clip != track.ytm_video_id:
@@ -849,20 +900,21 @@ async def replace_track_ytm_version(
             track.title = new_title
             meta_changed = True
 
+    artist_ids = set()
     if has_artist_update:
-        artist_names = parse_artist_names_csv(body.artist)
-        artists = await resolve_artist_list(session, extra_artists=artist_names)
-        await set_track_artists(session, track, artists)
+        artist_ids = await replace_track_artists(session, track, body.artist)
         meta_changed = True
 
     await session.commit()
 
     reloaded = await load_track_with_relations(session, track.id)
     assert reloaded is not None
-    if version_changed:
-        await radio_engine.hot_swap_track_version(track.id)
-    if (meta_changed or clip_changed) and (not version_changed or track.audio_file_id):
-        await radio_engine.on_catalog_changed(f"track metadata/clip updated {track.id}")
+    if version_changed and not track.audio_file_id:
+        await radio_engine.hot_swap_track_version(track.id, artist_ids=artist_ids)
+    elif version_changed or meta_changed or clip_changed:
+        await radio_engine.on_catalog_changed(
+            f"track metadata/clip updated {track.id}", track_ids=[track.id], artist_ids=artist_ids
+        )
     logger.info(
         "Admin updated track %s (version=%s, clip=%s, meta=%s)",
         track.id,
@@ -870,7 +922,7 @@ async def replace_track_ytm_version(
         track.ytm_clip_video_id if clip_changed else "unchanged",
         meta_changed,
     )
-    return {"ok": True, "item": serialize_track(reloaded)}
+    return {"ok": True, "item": serialize_track(reloaded), "catalogVersion": radio_engine.catalog_version}
 
 
 @router.delete("/tracks/{track_id}/ytm-version")
@@ -891,7 +943,7 @@ async def clear_track_ytm_version(
 
     reloaded = await load_track_with_relations(session, track.id)
     assert reloaded is not None
-    await radio_engine.on_catalog_changed(f"ytm version reset {track.id}")
+    await radio_engine.on_catalog_changed(f"ytm version reset {track.id}", track_ids=[track.id])
     return {"ok": True, "item": serialize_track(reloaded)}
 
 
@@ -1020,13 +1072,150 @@ async def update_artist(
     if "subscribers" in extra_fields:
         artist.subscribers = clean_optional_str(extra_fields.get("subscribers"), 40)
     if "linkYoutubeMusic" in extra_fields:
-        artist.link_youtube_music = validate_optional_url(extra_fields.get("linkYoutubeMusic"), 500)
+        new_ytm_link = validate_optional_url(extra_fields.get("linkYoutubeMusic"), 500)
+        artist.link_youtube_music = new_ytm_link
+        extracted_cid = extract_ytm_channel_id(new_ytm_link)
+        if extracted_cid:
+            artist.ytm_channel_id = extracted_cid
+        elif not new_ytm_link:
+            artist.ytm_channel_id = None
     if "linkSpotify" in extra_fields:
         artist.link_spotify = validate_optional_url(extra_fields.get("linkSpotify"), 500)
 
     await session.commit()
-    await radio_engine.on_catalog_changed(f"artist updated {artist.id}")
+    await radio_engine.on_catalog_changed(f"artist updated {artist.id}", artist_ids={artist.id})
     return {"ok": True, "item": serialize_artist(artist)}
+
+
+@router.get("/admin/ytm/search-artists")
+async def search_ytm_artists(
+    q: str = Query(min_length=1, max_length=200),
+    limit: int = Query(default=10, ge=1, le=20),
+) -> dict:
+    items = await ytm_service.search_artists(q.strip(), limit=limit)
+    return {"items": items}
+
+
+@router.get("/artists/{artist_id}/ytm-candidates")
+async def get_artist_ytm_candidates(
+    artist_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    artist = (
+        await session.execute(
+            select(Artist)
+            .where(Artist.id == artist_id)
+            .options(selectinload(Artist.track_links).selectinload(TrackArtist.track))
+        )
+    ).scalar_one_or_none()
+    if not artist:
+        raise HTTPException(status_code=404, detail="Виконавця не знайдено")
+
+    artist_name = artist.name
+    artist_alias = artist.alias
+    current_channel_id = artist.ytm_channel_id or extract_ytm_channel_id(artist.link_youtube_music)
+
+    # Prefer non-banned tracks with verified YTM video IDs
+    linked_tracks = [lnk.track for lnk in artist.track_links if lnk.track is not None and lnk.track.ytm_video_id]
+    linked_tracks.sort(key=lambda tr: (bool(tr.is_banned), tr.ytm_status != "found"))
+    video_ids = [tr.ytm_video_id for tr in linked_tracks[:6] if tr.ytm_video_id]
+
+    await session.rollback()
+
+    from_tracks_res, search_res = await asyncio.gather(
+        ytm_service.detect_artist_channels_from_tracks(
+            video_ids,
+            expected_name=artist_name,
+            expected_alias=artist_alias,
+        )
+        if video_ids
+        else asyncio.sleep(0, result=[]),
+        ytm_service.search_artists(artist_name, limit=8),
+        return_exceptions=True,
+    )
+
+    from_tracks = from_tracks_res if isinstance(from_tracks_res, list) else []
+    search_items = search_res if isinstance(search_res, list) else []
+
+    merged: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for item in (*from_tracks, *search_items):
+        cid = str(item.get("channelId") or "").strip()
+        if not cid or cid in seen_ids:
+            continue
+        seen_ids.add(cid)
+        merged.append(item)
+
+    return {"items": merged, "currentChannelId": current_channel_id}
+
+
+@router.post("/artists/{artist_id}/ytm-source")
+async def replace_artist_ytm_source(
+    artist_id: str,
+    body: ArtistYtmSourceRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    raw = (body.channelId or body.url or "").strip()
+    if not raw:
+        raise HTTPException(
+            status_code=400,
+            detail="Вкажіть посилання на канал YouTube / YouTube Music, @handle або Channel ID (UC...)",
+        )
+
+    artist = await session.get(Artist, artist_id)
+    if not artist:
+        raise HTTPException(status_code=404, detail="Виконавця не знайдено")
+    artist_name = artist.name
+    artist_alias = artist.alias
+    await session.rollback()
+
+    channel_id = await ytm_service.resolve_artist_channel_id(raw)
+    if not channel_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Не вдалося розпізнати канал. Вкажіть URL виду music.youtube.com/channel/UC..., youtube.com/@handle або Channel ID.",
+        )
+
+    fetched = await fetch_artist_external_metadata(
+        artist_name,
+        alias=artist_alias,
+        ytm_channel_id=channel_id,
+        include_hikka=body.includeHikka,
+    )
+    if not fetched.get("ytmFound"):
+        raise HTTPException(
+            status_code=422,
+            detail="Не вдалося отримати дані виконавця з YouTube Music за цим посиланням. Оберіть інший варіант.",
+        )
+
+    artist = (
+        await session.execute(
+            select(Artist).where(Artist.id == artist_id).options(selectinload(Artist.track_links))
+        )
+    ).scalar_one_or_none()
+    if not artist:
+        raise HTTPException(status_code=404, detail="Виконавця не знайдено")
+
+    track_ids = [lnk.track_id for lnk in artist.track_links]
+    updated = apply_artist_external_metadata(
+        artist,
+        fetched,
+        force=True,
+        replace_source=True,
+        overwrite_manual_media=body.overwriteManualMedia,
+    )
+    await session.commit()
+    await radio_engine.on_catalog_changed(
+        f"artist ytm source replaced {artist.id}",
+        artist_ids={artist.id},
+    )
+    logger.info("Admin replaced artist %s YTM source -> %s", artist.id, artist.ytm_channel_id)
+    return {
+        "ok": True,
+        "updated": updated,
+        "item": serialize_artist(artist, track_ids=track_ids),
+        "catalogVersion": radio_engine.catalog_version,
+    }
 
 
 @router.post("/artists/{artist_id}/sync-metadata")
@@ -1043,15 +1232,15 @@ async def sync_single_artist_metadata(
     if not artist:
         raise HTTPException(status_code=404, detail="Виконавця не знайдено")
 
+    track_ids = [lnk.track_id for lnk in artist.track_links]
     updated = await enrich_artist_metadata(session, artist, force=force)
     if updated:
         await session.commit()
-        await session.refresh(artist)
-        await radio_engine.on_catalog_changed(f"artist metadata synced {artist.id}")
+        await radio_engine.on_catalog_changed(f"artist metadata synced {artist.id}", artist_ids={artist.id})
     return {
         "ok": True,
         "updated": updated,
-        "item": serialize_artist(artist, track_ids=[lnk.track_id for lnk in artist.track_links]),
+        "item": serialize_artist(artist, track_ids=track_ids),
     }
 
 
@@ -1078,7 +1267,11 @@ async def sync_missing_artist_metadata(
     async def _fetch_one(art: Artist) -> tuple[Artist, dict[str, Any] | None]:
         async with sem:
             try:
-                data = await fetch_artist_external_metadata(art.name, alias=art.alias)
+                cid = art.ytm_channel_id or extract_ytm_channel_id(art.link_youtube_music)
+                kwargs: dict[str, Any] = {"alias": art.alias}
+                if cid:
+                    kwargs["ytm_channel_id"] = cid
+                data = await fetch_artist_external_metadata(art.name, **kwargs)
                 return art, data
             except Exception as exc:
                 logger.warning("Bulk artist metadata fetch failed for %s: %s", art.id, exc)
@@ -1172,10 +1365,7 @@ async def get_artist_ytm_discography(
         raise HTTPException(status_code=404, detail="Виконавця не знайдено")
 
     custom_q = (q or "").strip()
-    channel_id = None if custom_q else (artist.ytm_channel_id or None)
-    if not channel_id and not custom_q and artist.link_youtube_music:
-        if "/channel/" in artist.link_youtube_music:
-            channel_id = artist.link_youtube_music.split("/channel/", 1)[1].split("?", 1)[0].split("/", 1)[0].strip()
+    channel_id = None if custom_q else (artist.ytm_channel_id or extract_ytm_channel_id(artist.link_youtube_music))
 
     data = await ytm_service.get_artist_discography(
         channel_id=channel_id,
@@ -1804,15 +1994,16 @@ async def admin_export_logs(
 
 
 @router.get("/admin/ytm-audit/status")
-async def admin_ytm_audit_status() -> dict:
+async def admin_ytm_audit_status(session: AsyncSession = Depends(get_session)) -> dict:
     from backend.services.ytm_audit import ytm_audit_runner
 
+    await ytm_audit_runner.refresh_catalog(session, radio_engine.catalog_version)
     return {"ok": True, **ytm_audit_runner.get_status()}
 
 
 @router.post("/admin/ytm-audit/start")
-async def admin_ytm_audit_start(body: dict[str, Any] | None = None) -> dict:
-    from backend.db.database import async_session_factory
+async def admin_ytm_audit_start(body: dict[str, Any] | None = None,
+                                session: AsyncSession = Depends(get_session)) -> dict:
     from backend.services.ytm_audit import ytm_audit_runner
 
     payload = body or {}
@@ -1831,17 +2022,43 @@ async def admin_ytm_audit_start(body: dict[str, Any] | None = None) -> dict:
 
     try:
         res = await ytm_audit_runner.start(
-            async_session_factory,
+            async_sessionmaker(session.bind, expire_on_commit=False),
             limit=limit,
             anime=anime,
             audio=audio,
             audio_threshold=audio_threshold,
             suggest=suggest,
             force=force,
+            resume=bool(payload.get("resume")),
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {"ok": True, **res}
+
+
+@router.post("/admin/ytm-audit/recheck")
+async def admin_ytm_audit_recheck(body: dict[str, Any], session: AsyncSession = Depends(get_session)) -> dict:
+    from backend.services.ytm_audit import ytm_audit_runner
+
+    tid = str(body.get("trackId") or "").strip()
+    if not tid:
+        raise HTTPException(status_code=400, detail="Потрібен trackId")
+    try:
+        threshold = max(0.2, min(0.95, float(body.get("audioThreshold") or 0.58)))
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="Некоректний поріг аудіо")
+    try:
+        item = await ytm_audit_runner.recheck(
+            async_sessionmaker(session.bind, expire_on_commit=False), tid, audio=bool(body.get("audio")),
+            threshold=threshold, suggest=bool(body.get("suggest", True)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"ok": True, "item": item}
 
 
 @router.post("/admin/ytm-audit/stop")
@@ -1863,9 +2080,12 @@ async def admin_ytm_audit_apply(
     if not track_id or not video_id:
         raise HTTPException(status_code=400, detail="Потрібні коректні trackId та videoId")
 
-    track = await session.get(Track, track_id)
-    if not track:
-        raise HTTPException(status_code=404, detail="Трек не знайдено")
+    await session.execute(text("BEGIN IMMEDIATE"))
+    track = await load_track_with_relations(session, track_id)
+    candidate = next((i for i in ytm_audit_runner.get_items_with_suggestions()
+                      if i["trackId"] == track_id and i["suggestedVideoId"] == video_id), None)
+    if not candidate or not ytm_audit_runner.matches(candidate, track):
+        raise HTTPException(status_code=409, detail="Пропозиція застаріла. Оновіть список.")
 
     if track.ytm_video_id:
         ytm_service.invalidate_stream(track.ytm_video_id)
@@ -1883,25 +2103,35 @@ async def admin_ytm_audit_apply(
         audio_score=removed.get("suggestedAudioScore"),
         audio_checked=removed.get("suggestedAudioScore") is not None,
     )
-    await radio_engine.on_catalog_changed(f"ytm audit replaced {track_id}")
+    await ytm_audit_runner.save()
+    await radio_engine.on_catalog_changed(f"ytm audit replaced {track_id}", track_ids=[track_id])
     return {"ok": True, "trackId": track_id, "videoId": video_id}
 
 
 @router.post("/admin/ytm-audit/apply-all")
 async def admin_ytm_audit_apply_all(
+    body: dict[str, Any] | None = None,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     from backend.services.ytm_audit import ytm_audit_runner, ytm_verified_store
 
     candidates = ytm_audit_runner.get_items_with_suggestions()
-    applied = 0
+    expected = (body or {}).get("suggestions")
+    if expected is not None and expected != {i["trackId"]: i["suggestedVideoId"] for i in candidates}:
+        raise HTTPException(status_code=409, detail="Список замін змінився. Оновіть його перед підтвердженням.")
+    await session.execute(text("BEGIN IMMEDIATE"))
+    tracks = {tr.id: tr for tr in await session.scalars(
+        select(Track).where(Track.id.in_([i["trackId"] for i in candidates]))
+        .options(selectinload(Track.artist_links).selectinload(TrackArtist.artist))
+    )}
+    applied = []
     for item in candidates:
         tid = str(item.get("trackId") or "").strip()
         vid = extract_video_id(str(item.get("suggestedVideoId") or ""))
         if not tid or not vid:
             continue
-        track = await session.get(Track, tid)
-        if track is None:
+        track = tracks.get(tid)
+        if not ytm_audit_runner.matches(item, track):
             continue
         if track.ytm_video_id:
             ytm_service.invalidate_stream(track.ytm_video_id)
@@ -1909,6 +2139,9 @@ async def admin_ytm_audit_apply_all(
         track.ytm_video_id = vid
         track.link_youtube_music = ytm_watch_url(vid)
         track.ytm_status = "resolved"
+        applied.append((tid, vid, item))
+    await session.commit()
+    for tid, vid, item in applied:
         ytm_audit_runner.remove_item(tid)
         ytm_verified_store.mark_verified(
             tid,
@@ -1919,13 +2152,12 @@ async def admin_ytm_audit_apply_all(
             audio_checked=item.get("suggestedAudioScore") is not None,
             save=False,
         )
-        applied += 1
-
     if applied:
         ytm_verified_store.flush()
-        await session.commit()
-        await radio_engine.on_catalog_changed(f"ytm audit apply-all ({applied} tracks)")
-    return {"ok": True, "applied": applied}
+        await ytm_audit_runner.save()
+        await radio_engine.on_catalog_changed(f"ytm audit apply-all ({len(applied)} tracks)",
+                                              track_ids=[tid for tid, _, _ in applied])
+    return {"ok": True, "applied": len(applied), "skipped": len(candidates) - len(applied)}
 
 
 @router.post("/admin/ytm-audit/mark-not-found")
@@ -1939,9 +2171,12 @@ async def admin_ytm_audit_mark_not_found(
     if not track_id:
         raise HTTPException(status_code=400, detail="Потрібен trackId")
 
+    await session.execute(text("BEGIN IMMEDIATE"))
     track = await session.get(Track, track_id)
     if not track:
         raise HTTPException(status_code=404, detail="Трек не знайдено")
+    if body.get("currentVideoId") and body["currentVideoId"] != track.ytm_video_id:
+        raise HTTPException(status_code=409, detail="Версія треку змінилась. Оновіть список.")
 
     if track.ytm_video_id:
         ytm_service.invalidate_stream(track.ytm_video_id)
@@ -1951,7 +2186,8 @@ async def admin_ytm_audit_mark_not_found(
     await session.commit()
     ytm_audit_runner.remove_item(track_id)
     ytm_verified_store.unmark(track_id)
-    await radio_engine.on_catalog_changed(f"ytm audit marked not_found {track_id}")
+    await ytm_audit_runner.save()
+    await radio_engine.on_catalog_changed(f"ytm audit marked not_found {track_id}", track_ids=[track_id])
     return {"ok": True, "trackId": track_id}
 
 
@@ -1966,13 +2202,14 @@ async def admin_ytm_audit_dismiss(
     source = str(body.get("source") or "dismissed").strip()
     if source not in {"dismissed", "manual"}:
         source = "dismissed"
+    track = await session.get(Track, track_id)
+    if not track or not track.ytm_video_id or (
+        body.get("currentVideoId") and body["currentVideoId"] != track.ytm_video_id
+    ):
+        raise HTTPException(status_code=409, detail="Версія треку змінилась. Оновіть список.")
     removed = ytm_audit_runner.remove_item(track_id)
-    # Persist current binding so repeated audits skip this admin-approved track until its videoId changes
-    if track_id:
-        track = await session.get(Track, track_id)
-        vid = (track.ytm_video_id if track else None) or (removed.get("currentVideoId") if removed else None)
-        if vid:
-            ytm_verified_store.mark_verified(track_id, vid, source=source)
+    ytm_verified_store.mark_verified(track_id, track.ytm_video_id, source=source)
+    await ytm_audit_runner.save()
     return {"ok": True, "removed": removed is not None}
 
 

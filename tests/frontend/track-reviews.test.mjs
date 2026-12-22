@@ -1,0 +1,160 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { reportRoute, createTrackReviewButtons } from "../../docs/js/components/track-review.js";
+import { store } from "../../docs/js/core/store.js";
+
+globalThis.Audio = class extends EventTarget {};
+const { createTrackReports, currentFields, reportChanges } = await import("../../docs/js/views/track-reports.js");
+
+const track = {
+  id: "track-A", title: "Song", artists: ["One", "Two"], artistDisplay: "One, Two", type: "OP", typeNumber: 1,
+  ytmVideoId: "OldVideo001", links: { spotify: "https://open.spotify.com/track/1234567890123456789012" },
+  reviewVersion: "a".repeat(32), animeTitle: "Anime", duration: 195,
+};
+
+test("report URLs identify the chosen recording even if the radio advances", () => {
+  assert.equal(reportRoute(track), "/requests?tab=reports&track=track-A");
+  assert.equal(reportRoute({ ...track, alternatePlayback: true }), "/requests?tab=reports&track=track-A&played=OldVideo001");
+  assert.equal(reportRoute(null), "/requests?tab=reports");
+});
+
+test("report form submits only changed fields and preserves multiple performers", () => {
+  const initial = currentFields(track);
+  assert.equal(initial.artist, "One, Two");
+  assert.equal(initial.youtubeMusic, "https://music.youtube.com/watch?v=OldVideo001");
+  assert.deepEqual(reportChanges(track, { ...initial, youtubeMusic: "", title: " Song " }), {});
+  assert.deepEqual(reportChanges(track, { ...initial, artist: " Other ", typeNumber: "2" }),
+    { artist: "Other", typeNumber: "2" });
+});
+
+// Minimal DOM for exercising the real form callbacks without starting a browser.
+class Element {
+  children = [];
+  style = {};
+  listeners = {};
+  value = "";
+  constructor(tag) { this.tag = tag; }
+  setAttribute(key, value) { this[key] = value; }
+  appendChild(el) { this.children.push(el); }
+  append(...els) { this.children.push(...els); }
+  replaceChildren(...els) { this.children = els; }
+  addEventListener(key, fn) { this.listeners[key] = fn; }
+  showModal() { this.open = true; }
+  close() { this.open = false; }
+  find(test) {
+    if (test(this)) return this;
+    for (const child of this.children) {
+      const hit = child.find?.(test);
+      if (hit) return hit;
+    }
+  }
+}
+
+function setupDom(t) {
+  const oldFetch = globalThis.fetch;
+  const oldRadio = store.radio.current;
+  const oldAdmin = store.session.isAdmin;
+  const oldUser = store.session.user;
+  t.after(() => {
+    globalThis.fetch = oldFetch;
+    store.radio.current = oldRadio;
+    store.session.isAdmin = oldAdmin;
+    store.session.user = oldUser;
+    delete globalThis.Node;
+    delete globalThis.document;
+    delete globalThis.HTMLDialogElement;
+  });
+  globalThis.Node = Element;
+  globalThis.HTMLDialogElement = Element;
+  globalThis.document = {
+    body: new Element("body"),
+    createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag),
+    createTextNode: text => new Element(text), getElementById: () => null,
+  };
+}
+
+test("complaint stays attached to the selected song and shows the listener's status", async (t) => {
+  setupDom(t);
+  let posted;
+  globalThis.fetch = async (url, options) => {
+    if (url === "/api/tracks/track-A/review") return Response.json({ track });
+    if (url === "/api/track-reviews") return Response.json({ items: [{ track, reports: [
+      { id: "1", status: "pending", changes: {}, note: "Wrong song", createdAt: new Date().toISOString() },
+    ] }] });
+    posted = { url, method: options.method, body: JSON.parse(options.body) };
+    return Response.json({ ok: true });
+  };
+  const { grid, selectTrack } = createTrackReports(() => {});
+  await selectTrack(track.id);
+  assert.equal(grid.find(el => el.id === "report-title").value, "Song");
+  assert.equal(grid.find(el => el.id === "report-artist").value, "One, Two");
+  store.radio.current = { id: "track-B" };
+  grid.find(el => el.id === "report-note").value = "Wrong song";
+  await grid.find(el => el.tag === "form").listeners.submit({ preventDefault() {} });
+  assert.deepEqual(posted, { url: "/api/tracks/track-A/reports", method: "POST",
+    body: { version: track.reviewVersion, note: "Wrong song", playedVideoId: null } });
+  assert.ok(grid.find(el => el.tag === "На розгляді"));
+  const [verify, report] = createTrackReviewButtons({ ...track, verified: true });
+  assert.equal(verify.title, "Верифіковано адміністратором");
+  assert.equal(report.title, "Поскаржитися на трек");
+});
+
+test("only explicit yes or no submits a listener vote for the displayed recording", async (t) => {
+  setupDom(t);
+  const votes = [];
+  globalThis.fetch = async (url, options) => {
+    if (url.endsWith("/review")) return Response.json({ track, myVote: false });
+    votes.push([url, options.method, JSON.parse(options.body)]);
+    return Response.json({ ok: true });
+  };
+  const [verify] = createTrackReviewButtons(track);
+  await verify.listeners.click();
+  const dialog = document.body.children[0];
+  assert.ok(dialog.open);
+  dialog.close();
+  assert.equal(votes.length, 0);
+  for (const label of ["Так, це він", "Ні, інший трек"]) {
+    await verify.listeners.click();
+    const button = document.body.children.at(-1).find(el =>
+      el.tag === "button" && el.children.some(child => child.tag === label));
+    await button.listeners.click();
+  }
+  assert.deepEqual(votes, [true, false].map(correct =>
+    ["/api/tracks/track-A/vote", "PUT", { version: track.reviewVersion, correct }]));
+});
+
+test("report history distinguishes paid corrections from handled comments", async (t) => {
+  setupDom(t);
+  const row = { status: "approved", changes: {}, createdAt: new Date().toISOString() };
+  let rewarded = false;
+  globalThis.fetch = async () => Response.json({ items: [
+    { track, reports: [{ ...row, rewarded, changes: rewarded ? { title: "Correct" } : {} }] },
+  ] });
+  const { grid, refresh } = createTrackReports(() => {});
+  await refresh();
+  assert.ok(grid.find(el => el.textContent?.includes("Увійдіть перед надсиланням")));
+  store.session.user = { id: "listener" };
+  await refresh();
+  assert.ok(grid.find(el => el.textContent?.includes("Отримайте 1 пелюстку")));
+  assert.equal(grid.find(el => el.tag === "+1 пелюстка"), undefined);
+  rewarded = true;
+  await refresh();
+  assert.ok(grid.find(el => el.tag === "+1 пелюстка"));
+});
+
+test("admin verification skips the question and updates only the matching player", async (t) => {
+  setupDom(t);
+  store.session.isAdmin = true;
+  store.radio.current = { ...track };
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    if (url.includes("/catalog")) return Response.json(store.catalog);
+    calls.push([url, options.method, JSON.parse(options.body)]);
+    return Response.json({ ok: true });
+  };
+  const [verify] = createTrackReviewButtons(store.radio.current, true);
+  await verify.listeners.click();
+  assert.equal(document.body.children.length, 0);
+  assert.equal(store.radio.current.verified, true);
+  assert.deepEqual(calls, [["/api/tracks/track-A/verify", "POST", { version: track.reviewVersion }]]);
+});

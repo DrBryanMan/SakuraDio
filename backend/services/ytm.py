@@ -32,6 +32,11 @@ STREAM_CACHE_MAX = 300
 ALBUM_CACHE_TTL_SEC = 15 * 60
 VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 ALBUM_BROWSE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
+CHANNEL_ID_RE = re.compile(r"^UC[A-Za-z0-9_-]{18,40}$")
+HANDLE_RE = re.compile(r"^@[A-Za-z0-9._-]{2,64}$")
+_YT_CANONICAL_CHANNEL_RE = re.compile(
+    r'(?:youtube\.com/channel/|itemprop="identifier"\s+content=|"externalId"\s*:\s*")(?P<cid>UC[A-Za-z0-9_-]{18,40})'
+)
 
 _NOISE_BRACKETS_RE = re.compile(
     r"[\(\[\{]\s*(?:official\s*(?:music\s*)?(?:video|audio|lyric\s*video|visualizer|mv)|"
@@ -342,6 +347,50 @@ def extract_video_id(raw: str | None) -> str | None:
 
 def ytm_watch_url(video_id: str) -> str:
     return f"https://music.youtube.com/watch?v={video_id}"
+
+
+def ytm_channel_url(channel_id: str) -> str:
+    return f"https://music.youtube.com/channel/{channel_id}"
+
+
+def extract_ytm_channel_id(raw: str | None) -> str | None:
+    """Parse a YouTube/YouTube Music artist channel ID (`UC...`) from a URL or bare ID."""
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    if CHANNEL_ID_RE.match(cleaned):
+        return cleaned
+    try:
+        parsed = urlparse(cleaned)
+        host = (parsed.hostname or "").lower()
+        if host.endswith("youtube.com"):
+            parts = [p for p in parsed.path.split("/") if p]
+            if len(parts) >= 2 and parts[0] in {"channel", "browse"}:
+                candidate = parts[1].strip()
+                if CHANNEL_ID_RE.match(candidate):
+                    return candidate
+    except Exception:
+        return None
+    return None
+
+
+def extract_ytm_handle(raw: str | None) -> str | None:
+    """Parse a YouTube `@handle` from a URL or bare handle string."""
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    if HANDLE_RE.match(cleaned):
+        return cleaned
+    try:
+        parsed = urlparse(cleaned)
+        host = (parsed.hostname or "").lower()
+        if host.endswith("youtube.com"):
+            parts = [p for p in parsed.path.split("/") if p]
+            if parts and HANDLE_RE.match(parts[0]):
+                return parts[0]
+    except Exception:
+        return None
+    return None
 
 
 def _upgrade_thumb(thumbnails: list[dict[str, Any]] | None) -> str | None:
@@ -787,6 +836,215 @@ class YTMService:
             "duration": entry.get("duration"),
         }
 
+    @staticmethod
+    def _build_artist_metadata_from_detail(
+        browse_id: str,
+        detail: dict[str, Any] | None,
+        *,
+        fallback_photo: str | None = None,
+    ) -> dict[str, Any]:
+        photo = fallback_photo
+        banner: str | None = None
+        bio: str | None = None
+        subscribers: str | None = None
+        name: str | None = None
+        ytm_channel_id = browse_id
+
+        if isinstance(detail, dict):
+            banner = _pick_wide_banner_thumb(detail.get("thumbnails"))
+            if not photo:
+                photo = _upgrade_thumb(detail.get("thumbnails"))
+            raw_name = str(detail.get("name") or "").strip()
+            name = raw_name[:200] if raw_name else None
+            raw_desc = str(detail.get("description") or "").strip()
+            bio = raw_desc[:2500] if raw_desc else None
+            raw_subs = str(detail.get("subscribers") or "").strip()
+            subscribers = raw_subs[:40] if raw_subs else None
+            if detail.get("channelId"):
+                cand_cid = str(detail["channelId"]).strip()[:64]
+                if CHANNEL_ID_RE.match(cand_cid):
+                    ytm_channel_id = cand_cid
+
+        return {
+            "name": name,
+            "photo": photo,
+            "banner": banner,
+            "bio": bio,
+            "subscribers": subscribers,
+            "ytmChannelId": ytm_channel_id,
+            "linkYoutubeMusic": ytm_channel_url(ytm_channel_id),
+        }
+
+    def _fetch_artist_metadata_by_channel_sync(self, channel_id: str) -> dict[str, Any] | None:
+        cid = extract_ytm_channel_id(channel_id)
+        if not cid:
+            return None
+        try:
+            detail = self._get_ytm().get_artist(cid)
+        except Exception as exc:
+            logger.warning("YTMusic get_artist failed for %s: %s", cid, exc)
+            return None
+        if not isinstance(detail, dict) or not (detail.get("name") or detail.get("channelId") or detail.get("thumbnails")):
+            return None
+        return self._build_artist_metadata_from_detail(cid, detail)
+
+    async def fetch_artist_metadata_by_channel(self, channel_id: str) -> dict[str, Any] | None:
+        return await asyncio.to_thread(self._fetch_artist_metadata_by_channel_sync, channel_id)
+
+    async def resolve_artist_channel_id(self, raw: str | None) -> str | None:
+        """Resolve a YTM/YT channel URL, bare `UC...` ID, or `@handle` into a `UC...` channel ID."""
+        direct = extract_ytm_channel_id(raw)
+        if direct:
+            return direct
+        handle = extract_ytm_handle(raw)
+        if not handle:
+            return None
+        url = f"https://www.youtube.com/{handle}"
+        try:
+            async with httpx.AsyncClient(
+                timeout=10.0,
+                follow_redirects=True,
+                headers={
+                    "User-Agent": (
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+                    ),
+                    "Accept-Language": "en-US,en;q=0.9",
+                },
+                cookies={"SOCS": "CAI"},
+            ) as client:
+                resp = await client.get(url)
+                if resp.status_code != 200:
+                    return None
+                match = _YT_CANONICAL_CHANNEL_RE.search(resp.text)
+                if match:
+                    return match.group("cid")
+        except Exception as exc:
+            logger.warning("Failed to resolve YouTube handle %s: %s", handle, exc)
+        return None
+
+    def _search_artists_sync(self, query_str: str, limit: int = 10) -> list[dict[str, Any]]:
+        cleaned = str(query_str or "").strip()
+        if not cleaned:
+            return []
+        safe_limit = max(1, min(int(limit or 10), 20))
+        try:
+            results = self._get_ytm().search(cleaned, filter="artists", limit=safe_limit) or []
+        except Exception as exc:
+            logger.warning("YTMusic artist search failed for %r: %s", cleaned, exc)
+            return []
+
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for res in results:
+            if not isinstance(res, dict):
+                continue
+            bid = str(res.get("browseId") or "").strip()
+            if not bid or not CHANNEL_ID_RE.match(bid) or bid in seen:
+                continue
+            name = str(res.get("artist") or res.get("name") or "").strip()
+            if not name:
+                continue
+            seen.add(bid)
+            subs_raw = str(res.get("subscribers") or "").strip()
+            out.append(
+                {
+                    "channelId": bid,
+                    "name": name,
+                    "photo": _upgrade_thumb(res.get("thumbnails")),
+                    "subscribers": subs_raw[:40] if subs_raw else None,
+                    "url": ytm_channel_url(bid),
+                    "source": "search",
+                }
+            )
+        return out
+
+    async def search_artists(self, query_str: str, limit: int = 10) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(self._search_artists_sync, query_str, limit)
+
+    def _detect_artist_channels_from_tracks_sync(
+        self,
+        video_ids: list[str],
+        *,
+        expected_name: str = "",
+        expected_alias: str | None = None,
+    ) -> list[dict[str, Any]]:
+        ytm = self._get_ytm()
+        queries = [str(x).strip() for x in (expected_name, expected_alias) if str(x or "").strip()]
+        counts: dict[str, int] = {}
+        matched_counts: dict[str, int] = {}
+        names_by_cid: dict[str, str] = {}
+
+        unique_vids: list[str] = []
+        for vid in video_ids:
+            v = str(vid or "").strip()
+            if v and VIDEO_ID_RE.match(v) and v not in unique_vids:
+                unique_vids.append(v)
+            if len(unique_vids) >= 3:
+                break
+
+        for vid in unique_vids:
+            try:
+                wp = ytm.get_watch_playlist(videoId=vid, limit=1) or {}
+            except Exception as exc:
+                logger.debug("YTMusic get_watch_playlist failed for %s: %s", vid, exc)
+                continue
+            tracks = wp.get("tracks") or []
+            if not tracks or not isinstance(tracks[0], dict):
+                continue
+            for art in tracks[0].get("artists") or []:
+                if not isinstance(art, dict):
+                    continue
+                cid = str(art.get("id") or "").strip()
+                aname = str(art.get("name") or "").strip()
+                if not cid or not CHANNEL_ID_RE.match(cid):
+                    continue
+                counts[cid] = counts.get(cid, 0) + 1
+                if aname and cid not in names_by_cid:
+                    names_by_cid[cid] = aname
+                if queries and aname and person_names_match(queries, [aname]):
+                    matched_counts[cid] = matched_counts.get(cid, 0) + 1
+
+        ranked_cids = sorted(
+            counts.keys(),
+            key=lambda c: (matched_counts.get(c, 0), counts[c]),
+            reverse=True,
+        )
+        # If we have name-matched channels, prioritize those; otherwise take top 2
+        if matched_counts:
+            ranked_cids = [c for c in ranked_cids if matched_counts.get(c, 0) > 0][:2]
+        else:
+            ranked_cids = ranked_cids[:2]
+
+        out: list[dict[str, Any]] = []
+        for cid in ranked_cids:
+            meta = self._fetch_artist_metadata_by_channel_sync(cid)
+            out.append(
+                {
+                    "channelId": (meta or {}).get("ytmChannelId") or cid,
+                    "name": (meta or {}).get("name") or names_by_cid.get(cid) or expected_name or cid,
+                    "photo": (meta or {}).get("photo"),
+                    "subscribers": (meta or {}).get("subscribers"),
+                    "url": (meta or {}).get("linkYoutubeMusic") or ytm_channel_url(cid),
+                    "source": "tracks",
+                }
+            )
+        return out
+
+    async def detect_artist_channels_from_tracks(
+        self,
+        video_ids: list[str],
+        *,
+        expected_name: str = "",
+        expected_alias: str | None = None,
+    ) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(
+            self._detect_artist_channels_from_tracks_sync,
+            video_ids,
+            expected_name=expected_name,
+            expected_alias=expected_alias,
+        )
+
     def _fetch_artist_metadata_sync(self, name: str, alias: str | None = None) -> dict[str, Any] | None:
         queries: list[str] = []
         for cand in (name, alias):
@@ -818,35 +1076,16 @@ class YTMService:
             return None
 
         browse_id = str(matched_item["browseId"]).strip()
-        photo = _upgrade_thumb(matched_item.get("thumbnails"))
-        banner: str | None = None
-        bio: str | None = None
-        subscribers: str | None = None
-        ytm_channel_id = browse_id
-
+        fallback_photo = _upgrade_thumb(matched_item.get("thumbnails"))
+        detail: dict[str, Any] | None = None
         try:
-            detail = ytm.get_artist(browse_id)
-            if isinstance(detail, dict):
-                banner = _pick_wide_banner_thumb(detail.get("thumbnails"))
-                if not photo:
-                    photo = _upgrade_thumb(detail.get("thumbnails"))
-                raw_desc = str(detail.get("description") or "").strip()
-                bio = raw_desc[:2500] if raw_desc else None
-                raw_subs = str(detail.get("subscribers") or "").strip()
-                subscribers = raw_subs[:40] if raw_subs else None
-                if detail.get("channelId"):
-                    ytm_channel_id = str(detail["channelId"]).strip()[:64]
+            raw_detail = ytm.get_artist(browse_id)
+            if isinstance(raw_detail, dict):
+                detail = raw_detail
         except Exception as exc:
             logger.warning("YTMusic get_artist failed for %s (%r): %s", browse_id, queries[0], exc)
 
-        return {
-            "photo": photo,
-            "banner": banner,
-            "bio": bio,
-            "subscribers": subscribers,
-            "ytmChannelId": ytm_channel_id,
-            "linkYoutubeMusic": f"https://music.youtube.com/channel/{browse_id}",
-        }
+        return self._build_artist_metadata_from_detail(browse_id, detail, fallback_photo=fallback_photo)
 
     async def fetch_artist_metadata(self, name: str, *, alias: str | None = None) -> dict[str, Any] | None:
         return await asyncio.to_thread(self._fetch_artist_metadata_sync, name, alias)

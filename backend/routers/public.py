@@ -13,13 +13,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import settings
 from backend.db.database import get_session
-from backend.db.models import Anime, User
+from backend.db.models import Anime, Artist, TrackReviewVote, User
 from backend.schemas.api import (
     AnimeProposalCreateRequest,
     GuestNickUpdateRequest,
     ProposalVoteRequest,
+    TrackReportRequest,
+    TrackVoteRequest,
 )
-from backend.services.catalog import load_full_catalog, normalize_name
+from backend.services import track_reviews
+from backend.services.catalog import load_full_catalog, normalize_name, serialize_track
 from backend.services.chat import load_registered_mention_users
 from backend.services.guests import (
     GuestNickError,
@@ -218,6 +221,7 @@ async def update_guest_nick_endpoint(
 
 
 _catalog_cache_key: tuple[int, int, int] | None = None
+_catalog_rows: dict[str, dict[str, bytes]] = {}
 _catalog_cache_bytes: bytes | None = None
 _catalog_http_rev: int = 0
 
@@ -235,49 +239,75 @@ _catalog_lock = asyncio.Lock()
 
 
 async def _catalog_snapshot(session):
-    global _catalog_cache_key, _catalog_cache_bytes
+    global _catalog_cache_key, _catalog_cache_bytes, _catalog_rows
     async with _catalog_lock:
         version = int(radio_engine.catalog_version)
         key = (id(session.bind), version, _catalog_http_rev)
-        if _catalog_cache_key != key or _catalog_cache_bytes is None:
-            data = await load_full_catalog(session)
-            raw = json.dumps({"catalogVersion": version, **data}, ensure_ascii=False, separators=(",", ":")).encode()
-            # Keep only row fingerprints for old versions. Order also matters after renames.
-            _catalog_versions[(key[0], version)] = {
-                group: {row["id"]: hash(json.dumps(row, ensure_ascii=False)) for row in rows}
-                for group, rows in data.items()
+        if _catalog_cache_key != key:
+            edits = None
+            if _catalog_cache_key and _catalog_cache_key[0] == key[0]:
+                edits = radio_engine.catalog_edits_since(_catalog_cache_key[1])
+            if edits is None:
+                data = await load_full_catalog(session)
+                rows = {group: {} for group in data}
+            else:
+                track_ids, artist_ids = edits
+                data = await load_full_catalog(session, track_ids=track_ids, artist_ids=artist_ids)
+                rows = {group: entries.copy() for group, entries in _catalog_rows.items()}
+            # Keep each row encoded once. A delta never needs to parse the entire catalog.
+            for group, items in data.items():
+                for item in items:
+                    rows[group][item["id"]] = json.dumps(
+                        item, ensure_ascii=False, separators=(",", ":")
+                    ).encode()
+            if edits and len(rows["artists"]) != len(_catalog_rows["artists"]):
+                # New artists must follow the same order as the full SQL query.
+                ordered = await session.scalars(select(Artist.id).order_by(Artist.name.asc()))
+                rows["artists"] = {aid: rows["artists"][aid] for aid in ordered if aid in rows["artists"]}
+            _catalog_versions[key[:2]] = {
+                group: {rid: hash(encoded) for rid, encoded in entries.items()}
+                for group, entries in rows.items()
             }
             while len(_catalog_versions) > 8:
                 _catalog_versions.popitem(last=False)
-            _catalog_cache_key, _catalog_cache_bytes = key, raw
-        return key, _catalog_cache_bytes
+            _catalog_rows = rows
+            _catalog_cache_key, _catalog_cache_bytes = key, None
+        return key, _catalog_rows
+
+
+def _catalog_body(version: int) -> bytes:
+    global _catalog_cache_bytes
+    if _catalog_cache_bytes is None:
+        sections = [b'"catalogVersion":' + str(version).encode()]
+        for group, entries in _catalog_rows.items():
+            sections.append(json.dumps(group).encode() + b':[' + b','.join(entries.values()) + b']')
+        _catalog_cache_bytes = b'{' + b','.join(sections) + b'}'
+    return _catalog_cache_bytes
 
 
 @router.get("/catalog")
 async def get_catalog(request: Request, session: AsyncSession = Depends(get_session)) -> Response:
-    key, raw = await _catalog_snapshot(session)
+    key, _ = await _catalog_snapshot(session)
     etag = f'W/"catalog-{key[1]}-{key[2]}"'
     headers = {"ETag": etag, "Cache-Control": "no-cache"}
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers=headers)
-    return Response(content=raw, media_type="application/json", headers=headers)
+    return Response(content=_catalog_body(key[1]), media_type="application/json", headers=headers)
 
 
 @router.get("/catalog/changes")
 async def catalog_changes(since: int, session: AsyncSession = Depends(get_session)):
-    key, raw = await _catalog_snapshot(session)
+    key, encoded = await _catalog_snapshot(session)
     old = _catalog_versions.get((key[0], since))
     if old is None:
-        return Response(content=raw, media_type="application/json")
+        return Response(content=_catalog_body(key[1]), media_type="application/json")
     current = _catalog_versions[key[:2]]
     changes = {}
-    data = None
     for group, rows in current.items():
         before = old[group]
         if before == rows and list(before) == list(rows):
             continue
-        data = data or json.loads(raw)
-        changes[group] = dict(updated=[row for row in data[group] if before.get(row["id"]) != rows[row["id"]]],
+        changes[group] = dict(updated=[json.loads(encoded[group][rid]) for rid in rows if before.get(rid) != rows[rid]],
                               deleted=list(before.keys() - rows.keys()),
                               order=list(rows) if list(before) != list(rows) else None)
     return {"catalogVersion": key[1], "base": since, "changes": changes}
@@ -513,6 +543,39 @@ async def search_youtube_music(
         return {"items": []}
     items = await ytm_service.search(q.strip(), search_filter=filter, limit=limit)
     return {"items": items}
+
+
+@router.get("/track-reviews")
+async def track_review_list(request: Request, response: Response, session: AsyncSession = Depends(get_session)) -> dict:
+    response.headers["Cache-Control"] = "private, no-store"
+    actor = track_reviews.listener_key(request)
+    return {"items": await track_reviews.list_reviews(session, actor)}
+
+
+@router.get("/tracks/{track_id}/review")
+async def track_review(track_id: str, request: Request, response: Response,
+                       session: AsyncSession = Depends(get_session)) -> dict:
+    response.headers["Cache-Control"] = "private, no-store"
+    actor = track_reviews.listener_key(request)
+    data = serialize_track(await track_reviews.review_track(session, track_id))
+    vote = await session.get(TrackReviewVote, (track_id, actor))
+    return {"track": data, "myVote": vote.correct if vote and vote.version == data["reviewVersion"] else None}
+
+
+@router.put("/tracks/{track_id}/vote")
+async def track_vote(track_id: str, body: TrackVoteRequest, request: Request,
+                     session: AsyncSession = Depends(get_session)) -> dict:
+    rate_limiter.enforce(f"track_vote:{get_client_ip(request)}", limit=30, window_seconds=60)
+    await track_reviews.vote(session, track_id, track_reviews.listener_key(request), body)
+    return {"ok": True}
+
+
+@router.post("/tracks/{track_id}/reports", status_code=201)
+async def report_track(track_id: str, body: TrackReportRequest, request: Request,
+                       session: AsyncSession = Depends(get_session)) -> dict:
+    rate_limiter.enforce(f"track_report:{get_client_ip(request)}", limit=8, window_seconds=300)
+    await track_reviews.submit_report(session, track_id, track_reviews.listener_key(request), body)
+    return {"ok": True}
 
 
 @router.get("/proposals")

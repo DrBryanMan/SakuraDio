@@ -13,6 +13,8 @@ __pycache__/
 !.env.example
 
 # Runtime data (БД, медіа, секрети сесій)
+storage/ytm_audit_state.json
+storage/ytm_audit_verified.json
 sakuradio.db
 .session_secret
 *.db

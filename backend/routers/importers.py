@@ -7,16 +7,24 @@ import logging
 import json
 from pydantic import BaseModel, Field
 import math
+from pathlib import Path
 import time
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from backend.db.database import get_session
-from backend.services.import_jobs import describe, enqueue
+from backend.services.import_jobs import (
+    describe,
+    enqueue,
+    flush_job_progress,
+    get_cached_job,
+    invalidate_job_cache,
+)
 from backend.db.models import ImportJob, Anime, IgnoredAnime, IgnoredTrack, Track, TrackArtist
 from backend.schemas.api import (
     IgnoreAnimeBatchRequest,
@@ -52,13 +60,17 @@ from backend.services.catalog import (
     upsert_ignored_anime,
 )
 from backend.services.hikka import (
+    HTTP_HEADERS as HIKKA_HTTP_HEADERS,
     enrich_hikka_raw_items,
+    enrich_hikka_raw_items as _default_enrich_hikka_raw_items,
     fetch_hikka_anime,
     fetch_hikka_raw_page,
+    fetch_hikka_raw_page as _default_fetch_hikka_raw_page,
     normalize_hikka_anime,
     fetch_hikka_anime_detail,
     fetch_hikka_franchise,
 )
+from backend.services.ost_index import compact_raw_hikka_item, ost_overview_cache
 from backend.services.radio import radio_engine
 from backend.services.security import require_admin
 from backend.services.ytm import extract_video_id, ytm_service, ytm_watch_url
@@ -500,11 +512,14 @@ async def import_ost_album_tracks(
 _VALID_OVERVIEW_STATUSES = {"all", "not_added", "added", "ignored", "ignored_tracks"}
 _VALID_OVERVIEW_SORTS = {"popular", "score", "newest", "title"}
 _TYPE_SORT_ORDER = {"OP": 0, "ED": 1, "OST": 2}
-# Raw Hikka index (cheap list pages, no per-title detail) used to paginate the "not added" tab exactly
+# Raw Hikka index (cheap list pages, persisted 24h on disk) + persistent OST status cache
 _OVERVIEW_RAW_PAGE_SIZE = 100
-_OVERVIEW_INDEX_TTL_SEC = 1800
+_OVERVIEW_INDEX_TTL_SEC = 24 * 3600
 _OVERVIEW_SCAN_CONCURRENCY = 4
+_OVERVIEW_OST_SCAN_BATCH = 200
 _overview_indexes: dict[str, dict[str, Any]] = {}
+_overview_indexes_path: Path | None = None
+_prefetch_tasks: set[asyncio.Task[None]] = set()
 
 
 class _HikkaIndexLogFilter(logging.Filter):
@@ -539,6 +554,16 @@ def _report_overview_index_progress(entry: dict[str, Any]) -> None:
 
 
 def _get_overview_index(filters: dict[str, Any]) -> dict[str, Any]:
+    global _overview_indexes_path
+    ost_overview_cache.ensure_loaded()
+    cur_path = ost_overview_cache.cache_path()
+    if _overview_indexes_path != cur_path:
+        for old_entry in list(_overview_indexes.values()):
+            old_task = old_entry.get("task")
+            if old_task and not old_task.done():
+                old_task.cancel()
+        _overview_indexes.clear()
+        _overview_indexes_path = cur_path
     key = repr(sorted(filters.items()))
     now = time.monotonic()
     for k in [
@@ -551,12 +576,18 @@ def _get_overview_index(filters: dict[str, Any]) -> dict[str, Any]:
         del _overview_indexes[k]
     entry = _overview_indexes.get(key)
     if entry is None:
+        persisted = ost_overview_cache.get_persisted_index(key)
         entry = {
+            "key": key,
             "ts": now,
+            "wallTs": float(persisted["ts"]) if persisted else time.time(),
             "filters": filters,
-            "pages": {},  # raw page number -> list of lite entries
-            "rawPages": None,
-            "rawTotal": 0,
+            "pages": dict(persisted["pages"]) if persisted else {},
+            "rawPages": int(persisted["rawPages"]) if persisted else None,
+            "rawTotal": int(persisted["rawTotal"]) if persisted else 0,
+            "ostScanDone": 0,
+            "ostScanTotal": 0,
+            "ostScanning": False,
             "lock": asyncio.Lock(),
             "task": None,
         }
@@ -580,7 +611,11 @@ def _iter_overview_index(entry: dict[str, Any]):
         yield from entry["pages"][p]
 
 
-async def _fetch_overview_index_chunk(entry: dict[str, Any]) -> None:
+async def _fetch_overview_index_chunk(
+    entry: dict[str, Any],
+    *,
+    client: httpx.AsyncClient | None = None,
+) -> None:
     """Fetch the next batch of missing raw pages (caller must hold entry lock)."""
     if entry["rawPages"] is None:
         targets = [1]
@@ -593,18 +628,24 @@ async def _fetch_overview_index_chunk(entry: dict[str, Any]) -> None:
     if not targets:
         return
 
+    use_client = client is not None and fetch_hikka_raw_page is _default_fetch_hikka_raw_page
+
     async def _one(p: int) -> None:
-        res = await fetch_hikka_raw_page(page=p, page_size=_OVERVIEW_RAW_PAGE_SIZE, **entry["filters"])
+        kwargs: dict[str, Any] = dict(page=p, page_size=_OVERVIEW_RAW_PAGE_SIZE, **entry["filters"])
+        if use_client:
+            kwargs["client"] = client
+        res = await fetch_hikka_raw_page(**kwargs)
         lites = []
         for raw in res["items"]:
-            norm = normalize_hikka_anime(raw)
+            compact = compact_raw_hikka_item(raw)
+            norm = normalize_hikka_anime(compact)
             lites.append(
                 {
                     "malId": norm.get("malId"),
                     "hikkaSlug": norm.get("hikkaSlug"),
                     "title": norm.get("title"),
-                    "mediaType": (raw.get("media_type") or "").strip().lower(),
-                    "raw": raw,
+                    "mediaType": (compact.get("media_type") or "").strip().lower(),
+                    "raw": compact,
                 }
             )
         entry["pages"][p] = lites
@@ -613,22 +654,228 @@ async def _fetch_overview_index_chunk(entry: dict[str, Any]) -> None:
         _report_overview_index_progress(entry)
 
     await asyncio.gather(*(_one(p) for p in targets))
+    if _overview_index_complete(entry) or len(entry["pages"]) % 40 == 0:
+        ost_overview_cache.put_persisted_index(entry["key"], entry)
+        ost_overview_cache.schedule_save()
+
+
+async def _call_enrich_raw_items(
+    raw_list: list[dict[str, Any]],
+    *,
+    client: httpx.AsyncClient | None = None,
+    fast_ost_filter: bool = False,
+) -> list[dict[str, Any]]:
+    if enrich_hikka_raw_items is _default_enrich_hikka_raw_items:
+        return await enrich_hikka_raw_items(raw_list, client=client, fast_ost_filter=fast_ost_filter)
+    return await enrich_hikka_raw_items(raw_list)
+
+
+def _lite_known_has_ost(lite: dict[str, Any]) -> bool | None:
+    val = lite.get("hasOst")
+    if isinstance(val, bool):
+        return val
+    cached = ost_overview_cache.get_theme_entry(lite.get("hikkaSlug"), lite.get("malId"))
+    if cached is not None:
+        has_ost = bool(cached.get("hasOst"))
+        lite["hasOst"] = has_ost
+        return has_ost
+    return None
+
+
+async def _enrich_lites_cached(
+    batch_lites: list[dict[str, Any]],
+    *,
+    fast_ost_filter: bool = False,
+    require_detail: bool = False,
+    client: httpx.AsyncClient | None = None,
+) -> list[dict[str, Any]]:
+    """Return enriched entries for `batch_lites`, reading from persistent disk cache and only fetching misses."""
+    if not batch_lites:
+        return []
+    results: list[dict[str, Any] | None] = [None] * len(batch_lites)
+    miss_indices: list[int] = []
+    miss_raws: list[dict[str, Any]] = []
+
+    for idx, lite in enumerate(batch_lites):
+        cached = ost_overview_cache.get_theme_entry(lite.get("hikkaSlug"), lite.get("malId"))
+        if cached is not None and (not require_detail or cached.get("detailChecked") or not cached.get("hasOst")):
+            lite["hasOst"] = bool(cached.get("hasOst"))
+            results[idx] = ost_overview_cache.build_entry_from_cached(lite, cached)
+        else:
+            miss_indices.append(idx)
+            miss_raws.append(lite["raw"])
+
+    if miss_raws:
+        effective_fast = bool(
+            fast_ost_filter
+            and not require_detail
+            and enrich_hikka_raw_items is _default_enrich_hikka_raw_items
+        )
+        fetched = await _call_enrich_raw_items(
+            miss_raws,
+            client=client,
+            fast_ost_filter=effective_fast,
+        )
+        for idx, item in zip(miss_indices, fetched):
+            lite = batch_lites[idx]
+            has_ost = int(item.get("themesCount") or 0) > 0
+            lite["hasOst"] = has_ost
+            ost_overview_cache.put_enriched_item(item, detail_checked=not effective_fast)
+            results[idx] = item
+        ost_overview_cache.schedule_save()
+
+    return [r for r in results if r is not None]
+
+
+def _build_index_status(entry: dict[str, Any] | None = None) -> dict[str, Any]:
+    cache_stats = ost_overview_cache.stats()
+    if entry is None:
+        return {
+            "phase": "idle",
+            "scanning": False,
+            "rawPagesDone": 0,
+            "rawPagesTotal": 0,
+            "ostScanDone": 0,
+            "ostScanTotal": 0,
+            **cache_stats,
+        }
+    raw_total = int(entry.get("rawPages") or 0)
+    raw_done = min(len(entry["pages"]), raw_total) if raw_total else len(entry["pages"])
+    list_complete = _overview_index_complete(entry)
+    task = entry.get("task")
+    task_running = bool(task and not task.done())
+    ost_scanning = bool(entry.get("ostScanning") and task_running)
+    if not list_complete and task_running:
+        phase = "list"
+    elif ost_scanning:
+        phase = "ost"
+    elif list_complete:
+        phase = "ready"
+    else:
+        phase = "partial"
+    return {
+        "phase": phase,
+        "scanning": task_running,
+        "rawPagesDone": raw_done,
+        "rawPagesTotal": raw_total,
+        "ostScanDone": int(entry.get("ostScanDone") or 0),
+        "ostScanTotal": int(entry.get("ostScanTotal") or 0),
+        "ageSeconds": max(0, int(time.time() - float(entry.get("wallTs") or time.time()))),
+        **cache_stats,
+    }
 
 
 async def _complete_overview_index(entry: dict[str, Any]) -> None:
+    """Background 2-phase indexer: (1) complete raw Hikka list pages, (2) batch-precheck OSTs via AnisongDB."""
     from backend.services.import_jobs import is_import_active
 
     try:
-        while not _overview_index_complete(entry):
-            if is_import_active():
-                await asyncio.sleep(0.5)
-                continue
-            async with entry["lock"]:
-                await _fetch_overview_index_chunk(entry)
+        async with httpx.AsyncClient(
+            timeout=15.0,
+            headers=HIKKA_HTTP_HEADERS,
+            follow_redirects=True,
+            limits=httpx.Limits(max_connections=16, max_keepalive_connections=10),
+        ) as client:
+            while not _overview_index_complete(entry):
+                if is_import_active():
+                    await asyncio.sleep(0.5)
+                    continue
+                async with entry["lock"]:
+                    await _fetch_overview_index_chunk(entry, client=client)
+
+            ost_overview_cache.put_persisted_index(entry["key"], entry)
+            await ost_overview_cache.flush()
+
+            # Phase 2: batch pre-scan unknown items (200 MAL IDs per AnisongDB request) when using real upstream
+            if enrich_hikka_raw_items is not _default_enrich_hikka_raw_items:
+                return
+
+            unchecked = [
+                lite
+                for lite in _iter_overview_index(entry)
+                if lite.get("mediaType") != "music" and _lite_known_has_ost(lite) is None
+            ]
+            if not unchecked:
+                return
+
+            entry["ostScanning"] = True
+            entry["ostScanTotal"] = len(unchecked)
+            entry["ostScanDone"] = 0
+            last_logged_bucket = -1
+            active = [f"{k}={v}" for k, v in entry["filters"].items() if v]
+            label = ", ".join(active) if active else "без фільтрів"
+
+            for offset in range(0, len(unchecked), _OVERVIEW_OST_SCAN_BATCH):
+                while is_import_active():
+                    await asyncio.sleep(0.6)
+                chunk = unchecked[offset : offset + _OVERVIEW_OST_SCAN_BATCH]
+                await _enrich_lites_cached(chunk, fast_ost_filter=True, client=client)
+                entry["ostScanDone"] = min(len(unchecked), offset + len(chunk))
+                pct = int(entry["ostScanDone"] * 100 / len(unchecked))
+                bucket = 100 if entry["ostScanDone"] >= len(unchecked) else (pct // 20) * 20
+                if bucket > last_logged_bucket:
+                    last_logged_bucket = bucket
+                    logger.info(
+                        "[OST скан AnisongDB] %s: %d/%d тайтлів (%d%%)",
+                        label,
+                        entry["ostScanDone"],
+                        len(unchecked),
+                        pct,
+                    )
+                if entry["ostScanDone"] % 600 == 0:
+                    await ost_overview_cache.flush()
+                await asyncio.sleep(0.05)
+
+            await ost_overview_cache.flush()
     except asyncio.CancelledError:
         raise
     except Exception as exc:
         logger.warning("OST overview background index scan failed: %s", exc)
+    finally:
+        entry["ostScanning"] = False
+
+
+def _schedule_prefetch_lites(lites: list[dict[str, Any]], *, page_size: int = 24) -> None:
+    """Pre-warm the next page of candidates (batch OST check + full Hikka details) in the background."""
+    if not lites or enrich_hikka_raw_items is not _default_enrich_hikka_raw_items:
+        return
+    unchecked = [lt for lt in lites if _lite_known_has_ost(lt) is None][:80]
+
+    def _pick_detail_targets() -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for lt in lites:
+            if _lite_known_has_ost(lt) is not True:
+                continue
+            cached = ost_overview_cache.get_theme_entry(lt.get("hikkaSlug"), lt.get("malId"))
+            if cached is not None and not cached.get("detailChecked"):
+                out.append(lt)
+            if len(out) >= page_size:
+                break
+        return out
+
+    need_detail = _pick_detail_targets()
+    if (not unchecked and not need_detail) or len(_prefetch_tasks) >= 2:
+        return
+
+    async def _job() -> None:
+        try:
+            async with httpx.AsyncClient(
+                timeout=15.0,
+                headers=HIKKA_HTTP_HEADERS,
+                follow_redirects=True,
+                limits=httpx.Limits(max_connections=16, max_keepalive_connections=10),
+            ) as client:
+                if unchecked:
+                    await _enrich_lites_cached(unchecked, fast_ost_filter=True, client=client)
+                detail_targets = _pick_detail_targets()
+                if detail_targets:
+                    await _enrich_lites_cached(detail_targets, require_detail=True, client=client)
+        except Exception as exc:
+            logger.debug("OST overview background prefetch skipped: %s", exc)
+
+    task = asyncio.create_task(_job())
+    _prefetch_tasks.add(task)
+    task.add_done_callback(_prefetch_tasks.discard)
 
 
 def _theme_sort_tuple(th: dict[str, Any]) -> tuple[int, int, str]:
@@ -941,7 +1188,76 @@ async def _annotate_overview_items_with_tracks(
             it["ignoredTracksCount"] = banned_db_cnt + len(matching_rules)
 
 
-def _build_lookup_maps(animes: list[Anime], ignored: list[IgnoredAnime]) -> dict[str, dict[Any, Any]]:
+async def _load_active_import_keys(session: AsyncSession) -> dict[str, set[Any]]:
+    """Collect keys of pending items in queued/running ImportJobs so `not_added` advances immediately."""
+    mal_ids: set[int] = set()
+    slugs: set[str] = set()
+    at_ids: set[int] = set()
+    titles: set[str] = set()
+
+    rows = (
+        await session.execute(
+            select(ImportJob.id, ImportJob.kind, ImportJob.payload, ImportJob.progress).where(
+                ImportJob.state.in_(("queued", "running"))
+            )
+        )
+    ).all()
+    for job_id, kind, raw_payload, raw_progress in rows:
+        cached_job = get_cached_job(job_id)
+        if cached_job is not None:
+            items = cached_job["items"]
+            done_count = len(cached_job["rows"])
+        else:
+            try:
+                payload = json.loads(raw_payload) if raw_payload else {}
+                progress = json.loads(raw_progress) if raw_progress else []
+            except (TypeError, ValueError):
+                continue
+            items = payload.get("items") if isinstance(payload, dict) else None
+            if not isinstance(items, list):
+                continue
+            done_count = len(progress) if isinstance(progress, list) else 0
+        for item in items[done_count:]:
+            if kind == "mal":
+                try:
+                    mal_ids.add(int(item))
+                except (TypeError, ValueError):
+                    pass
+                continue
+            if not isinstance(item, dict):
+                continue
+            mid = item.get("malId")
+            if mid is not None:
+                try:
+                    mal_ids.add(int(mid))
+                except (TypeError, ValueError):
+                    pass
+            slug = str(item.get("hikkaSlug") or "").strip().lower()
+            if slug:
+                slugs.add(slug)
+            at_id = item.get("animethemesId")
+            if at_id is not None:
+                try:
+                    at_ids.add(int(at_id))
+                except (TypeError, ValueError):
+                    pass
+            title = str(item.get("title") or "").strip()
+            if title:
+                titles.add(normalize_name(title))
+
+    return {
+        "mal_ids": mal_ids,
+        "slugs": slugs,
+        "at_ids": at_ids,
+        "titles": titles,
+    }
+
+
+def _build_lookup_maps(
+    animes: list[Anime],
+    ignored: list[IgnoredAnime],
+    active_imports: dict[str, set[Any]] | None = None,
+) -> dict[str, Any]:
     added_by_mal: dict[int, Anime] = {}
     added_by_slug: dict[str, Anime] = {}
     added_by_at: dict[int, Anime] = {}
@@ -979,12 +1295,16 @@ def _build_lookup_maps(animes: list[Anime], ignored: list[IgnoredAnime]) -> dict
         "ign_by_slug": ign_by_slug,
         "ign_by_at": ign_by_at,
         "ign_by_title": ign_by_title,
+        "importing_mal": active_imports["mal_ids"] if active_imports else set(),
+        "importing_slug": active_imports["slugs"] if active_imports else set(),
+        "importing_at": active_imports["at_ids"] if active_imports else set(),
+        "importing_title": active_imports["titles"] if active_imports else set(),
     }
 
 
 def _annotate_overview_item(
     item: dict[str, Any],
-    maps: dict[str, dict[Any, Any]],
+    maps: dict[str, Any],
     track_counts: dict[str, int],
 ) -> dict[str, Any]:
     mal_id = item.get("malId")
@@ -1032,6 +1352,22 @@ def _annotate_overview_item(
             "reason": ignored.reason,
         }
 
+    is_importing = bool(
+        (mal_id is not None and int(mal_id) in maps.get("importing_mal", ()))
+        or (slug and slug in maps.get("importing_slug", ()))
+        or (at_id is not None and int(at_id) in maps.get("importing_at", ()))
+        or (norm_title and norm_title in maps.get("importing_title", ()))
+    )
+    if is_importing:
+        return {
+            **item,
+            "status": "importing",
+            "existingAnimeId": None,
+            "existingTracksCount": 0,
+            "ignoredId": None,
+            "reason": None,
+        }
+
     return {
         **item,
         "status": "not_added",
@@ -1067,7 +1403,8 @@ async def _load_overview_lookup_context(
         "ignored": len(ignored_rows),
         "ignoredTracks": ignored_tracks_count,
     }
-    maps = _build_lookup_maps(animes, ignored_rows)
+    active_imports = await _load_active_import_keys(session)
+    maps = _build_lookup_maps(animes, ignored_rows, active_imports)
     return maps, track_counts, counts
 
 
@@ -1165,6 +1502,7 @@ async def admin_ost_overview(
             "total": total,
             "totalPages": total_pages,
             "counts": counts,
+            "indexStatus": _build_index_status(),
             "source": "catalog",
         }
 
@@ -1220,6 +1558,7 @@ async def admin_ost_overview(
             "total": total,
             "totalPages": total_pages,
             "counts": counts,
+            "indexStatus": _build_index_status(),
             "source": "ignored_tracks",
         }
 
@@ -1277,6 +1616,7 @@ async def admin_ost_overview(
             "total": total,
             "totalPages": total_pages,
             "counts": counts,
+            "indexStatus": _build_index_status(),
             "source": "ignored",
         }
 
@@ -1292,6 +1632,7 @@ async def admin_ost_overview(
     }
     total_exact = True
 
+    index_entry_ref: dict[str, Any] | None = None
     try:
         if norm_status == "all":
             raw_res = await fetch_hikka_raw_page(page=page, page_size=pageSize, **filters)
@@ -1304,78 +1645,119 @@ async def admin_ost_overview(
             total = raw_res["total"]
             total_pages = raw_res["totalPages"]
             safe_page = raw_res["page"]
-            enriched = await enrich_hikka_raw_items(page_raws)
+            lites_all = [
+                {
+                    "malId": normalize_hikka_anime(r).get("malId"),
+                    "hikkaSlug": normalize_hikka_anime(r).get("hikkaSlug"),
+                    "raw": compact_raw_hikka_item(r),
+                }
+                for r in page_raws
+            ]
+            enriched = await _enrich_lites_cached(lites_all, require_detail=True)
             if onlyWithOst:
                 enriched = [it for it in enriched if int(it.get("themesCount") or 0) > 0]
         else:
             entry = _get_overview_index(filters)
+            index_entry_ref = entry
             need = page * pageSize
 
             def _not_added() -> list[dict[str, Any]]:
                 return [
                     lite for lite in _iter_overview_index(entry)
                     if (mediaType or lite.get("mediaType") != "music")
-                    and (not onlyWithOst or lite.get("hasOst") is not False)
+                    and (not onlyWithOst or _lite_known_has_ost(lite) is not False)
                     and _annotate_overview_item(lite, maps, track_counts)["status"] == "not_added"
                 ]
 
-            async with entry["lock"]:
-                filtered = _not_added()
-                while len(filtered) < need and not _overview_index_complete(entry):
-                    await _fetch_overview_index_chunk(entry)
+            async with httpx.AsyncClient(
+                timeout=15.0,
+                headers=HIKKA_HTTP_HEADERS,
+                follow_redirects=True,
+                limits=httpx.Limits(max_connections=16, max_keepalive_connections=10),
+            ) as http_client:
+                async with entry["lock"]:
                     filtered = _not_added()
-
-            est_total = (
-                len(filtered)
-                if _overview_index_complete(entry)
-                else len(filtered) + max(0, entry["rawTotal"] - sum(1 for _ in _iter_overview_index(entry)))
-            )
-            total_pages = max(1, math.ceil(est_total / pageSize))
-            safe_page = min(page, total_pages)
-            start = (safe_page - 1) * pageSize
-
-            enriched = []
-            checked_ids: set[int] = set()
-            batches_done = 0
-            while len(enriched) < pageSize and batches_done < 8:
-                candidates = [lite for lite in filtered[start:] if id(lite) not in checked_ids]
-                if not candidates:
-                    if _overview_index_complete(entry):
-                        break
-                    async with entry["lock"]:
-                        await _fetch_overview_index_chunk(entry)
+                    while len(filtered) < need and not _overview_index_complete(entry):
+                        await _fetch_overview_index_chunk(entry, client=http_client)
                         filtered = _not_added()
+
+                est_total = (
+                    len(filtered)
+                    if _overview_index_complete(entry)
+                    else len(filtered) + max(0, entry["rawTotal"] - sum(1 for _ in _iter_overview_index(entry)))
+                )
+                total_pages = max(1, math.ceil(est_total / pageSize))
+                safe_page = min(page, total_pages)
+                start = (safe_page - 1) * pageSize
+
+                use_fast_filter = bool(
+                    onlyWithOst
+                    and not cleaned_q
+                    and year is None
+                    and enrich_hikka_raw_items is _default_enrich_hikka_raw_items
+                )
+                selected_lites: list[dict[str, Any]] = []
+                enriched = []
+                checked_ids: set[int] = set()
+                batches_done = 0
+                while len(enriched) < pageSize and batches_done < 10:
                     candidates = [lite for lite in filtered[start:] if id(lite) not in checked_ids]
                     if not candidates:
+                        if _overview_index_complete(entry):
+                            break
+                        async with entry["lock"]:
+                            await _fetch_overview_index_chunk(entry, client=http_client)
+                            filtered = _not_added()
+                        candidates = [lite for lite in filtered[start:] if id(lite) not in checked_ids]
+                        if not candidates:
+                            break
+                    remaining = pageSize - len(enriched)
+                    # Batch 80 candidates at once when fast-filtering via AnisongDB (1 single HTTP POST!)
+                    batch_size = max(remaining, 80 if use_fast_filter else 16) if onlyWithOst else remaining
+                    batch = candidates[:batch_size]
+                    checked_ids.update(id(lite) for lite in batch)
+                    batches_done += 1
+                    batch_enriched = await _enrich_lites_cached(
+                        batch,
+                        fast_ost_filter=use_fast_filter,
+                        client=http_client,
+                    )
+                    for lite, item in zip(batch, batch_enriched):
+                        has_ost = int(item.get("themesCount") or 0) > 0
+                        lite["hasOst"] = has_ost
+                        if onlyWithOst and not has_ost:
+                            continue
+                        if len(enriched) < pageSize:
+                            selected_lites.append(lite)
+                            enriched.append(item)
+                    if not onlyWithOst:
                         break
-                remaining = pageSize - len(enriched)
-                batch_size = max(remaining, 12) if onlyWithOst else remaining
-                batch = candidates[:batch_size]
-                checked_ids.update(id(lite) for lite in batch)
-                batches_done += 1
-                batch_enriched = await enrich_hikka_raw_items([lite["raw"] for lite in batch])
-                for lite, item in zip(batch, batch_enriched):
-                    has_ost = int(item.get("themesCount") or 0) > 0
-                    lite["hasOst"] = has_ost
-                    if onlyWithOst and not has_ost:
-                        continue
-                    if len(enriched) < pageSize:
-                        enriched.append(item)
-                if not onlyWithOst:
-                    break
+
+                # Ensure the <=24 visible cards on this page have full Hikka detail (hasFranchise + Spotify links)
+                if selected_lites and use_fast_filter:
+                    enriched = await _enrich_lites_cached(
+                        selected_lites,
+                        require_detail=True,
+                        client=http_client,
+                    )
 
             filtered = _not_added()
-            if _overview_index_complete(entry):
+            any_unchecked = any(_lite_known_has_ost(lt) is None for lt in filtered)
+            if _overview_index_complete(entry) and not any_unchecked:
                 total = len(filtered)
             else:
-                # Upper-bound estimate until the background scan finishes
                 scanned = sum(1 for _ in _iter_overview_index(entry))
                 total = len(filtered) + max(0, entry["rawTotal"] - scanned)
-                total_exact = False
-                if entry["task"] is None or entry["task"].done():
+                total_exact = _overview_index_complete(entry) and not any_unchecked
+                need_bg = not _overview_index_complete(entry) or (
+                    any_unchecked and enrich_hikka_raw_items is _default_enrich_hikka_raw_items
+                )
+                if need_bg and (entry["task"] is None or entry["task"].done()):
                     entry["task"] = asyncio.create_task(_complete_overview_index(entry))
+
             total_pages = max(1, math.ceil(total / pageSize))
             safe_page = min(safe_page, total_pages)
+            _schedule_prefetch_lites(filtered[start + pageSize : start + pageSize * 4], page_size=pageSize)
     except Exception as exc:
         logger.warning("OST overview upstream fetch failed: %s", exc)
         raise HTTPException(
@@ -1399,8 +1781,73 @@ async def admin_ost_overview(
         "totalExact": total_exact,
         "totalPages": total_pages,
         "counts": counts,
+        "indexStatus": _build_index_status(index_entry_ref),
         "source": "hikka",
     }
+
+
+@router.get("/admin/ost-overview/index-status")
+async def admin_ost_overview_index_status(
+    q: str = Query(default="", max_length=120),
+    sort: str = Query(default="popular"),
+    year: int | None = Query(default=None, ge=1960, le=2035),
+    season: str | None = Query(default=None, max_length=20),
+    mediaType: str | None = Query(default=None, max_length=20),
+) -> dict:
+    """Lightweight (<1ms, zero-DB, zero-HTTP) status of background OST indexing & persistent cache."""
+    ost_overview_cache.ensure_loaded()
+    norm_sort = sort.strip().lower()
+    if norm_sort not in _VALID_OVERVIEW_SORTS:
+        norm_sort = "popular"
+    cleaned_q = q.strip().lower()
+    filters = {
+        "query": q.strip() if len(cleaned_q) >= 2 else "",
+        "sort": "popular" if norm_sort == "title" else norm_sort,
+        "year": year,
+        "season": season,
+        "media_type": mediaType,
+    }
+    key = repr(sorted(filters.items()))
+    return _build_index_status(_overview_indexes.get(key))
+
+
+async def shutdown_ost_overview_tasks() -> None:
+    """Cancel background OST overview indexing/prefetch tasks and flush persistent cache on shutdown."""
+    tasks: list[asyncio.Task[Any]] = []
+    for entry in list(_overview_indexes.values()):
+        t = entry.get("task")
+        if t and not t.done():
+            t.cancel()
+            tasks.append(t)
+    for pt in list(_prefetch_tasks):
+        if not pt.done():
+            pt.cancel()
+            tasks.append(pt)
+    _prefetch_tasks.clear()
+    for t in tasks:
+        try:
+            await t
+        except (asyncio.CancelledError, Exception):
+            pass
+    await ost_overview_cache.flush()
+
+
+@router.post("/admin/ost-overview/reindex")
+async def admin_ost_overview_reindex(
+    full: bool = Query(default=False),
+) -> dict:
+    """Invalidate persistent Hikka browse lists (and recent/all OST cache entries) to trigger a fresh scan."""
+    for entry in list(_overview_indexes.values()):
+        task = entry.get("task")
+        if task and not task.done():
+            task.cancel()
+    _overview_indexes.clear()
+    for pt in list(_prefetch_tasks):
+        if not pt.done():
+            pt.cancel()
+    _prefetch_tasks.clear()
+    cleared = ost_overview_cache.invalidate(full=full)
+    return {"ok": True, **cleared}
 
 
 @router.get("/admin/ost-overview/franchise")
@@ -1684,12 +2131,177 @@ async def imports_list(session: AsyncSession = Depends(get_session)):
     return [describe(job) for job in rows]
 
 
+class OstOverviewBulkImportRequest(BaseModel):
+    q: str = Field(default="", max_length=120)
+    sort: str = Field(default="popular")
+    year: int | None = Field(default=None, ge=1960, le=2035)
+    season: str | None = Field(default=None, max_length=20)
+    mediaType: str | None = Field(default=None, max_length=20)
+    onlyWithOst: bool = True
+    limit: int | None = Field(default=None, ge=1, le=20000)
+
+
+def _build_bulk_import_entry(item: dict[str, Any]) -> dict[str, Any]:
+    genres = item.get("genres")
+    return {
+        "animethemesId": item.get("animethemesId"),
+        "malId": item.get("malId"),
+        "hikkaSlug": item.get("hikkaSlug") or None,
+        "title": item.get("title") or item.get("displayTitle"),
+        "titleJa": item.get("titleJa") or None,
+        "titleUa": item.get("titleUa") or None,
+        "poster": item.get("poster") or None,
+        "year": item.get("year"),
+        "season": item.get("season") or None,
+        "mediaType": item.get("mediaType") or None,
+        "animeStatus": item.get("animeStatus") or None,
+        "episodes": item.get("episodes"),
+        "score": item.get("score"),
+        "studio": item.get("studio") or None,
+        "genres": genres if isinstance(genres, list) and genres else None,
+        "hasFranchise": item.get("hasFranchise") if isinstance(item.get("hasFranchise"), bool) else None,
+        "source": item.get("source") or None,
+        "themes": list(item.get("themes") or []),
+    }
+
+
+@router.post("/admin/ost-overview/import-bulk", status_code=202)
+async def admin_ost_overview_import_bulk(
+    body: OstOverviewBulkImportRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Enqueue a background ImportJob for the next N (or all) `not_added` anime matching current filters."""
+    norm_sort = body.sort.strip().lower()
+    if norm_sort not in _VALID_OVERVIEW_SORTS:
+        norm_sort = "popular"
+    cleaned_q = body.q.strip().lower()
+    filters = {
+        "query": body.q.strip() if len(cleaned_q) >= 2 else "",
+        "sort": "popular" if norm_sort == "title" else norm_sort,
+        "year": body.year,
+        "season": body.season,
+        "media_type": body.mediaType,
+    }
+    maps, track_counts, _ = await _load_overview_lookup_context(session)
+    index_entry = _get_overview_index(filters)
+    target_limit = body.limit
+
+    def _candidates() -> list[dict[str, Any]]:
+        return [
+            lite for lite in _iter_overview_index(index_entry)
+            if (body.mediaType or lite.get("mediaType") != "music")
+            and (not body.onlyWithOst or _lite_known_has_ost(lite) is not False)
+            and _annotate_overview_item(lite, maps, track_counts)["status"] == "not_added"
+        ]
+
+    entries: list[dict[str, Any]] = []
+    seen_lite_ids: set[int] = set()
+    need_full_scan = target_limit is None or norm_sort == "title"
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=15.0,
+            headers=HIKKA_HTTP_HEADERS,
+            follow_redirects=True,
+            limits=httpx.Limits(max_connections=16, max_keepalive_connections=10),
+        ) as http_client:
+            if need_full_scan:
+                async with index_entry["lock"]:
+                    while not _overview_index_complete(index_entry):
+                        await _fetch_overview_index_chunk(index_entry, client=http_client)
+            else:
+                async with index_entry["lock"]:
+                    while len(_candidates()) < target_limit and not _overview_index_complete(index_entry):
+                        await _fetch_overview_index_chunk(index_entry, client=http_client)
+
+            while need_full_scan or len(entries) < target_limit:
+                unchecked_batch: list[dict[str, Any]] = []
+                progressed = False
+                for lite in _candidates():
+                    lid = id(lite)
+                    if lid in seen_lite_ids:
+                        continue
+                    cached = ost_overview_cache.get_theme_entry(lite.get("hikkaSlug"), lite.get("malId"))
+                    if cached is not None:
+                        seen_lite_ids.add(lid)
+                        progressed = True
+                        has_ost = bool(cached.get("hasOst"))
+                        lite["hasOst"] = has_ost
+                        if body.onlyWithOst and not has_ost:
+                            continue
+                        built = ost_overview_cache.build_entry_from_cached(lite, cached)
+                        entries.append(_build_bulk_import_entry(built))
+                        if not need_full_scan and len(entries) >= target_limit:
+                            break
+                    else:
+                        unchecked_batch.append(lite)
+                        if len(unchecked_batch) >= 200:
+                            break
+
+                if not need_full_scan and len(entries) >= target_limit:
+                    break
+
+                if unchecked_batch:
+                    progressed = True
+                    seen_lite_ids.update(id(lt) for lt in unchecked_batch)
+                    enriched_batch = await _enrich_lites_cached(
+                        unchecked_batch,
+                        fast_ost_filter=body.onlyWithOst,
+                        client=http_client,
+                    )
+                    for lite, item in zip(unchecked_batch, enriched_batch):
+                        has_ost = int(item.get("themesCount") or 0) > 0
+                        lite["hasOst"] = has_ost
+                        if body.onlyWithOst and not has_ost:
+                            continue
+                        entries.append(_build_bulk_import_entry(item))
+                        if not need_full_scan and len(entries) >= target_limit:
+                            break
+                    continue
+
+                if _overview_index_complete(index_entry):
+                    if not progressed:
+                        break
+                    continue
+
+                async with index_entry["lock"]:
+                    before_pages = len(index_entry["pages"])
+                    await _fetch_overview_index_chunk(index_entry, client=http_client)
+                    if len(index_entry["pages"]) == before_pages and not progressed:
+                        break
+    except Exception as exc:
+        logger.warning("OST overview bulk enqueue failed: %s", exc)
+        raise HTTPException(
+            status_code=502,
+            detail="Не вдалося підготувати список тайтлів для масового імпорту (Hikka тимчасово недоступна)",
+        ) from exc
+
+    if norm_sort == "title":
+        entries.sort(key=lambda e: normalize_name(str(e.get("titleUa") or e.get("title") or "")))
+    if target_limit is not None:
+        entries = entries[:target_limit]
+
+    if not entries:
+        raise HTTPException(status_code=409, detail="Немає недоданих тайтлів із OST за поточними фільтрами")
+
+    return await enqueue(
+        session,
+        "themes",
+        {"items": entries, "enrich": any(not e.get("hikkaSlug") for e in entries)},
+    )
+
+
 @router.get("/admin/imports/{jid}")
-async def import_status(jid: str, summary: bool = False, session: AsyncSession = Depends(get_session)):
+async def import_status(
+    jid: str,
+    summary: bool = False,
+    offset: int = Query(default=0, ge=0),
+    session: AsyncSession = Depends(get_session),
+):
     job = await session.get(ImportJob, jid)
     if not job:
         raise HTTPException(404, "Завдання не знайдено")
-    return describe(job, not summary)
+    return describe(job, not summary, offset=offset)
 
 
 @router.post("/admin/imports/{jid}/{action}")
@@ -1708,11 +2320,15 @@ async def control_import(jid: str, action: str, session: AsyncSession = Depends(
     if action not in states:
         raise HTTPException(400, "Невідома дія")
     allowed, target = states[action]
+    if action in ("pause", "cancel"):
+        await flush_job_progress(session, jid)
     result = await session.execute(update(ImportJob).where(ImportJob.id == jid, ImportJob.state.in_(allowed))
                                    .values(state=target))
     if not result.rowcount:
+        await session.rollback()
         raise HTTPException(409, "Стан завдання вже змінився")
     await session.commit()
+    invalidate_job_cache(jid)
     await session.refresh(job)
     if action in ("pause", "cancel"):
         await radio_engine.on_catalog_changed("Import stopped")

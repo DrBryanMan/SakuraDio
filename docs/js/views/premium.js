@@ -331,7 +331,7 @@ export function mountPremiumView(container) {
           h("p", null, "Використовуйте пелюстки, щоб підтримати улюблений трек: одна пелюстка додає +99 до ваги голосу."),
           h("div", { class: "premium-balance" }, h("span", null, "Ваш баланс"), h("strong", null, user ? String(user.blossomBalance ?? 0) : "—")),
           h("div", { class: "premium-exchange" }, h("strong", null, "10 пелюсток → 7 днів Blossom"), h("p", null, actualTier ? `Продовжіть свій рівень ${actualTier.name} на 7 днів.` : "Отримайте Blossom Sakura на 7 днів."), exchange, user && Number(user.blossomBalance || 0) < 10 ? h("small", null, "Для обміну потрібно щонайменше 10 пелюсток.") : null),
-          h("small", null, "Отримуйте пелюстки за Hikka та запрошення друзів."),
+          h("small", null, "Отримуйте пелюстки за Hikka та запрошення друзів. За кожне схвалене виправлення треку ви отримаєте 1 пелюстку."),
         ),
         h("div", { class: "premium-side-stack" }, h("article", { class: "card premium-panel" },
           h("div", { class: "premium-panel-heading" }, h("span", { class: "premium-panel-icon", "aria-hidden": "true" }, icon("star", "lg")), h("div", null, h("span", { class: "premium-kicker" }, "МАЄТЕ КОД?"), h("h2", null, "Промокод"))),

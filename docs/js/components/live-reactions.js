@@ -80,6 +80,10 @@ function triggerReaction(emoji) {
   return wsSendLiveReaction(emoji);
 }
 
+export function sendLiveReaction(emoji) {
+  return triggerReaction(emoji);
+}
+
 export function renderLiveReactionsPill(bumpedEmoji = "") {
   const pill = ensurePill();
   const lr = store.radio.liveReactions || { counts: {}, mine: [] };

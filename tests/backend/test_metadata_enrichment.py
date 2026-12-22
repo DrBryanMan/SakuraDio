@@ -402,3 +402,171 @@ async def test_admin_crud_and_sync_endpoints(test_env, monkeypatch):
     cat = cat_res.json()
     assert cat["animes"][0]["studio"] == "Bones"
     assert cat["artists"][0]["banner"] == "https://cdn.example/yui-custom.jpg"
+
+
+def test_extract_ytm_channel_id_and_handle():
+    from backend.services.ytm import extract_ytm_channel_id, extract_ytm_handle
+
+    cid = "UCqEfdAPzd22ZZSqbDOQQGMQ"
+    assert extract_ytm_channel_id(cid) == cid
+    assert extract_ytm_channel_id(f"https://music.youtube.com/channel/{cid}?si=abc") == cid
+    assert extract_ytm_channel_id(f"https://www.youtube.com/channel/{cid}/releases") == cid
+    assert extract_ytm_channel_id(f"https://music.youtube.com/browse/{cid}") == cid
+    assert extract_ytm_channel_id("https://music.youtube.com/watch?v=dQw4w9WgXcQ") is None
+    assert extract_ytm_channel_id("not-a-channel") is None
+
+    assert extract_ytm_handle("@LiSA_OLiVE") == "@LiSA_OLiVE"
+    assert extract_ytm_handle("https://www.youtube.com/@LiSA_OLiVE/videos") == "@LiSA_OLiVE"
+    assert extract_ytm_handle("https://music.youtube.com/@LiSA_OLiVE") == "@LiSA_OLiVE"
+    assert extract_ytm_handle("https://example.com/@LiSA_OLiVE") is None
+
+
+@pytest.mark.asyncio
+async def test_replace_artist_ytm_source_and_candidates(test_env, monkeypatch):
+    import backend.routers.admin as admin_mod
+    import backend.services.catalog as cat_mod
+
+    blackpink_cid = "UC35HKvKqaL4s_Blackpink01"
+    jp_lisa_cid = "UCqEfdAPzd22ZZSqbDOQQGMQ"
+
+    async def fake_resolve(raw: str | None):
+        if raw and "@LiSA_OLiVE" in raw:
+            return jp_lisa_cid
+        from backend.services.ytm import extract_ytm_channel_id
+
+        return extract_ytm_channel_id(raw)
+
+    async def fake_by_channel(channel_id: str):
+        if channel_id == jp_lisa_cid:
+            return {
+                "name": "LiSA",
+                "photo": "https://lh3.googleusercontent.com/jp-lisa=w544-h544",
+                "banner": None,  # deliberately absent to verify stale Blackpink banner is cleared
+                "bio": "Risa Oribe, better known by her stage name LiSA, is a Japanese singer.",
+                "subscribers": "3.2M",
+                "ytmChannelId": jp_lisa_cid,
+                "linkYoutubeMusic": f"https://music.youtube.com/channel/{jp_lisa_cid}",
+            }
+        return None
+
+    async def fake_search_by_name(name: str, *, alias: str | None = None):
+        raise AssertionError("sync-metadata must not search by name when ytm_channel_id is pinned")
+
+    async def fake_search_artists(query: str, limit: int = 10):
+        return [
+            {
+                "channelId": blackpink_cid,
+                "name": "LISA",
+                "photo": "https://lh3.googleusercontent.com/bp-lisa",
+                "subscribers": "20M",
+                "url": f"https://music.youtube.com/channel/{blackpink_cid}",
+                "source": "search",
+            },
+            {
+                "channelId": jp_lisa_cid,
+                "name": "LiSA",
+                "photo": "https://lh3.googleusercontent.com/jp-lisa",
+                "subscribers": "3.2M",
+                "url": f"https://music.youtube.com/channel/{jp_lisa_cid}",
+                "source": "search",
+            },
+        ]
+
+    async def fake_detect_from_tracks(video_ids: list[str], *, expected_name: str = "", expected_alias: str | None = None):
+        assert "CwkzK-F0Y00" in video_ids
+        return [
+            {
+                "channelId": jp_lisa_cid,
+                "name": "LiSA",
+                "photo": "https://lh3.googleusercontent.com/jp-lisa",
+                "subscribers": "3.2M",
+                "url": f"https://music.youtube.com/channel/{jp_lisa_cid}",
+                "source": "tracks",
+            }
+        ]
+
+    async def fake_hikka_person(name: str, *, alias: str | None = None):
+        return {"photo": None, "bio": "Ріса Орібе (LiSA) — японська співачка.", "slug": "lisa"}
+
+    for ytm_obj in (admin_mod.ytm_service, cat_mod.ytm_service):
+        monkeypatch.setattr(ytm_obj, "resolve_artist_channel_id", fake_resolve)
+        monkeypatch.setattr(ytm_obj, "fetch_artist_metadata_by_channel", fake_by_channel)
+        monkeypatch.setattr(ytm_obj, "search_artists", fake_search_artists)
+        monkeypatch.setattr(ytm_obj, "detect_artist_channels_from_tracks", fake_detect_from_tracks)
+    monkeypatch.setattr(cat_mod, "fetch_artist_metadata", fake_search_by_name)
+    monkeypatch.setattr(cat_mod, "search_hikka_person_metadata", fake_hikka_person)
+
+    async with test_env["session_factory"]() as session:
+        anime = Anime(title="Demon Slayer", mal_id=38000)
+        artist = Artist(
+            name="LiSA",
+            name_normalized="lisa",
+            photo="https://lh3.googleusercontent.com/bp-lisa",
+            banner="https://lh3.googleusercontent.com/bp-banner",
+            bio="Lalisa Manobal (BLACKPINK).",
+            subscribers="20M",
+            ytm_channel_id=blackpink_cid,
+            link_youtube_music=f"https://music.youtube.com/channel/{blackpink_cid}",
+        )
+        session.add_all([anime, artist])
+        await session.flush()
+        track = Track(
+            anime_id=anime.id,
+            title="Gurenge",
+            type="OP",
+            type_number=1,
+            ytm_video_id="CwkzK-F0Y00",
+            ytm_status="found",
+        )
+        session.add(track)
+        await session.flush()
+        session.add(TrackArtist(track_id=track.id, artist_id=artist.id, position=0))
+        await session.commit()
+        artist_id = artist.id
+        track_id = track.id
+
+    client: AsyncClient = test_env["client"]
+    login_res = await client.post("/api/auth/login", json={"password": "secret123"})
+    login_data = login_res.json()
+    admin_hdr = {
+        "Authorization": f"Bearer {login_data['bearerToken']}",
+        "X-CSRF-Token": login_data["csrfToken"],
+    }
+
+    # 1. Candidates endpoint puts track-detected Japanese LiSA first and deduplicates
+    cand_res = await client.get(f"/api/artists/{artist_id}/ytm-candidates", headers=admin_hdr)
+    assert cand_res.status_code == 200
+    cand_body = cand_res.json()
+    assert cand_body["currentChannelId"] == blackpink_cid
+    assert [c["channelId"] for c in cand_body["items"]] == [jp_lisa_cid, blackpink_cid]
+    assert cand_body["items"][0]["source"] == "tracks"
+
+    # 2. Replace artist via @handle URL; stale banner is cleared, Hikka UA bio applied, track link preserved
+    rep_res = await client.post(
+        f"/api/artists/{artist_id}/ytm-source",
+        headers=admin_hdr,
+        json={"url": "https://www.youtube.com/@LiSA_OLiVE", "includeHikka": True},
+    )
+    assert rep_res.status_code == 200
+    item = rep_res.json()["item"]
+    assert item["ytmChannelId"] == jp_lisa_cid
+    assert item["links"]["youtubeMusic"] == f"https://music.youtube.com/channel/{jp_lisa_cid}"
+    assert item["photo"] == "https://lh3.googleusercontent.com/jp-lisa=w544-h544"
+    assert item["banner"] is None
+    assert item["subscribers"] == "3.2M"
+    assert item["bio"] == "Ріса Орібе (LiSA) — японська співачка."
+    assert item["trackIds"] == [track_id]
+
+    # 3. Subsequent sync-metadata uses pinned ytm_channel_id (does NOT fall back to name search)
+    sync_res = await client.post(f"/api/artists/{artist_id}/sync-metadata", headers=admin_hdr)
+    assert sync_res.status_code == 200
+    assert sync_res.json()["item"]["ytmChannelId"] == jp_lisa_cid
+
+    # 4. Manual PUT with linkYoutubeMusic also updates ytm_channel_id
+    put_res = await client.put(
+        f"/api/artists/{artist_id}",
+        headers=admin_hdr,
+        json={"name": "LiSA", "linkYoutubeMusic": f"https://music.youtube.com/channel/{blackpink_cid}"},
+    )
+    assert put_res.status_code == 200
+    assert put_res.json()["item"]["ytmChannelId"] == blackpink_cid

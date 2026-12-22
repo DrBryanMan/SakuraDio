@@ -11,6 +11,114 @@ import { createAutocomplete } from "./autocomplete.js";
 import { showToast } from "./toast.js";
 import { openFluentDialog } from "./dialog.js";
 
+function createAudioBackups(trackId) {
+  const path = `/api/tracks/${encodeURIComponent(trackId)}/alternatives`;
+  const count = h("span", { class: "badge" }, "…");
+  const notice = h("span", { class: "field-hint", role: "status" }, "Завантаження…");
+  const save = h("button", { type: "submit", class: "btn accent", disabled: true }, "Зберегти резервні версії");
+  let saved = [];
+
+  const rows = [1, 2, 3].map((priority, index) => {
+    const input = h("input", {
+      class: "textbox", type: "text", disabled: true, autocomplete: "off", spellcheck: "false",
+      placeholder: "URL або ID відео", "aria-label": `Резервна версія ${priority}`,
+      oninput: () => refresh(),
+      onpaste: (event) => {
+        const pasted = event.clipboardData?.getData("text").trim().split(/\s+/);
+        if (!pasted || pasted.length < 2) return;
+        event.preventDefault();
+        const targets = rows.slice(index).filter((row) => row.input === input || !row.input.value.trim());
+        if (pasted.length > targets.length) {
+          notice.textContent = "Бракує вільних полів для всіх посилань.";
+          return;
+        }
+        pasted.forEach((value, i) => { targets[i].input.value = value; });
+        refresh();
+      },
+    });
+    const clear = h("button", {
+      type: "button", class: "btn subtle icon-only sm", hidden: true,
+      "aria-label": `Очистити резервну версію ${priority}`, title: "Очистити",
+      onclick: () => {
+        input.value = "";
+        refresh();
+        input.focus();
+      },
+    }, icon("dismiss", "sm"));
+    const status = h("span", { class: "ytm-backup-status", hidden: true });
+    const row = h("div", { class: "ytm-backup-row" },
+      h("span", { class: "ytm-backup-number", "aria-hidden": "true" }, priority),
+      h("div", { class: "ytm-backup-input" }, input, clear),
+      status,
+    );
+    return { row, input, clear, status };
+  });
+
+  const values = () => rows.map(({ input }) => input.value.trim()).filter(Boolean);
+  const refresh = () => {
+    const ids = values();
+    const dirty = ids.length !== saved.length || ids.some((id, i) => id !== saved[i].videoId);
+    count.textContent = `${ids.length} / ${rows.length}`;
+    save.disabled = !dirty;
+    notice.textContent = dirty ? "Є незбережені зміни" : "";
+    for (const { input, clear, status } of rows) {
+      const id = input.value.trim();
+      const item = saved.find((entry) => entry.videoId === id);
+      clear.hidden = !id;
+      status.hidden = !item;
+      if (!item) continue;
+      const { available, failures } = item;
+      const badge = available == null ? "badge" : available ? "badge success" : "badge critical";
+      const label = available == null ? "Не перевірено" : available ? "Доступна" : "Недоступна";
+      status.replaceChildren(h("span", { class: badge }, label));
+      if (failures) status.append(h("span", { class: "field-hint" }, `Збоїв: ${failures}`));
+    }
+  };
+
+  const apply = (items) => {
+    saved = items;
+    rows.forEach(({ input }, i) => {
+      input.value = items[i]?.videoId || "";
+      input.disabled = false;
+    });
+    refresh();
+  };
+  const submit = async (event) => {
+    event.preventDefault();
+    if (save.disabled) return;
+    save.disabled = true;
+    notice.textContent = "Збереження…";
+    for (const { input, clear } of rows) input.disabled = clear.disabled = true;
+    try {
+      apply(await apiRequest(path, { method: "PUT", body: values() }));
+      showToast("Резервні версії збережено", "ok");
+    } catch (err) {
+      notice.textContent = err.message;
+      save.disabled = false;
+    } finally {
+      for (const { input, clear } of rows) input.disabled = clear.disabled = false;
+    }
+  };
+  const form = h("form", { class: "ytm-backup-form", onsubmit: submit },
+    h("p", null, "Якщо основна версія недоступна, радіо спробує резервні по черзі, а потім — TV-версію."),
+    rows.map(({ row }) => row),
+    h("div", { class: "ytm-backup-actions" }, notice, save),
+  );
+  apiRequest(path).then(apply).catch((err) => {
+    count.textContent = "!";
+    notice.textContent = err.message;
+  });
+  return h("details", {
+    class: "ytm-backups",
+    ontoggle: ({ currentTarget }) => {
+      if (currentTarget.open) currentTarget.scrollIntoView({ block: "nearest" });
+    },
+  },
+    h("summary", null, icon("layers"), h("strong", null, "Резервні версії аудіо"), count, icon("chevronDown", "sm")),
+    form,
+  );
+}
+
 export function openYtmVersionModal(track, { onUpdated = null, initialTarget = "audio" } = {}) {
   if (!track) return;
 
@@ -330,7 +438,7 @@ export function openYtmVersionModal(track, { onUpdated = null, initialTarget = "
         method: "POST",
         body,
       });
-      await fetchCatalog().catch(() => {});
+      await fetchCatalog(res.catalogVersion).catch(() => {});
       let msg = "Назву / виконавця треку оновлено!";
       if (payload.clearClip) {
         msg = "Окремий кліп скинуто до стандартного відео треку";
@@ -604,31 +712,7 @@ export function openYtmVersionModal(track, { onUpdated = null, initialTarget = "
     manualSubmitBtn,
   );
 
-  const backupPath = `/api/tracks/${encodeURIComponent(track.id)}/alternatives`;
-  const backupInput = h("textarea", { rows: 3, disabled: true, placeholder: "Один URL або ID у кожному рядку" });
-  const backupInfo = h("small", { class: "muted" }, "Завантаження…");
-  const applyBackups = (items) => {
-    backupInput.value = items.map(x => x.videoId).join("\n");
-    backupInput.disabled = false;
-    backupSave.disabled = false;
-    backupInfo.textContent = items.map((x, i) =>
-      `№${i + 1} · ${x.available == null ? "ще не перевірено" : x.available ? "доступне" : "недоступне"} · збоїв ${x.failures}`
-    ).join(" / ") || "Резервні версії не вказані";
-  };
-  const backupSave = h("button", { type: "button", class: "btn", disabled: true, onclick: async () => {
-    backupSave.disabled = true;
-    try {
-      const body = backupInput.value.split(/\s+/).filter(Boolean);
-      applyBackups(await apiRequest(backupPath, { method: "PUT", body }));
-      showToast("Резервні версії збережено", "ok");
-    } catch (err) { showToast(err.message, "err"); }
-    finally { backupSave.disabled = false; }
-  } }, "Зберегти резервні версії");
-  const backupBox = h("details", { class: "field" },
-    h("summary", null, "Резервні версії аудіо"),
-    h("p", null, "Додайте до трьох посилань на цю пісню в порядку пріоритету. Після них радіо спробує TV-версію."),
-    backupInput, backupInfo, backupSave);
-  apiRequest(backupPath).then(applyBackups).catch(err => { backupInfo.textContent = err.message; });
+  const backupBox = createAudioBackups(track.id);
 
   syncTargetUI(false);
 

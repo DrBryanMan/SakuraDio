@@ -19,6 +19,7 @@ import { getAnimeTitleLang } from "../core/theme.js";
 import { artistRoute, catalogRoute, navigate, profileRoute, routeHref } from "../core/router.js";
 import { createFavoriteButton } from "./auth-dialog.js";
 import { createPlaylistAddButton } from "./playlist-picker.js";
+import { createVerifiedTrackBadge } from "./track-review.js";
 import { createTvVideoButton } from "./tv-video-modal.js";
 import { createPreviewButton } from "../core/preview.js";
 import { openOrderDialog, quickOrderTrack } from "./order-dialog.js";
@@ -561,8 +562,9 @@ export function renderAnimeTrackCards(
                     },
                     h(
                       "span",
-                      { class: "fav-track-meta" },
+                      { class: "fav-track-meta track-title-line" },
                       h("strong", { title: tr.title }, tr.title),
+                      createVerifiedTrackBadge(tr),
                     ),
                   ),
                   tr.discoveredVia ? h("a", {

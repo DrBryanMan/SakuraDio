@@ -32,9 +32,9 @@ MAL_HTML_HEADERS = {
     "Accept-Language": "en-US,en;q=0.9",
 }
 
-_CACHE_TTL_SEC = 15 * 60.0
-_CACHE_MAX_SIZE = 1500
-_ARTIST_CACHE_MAX_SIZE = 300
+_CACHE_TTL_SEC = 6 * 3600.0
+_CACHE_MAX_SIZE = 35000
+_ARTIST_CACHE_MAX_SIZE = 500
 _anisongdb_cache: dict[int, tuple[float, list[dict[str, Any]]]] = {}
 _anisongdb_artist_cache: dict[tuple[str, bool, bool], tuple[float, list[dict[str, Any]]]] = {}
 _mal_html_cache: dict[int, tuple[float, list[dict[str, Any]]]] = {}
@@ -81,7 +81,7 @@ _MAL_SECTION_RE = re.compile(
     r'class="theme-songs\s+js-theme-songs\s+(opnening|opening|ending)"',
     re.IGNORECASE,
 )
-_ANISONGDB_BATCH_CHUNK_SIZE = 50
+_ANISONGDB_BATCH_CHUNK_SIZE = 200
 _TV_VIDEO_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{3,120}\.(?:webm|mp4)$", re.IGNORECASE)
 _TV_AUDIO_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{3,120}\.(?:mp3|ogg|m4a)$", re.IGNORECASE)
 

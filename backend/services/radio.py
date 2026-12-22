@@ -82,7 +82,7 @@ from backend.services.night_mode import (
     VALID_NIGHT_POLICIES,
     compute_night_mode_state,
 )
-from backend.services.playback import build_pool, inspect_source, probe_track
+from backend.services.playback import build_pool, inspect_source, mark_alternate_playback, probe_track
 from backend.services.playlists import load_playlist_broadcast_info
 from backend.services.radio_settings import load_json_dict, write_json_atomic
 from backend.services.rewards import refund_tracks
@@ -228,6 +228,7 @@ class RadioEngine:
         self._ytm = ytm or ytm_service
         self._lock = asyncio.Lock()
         self.catalog_version = time.time_ns() // 1000
+        self._catalog_edits: deque[tuple[frozenset[str], frozenset[str]]] = deque(maxlen=32)
         self._pool = None
         self._advance_lock = asyncio.Lock()
         self._failed_videos = set()
@@ -335,6 +336,9 @@ class RadioEngine:
         self._anime_cooldowns: dict[str, dict[str, Any]] = {}  # anime_id -> {played_at, expires_at, custom}
         self._timer_task: asyncio.Task[Any] | None = None
         self._prefetch_task: asyncio.Task[Any] | None = None
+        self._order_warmups: dict[str, asyncio.Task] = {}
+        self._prepared_orders: dict[str, tuple[float, int, Any]] = {}
+        self._upcoming_context: tuple | None = None
         self._upcoming_track_id: str | None = None
         self._upcoming_preview: dict[str, Any] | None = None
         self._upcoming_pick_reason: dict[str, Any] | None = None
@@ -636,9 +640,7 @@ class RadioEngine:
             if timezone_name is not None and timezone_name.strip():
                 self.night_mode_timezone = timezone_name.strip()[:64]
             self._save_persisted_settings()
-            self._upcoming_track_id = None
-            self._upcoming_preview = None
-            self._upcoming_pick_reason = None
+            self._clear_upcoming()
         await self.broadcast_state()
         return self.get_night_mode_state()
 
@@ -1251,9 +1253,14 @@ class RadioEngine:
 
         async def _on_prefetch() -> None:
             try:
-                delay = max(1.0, safe_dur - 18.0)
-                await asyncio.sleep(delay)
+                # Prepare for manual skips too. Retry near the end if the queue or mix changed.
+                deadline = loop.time() + max(1.0, safe_dur - 18.0)
+                await asyncio.sleep(min(2.0, max(0.0, deadline - loop.time())))
                 await self._prefetch_upcoming()
+                if deadline > loop.time():
+                    await asyncio.sleep(deadline - loop.time())
+                    if not self._upcoming_track_id or self._upcoming_context != self._selection_context():
+                        await self._prefetch_upcoming()
             except asyncio.CancelledError:
                 return
             except Exception as exc:
@@ -1406,6 +1413,10 @@ class RadioEngine:
         await self.flush_listening()
         tasks = [t for t in (self._timer_task, self._prefetch_task) if t and not t.done()]
         self._cancel_timers()
+        for task in self._order_warmups.values():
+            task.cancel()
+            tasks.append(task)
+        self._prepared_orders.clear()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         for ws in list(self._clients.keys()):
@@ -1425,10 +1436,27 @@ class RadioEngine:
             return pool
         return self._pool
 
-    def invalidate_catalog(self, *, rebuild_pool=True):
+    def invalidate_catalog(self, *, rebuild_pool=True, track_ids=(), artist_ids=()):
         self.catalog_version += 1
+        # Only in-place track edits can be replayed. Structural changes require a full reload.
+        if track_ids:
+            self._catalog_edits.append((frozenset(track_ids), frozenset(artist_ids)))
+            if self._upcoming_track_id in track_ids:
+                self._clear_upcoming()
+        else:
+            self._catalog_edits.clear()
         if rebuild_pool:
             self._pool = None
+
+    def catalog_edits_since(self, version: int) -> tuple[set[str], set[str]] | None:
+        count = self.catalog_version - version
+        if not 0 < count <= len(self._catalog_edits):
+            return None
+        tracks, artists = set(), set()
+        for tids, aids in list(self._catalog_edits)[-count:]:
+            tracks.update(tids)
+            artists.update(aids)
+        return tracks, artists
 
     async def load_sorted_queue(self, session: AsyncSession) -> list[QueueItem]:
         stmt = select(QueueItem).options(
@@ -1453,6 +1481,37 @@ class RadioEngine:
 
     async def _probe(self, tid):
         return await probe_track(self._session_factory, self._ytm, tid, self.catalog_version)
+
+    def _prepare_order(self, tid: str) -> None:
+        """Overlap source lookup with the order dialog. Never write or reserve a vote."""
+        now = time.monotonic()
+        self._prepared_orders = {
+            key: entry for key, entry in self._prepared_orders.items()
+            if entry[0] > now and entry[1] == self.catalog_version
+        }
+        if (not tid or len(tid) > 36 or tid in self._order_warmups or tid in self._prepared_orders
+                or len(self._order_warmups) >= 3 or len(self._prepared_orders) >= 32):
+            return
+        version = self.catalog_version
+
+        async def warm():
+            try:
+                result = await self._probe(tid)
+                if result and result.source == "ytm" and version == self.catalog_version:
+                    self._prepared_orders[tid] = (time.monotonic() + 45, version, result)
+            except Exception:
+                logger.debug("Order warmup failed for %s", tid, exc_info=True)
+            finally:
+                self._order_warmups.pop(tid, None)
+
+        self._order_warmups[tid] = asyncio.create_task(warm())
+
+    async def _order_probe(self, tid: str):
+        prepared = self._prepared_orders.pop(tid, None)
+        if prepared and prepared[0] > time.monotonic() and prepared[1] == self.catalog_version:
+            return prepared[2]
+        # probe_track shares any still-running lookup.
+        return await self._probe(tid)
 
     def source_for(self, tid):
         for item in (self.current, self._upcoming_preview):
@@ -1490,7 +1549,15 @@ class RadioEngine:
                 self._schedule_track_timers(max(.05, remaining))
         await self.broadcast_state()
 
+    def _selection_context(self) -> tuple:
+        listeners = frozenset(
+            meta["userId"] for meta in self._clients.values() if meta.get("listening") and meta.get("userId")
+        ) if self.auto_mix_mode == "smart_mix" and not self.active_playlist_id else None
+        return (self.active_playlist_id, self.active_playlist_mode, self.auto_mix_mode,
+                self.get_night_mode_state()["phase"], listeners)
+
     def _clear_upcoming(self) -> None:
+        self._upcoming_context = None
         self._upcoming_track_id = None
         self._upcoming_preview = None
         self._upcoming_pick_reason = None
@@ -1702,7 +1769,7 @@ class RadioEngine:
                         return attempts, (row.track_id, row.id)
                     if prefetch:
                         return attempts, None
-                if self._upcoming_track_id and not prefetch:
+                if self._upcoming_track_id and not prefetch and self._upcoming_context == self._selection_context():
                     upcoming = next((t for t in pool if t.id == self._upcoming_track_id), None)
                     if upcoming and (await check(upcoming))[0]:
                         if pick_reason_out is not None and self._upcoming_pick_reason:
@@ -1725,12 +1792,15 @@ class RadioEngine:
         current = self.current
         if not current or self.broadcast_paused:
             return
+        context = self._selection_context()
+        version = self.catalog_version
         reason_out: dict[str, Any] = {}
         attempts, tid = await self._prepare_transition(prefetch=True, pick_reason_out=reason_out)
         if not tid or isinstance(tid, tuple):
             return
         async with self._lock, self._session_factory() as session:
-            if self.current is not current or self.broadcast_paused:
+            if (self.current is not current or self.broadcast_paused
+                    or version != self.catalog_version or context != self._selection_context()):
                 return
             if await session.scalar(select(QueueItem.id).limit(1)):
                 return
@@ -1738,10 +1808,12 @@ class RadioEngine:
             probe = attempts[tid]
             if not probe.matches(track):
                 return
-            if await probe.apply(session, track):
-                self.invalidate_catalog(rebuild_pool=probe.missing)
+            mutated = await probe.apply(session, track)
             await session.commit()
+            if mutated:
+                self.invalidate_catalog(rebuild_pool=probe.missing, track_ids=[tid])
             self._upcoming_track_id = tid
+            self._upcoming_context = context
             self._upcoming_pick_reason = reason_out.get("value")
             self._upcoming_preview = self._build_upcoming_preview(probe.serialize(track), from_queue=False)
         await self.broadcast_state()
@@ -1839,8 +1911,6 @@ class RadioEngine:
                     mutated |= await probe.apply(session, chosen_track)
                     if self.active_playlist_id:
                         self._playlist_cursor_track_id = selected
-                if mutated:
-                    self.invalidate_catalog(rebuild_pool=any(p and p.missing for p in attempts.values()))
                 self._clear_upcoming()
                 if chosen_track is None:
                     self.current = None
@@ -1992,6 +2062,10 @@ class RadioEngine:
                         duration,
                         requested_by or "random",
                     )
+                if mutated:
+                    self.invalidate_catalog(
+                        rebuild_pool=any(p and p.missing for p in attempts.values()), track_ids=attempts
+                    )
 
         await self.notify_refunds(session)
         if deleted_order_msg_ids:
@@ -2008,12 +2082,22 @@ class RadioEngine:
         for uid in session.info.pop("refunds", ()):
             await self.send_to_user(uid, {"type": "rewards_changed"})
 
-    async def on_catalog_changed(self, reason: str = "") -> None:
+    async def on_track_verified(self, track_id: str, version: str) -> None:
+        """Refresh the badge without reloading the playable pool or restarting audio."""
+        async with self._lock:
+            self.invalidate_catalog(rebuild_pool=False, track_ids=[track_id])
+            current = self.current
+            if (current and current["id"] == track_id and current.get("reviewVersion") == version
+                    and not current.get("alternatePlayback")):
+                current["verified"] = True
+        await self.broadcast_state()
+
+    async def on_catalog_changed(self, reason: str = "", *, track_ids=(), artist_ids=()) -> None:
         """Rebuild pool after catalog mutations, clean invalid queue entries, recover from silence."""
         should_advance = False
         deleted_order_msg_ids: list[str] = []
         async with self._lock:
-            self.invalidate_catalog()
+            self.invalidate_catalog(track_ids=track_ids, artist_ids=artist_ids)
             async with self._session_factory() as session:
                 pool = await self._load_playable_pool(session)
                 pool_ids = {t.id for t in pool}
@@ -2045,6 +2129,7 @@ class RadioEngine:
                             for field in ("duration", "ytmVideoId", "audioSource", "audioUrl", "audioFileId"):
                                 ser.pop(field, None)
                             self.current.update(ser)
+                            mark_alternate_playback(self.current, refreshed)
                 elif pool_ids and self._started and not self.broadcast_paused:
                     should_advance = True
 
@@ -2077,11 +2162,11 @@ class RadioEngine:
         else:
             await self.broadcast_state()
 
-    async def hot_swap_track_version(self, track_id: str) -> None:
+    async def hot_swap_track_version(self, track_id: str, *, artist_ids=()) -> None:
         """Immediately switch live broadcast to newly selected YTM version if track is playing."""
         swapped = False
         async with self._lock:
-            self.invalidate_catalog()
+            self.invalidate_catalog(track_ids=[track_id], artist_ids=artist_ids)
             if self.current and self.current["id"] == track_id and not self.current.get("audioFileId"):
                 async with self._session_factory() as session:
                     refreshed = await load_track_with_relations(session, track_id)
@@ -2257,7 +2342,7 @@ class RadioEngine:
                     already = or_(already, QueueVote.user_id == user_id)
                 if await session.scalar(select(QueueVote.id).where(already).limit(1)):
                     raise RadioError("Ви вже віддали голос. Дочекайтесь відтворення вашої пісні.")
-        probe = None if queued else await self._probe(track_id)
+        probe = None if queued else await self._order_probe(track_id)
         async with self._lock:
             async with self._session_factory() as session:
                 acting_user: User | None = None
@@ -2353,10 +2438,10 @@ class RadioEngine:
                         raise RadioError("Трек змінився, повторіть замовлення")
                     mutated = await probe.apply(session, track)
                     ok = bool(probe.source)
-                    if mutated:
-                        self.invalidate_catalog(rebuild_pool=probe.missing)
                     if not ok:
                         await session.commit()
+                        if mutated:
+                            self.invalidate_catalog(rebuild_pool=probe.missing, track_ids=[track_id])
                         raise RadioError(
                             "Не вдалося знайти цю пісню на YouTube Music. Ви можете запропонувати її файл у розділі «Запити»."
                         )
@@ -2472,6 +2557,8 @@ class RadioEngine:
 
                 await session.commit()
 
+                if existing_item is None and mutated:
+                    self.invalidate_catalog(rebuild_pool=probe.missing, track_ids=[track_id])
                 if self.current is None and self._started and not self.broadcast_paused:
                     start_from_silence = True
 
@@ -2703,6 +2790,7 @@ class RadioEngine:
         snapshot.payload = {
             "type": "state",
             "stateRevision": revision,
+            "canPrepareOrder": True,
             "serverTime": now_ms,
             "broadcastPaused": self.broadcast_paused,
             "betaFreeBlossom": self.beta_free_blossom,
@@ -3751,6 +3839,9 @@ class RadioEngine:
                 await self._send_ws(ws, history)
                 await self._send_ws(ws, await self.build_state_payload(client_id, user_id))
                 await self._send_ws(ws, {"type": "rewards_changed"})
+            elif msg_type == "prepare_order":
+                if rate_limiter.check(f"ws:prepare:{client_ip}", 3, 15.0):
+                    self._prepare_order(str(raw.get("trackId") or "").strip())
             elif msg_type == "request":
                 track_id = str(raw.get("trackId") or "").strip()
                 if not track_id:

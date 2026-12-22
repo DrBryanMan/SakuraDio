@@ -12,12 +12,13 @@ from typing import Any
 
 import numpy as np
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from backend.config import settings
-from backend.db.models import Track, TrackArtist
+from backend.db.models import Anime, Track, TrackArtist
+from backend.services.catalog import review_version
 from backend.services.mood import extract_audio_pcm_slice, resolve_ffmpeg_bin
+from backend.services.radio_settings import load_json_dict, write_json_atomic
 from backend.services.theme_sources import sanitize_tv_audio_filename
 from backend.services.ytm import (
     extract_video_id,
@@ -349,6 +350,19 @@ class YtmVerifiedStore:
             self._ensure_loaded_locked()
             return len(self._entries)
 
+    def breakdown(self, bindings, manual_ids):
+        counts = {"metadata": 0, "audio": 0, "manual": len(manual_ids)}
+        with self._lock:
+            self._ensure_loaded_locked()
+            for tid, entry in self._entries.items():
+                if tid in manual_ids or (bindings is not None and bindings.get(tid) != entry.get("videoId")):
+                    continue
+                if entry.get("source") in {"manual", "dismissed", "replaced"}:
+                    counts["manual"] += 1
+                else:
+                    counts["audio" if entry.get("audioChecked") else "metadata"] += 1
+        return counts
+
     def is_verified(
         self,
         track_id: str,
@@ -432,43 +446,100 @@ ytm_verified_store = YtmVerifiedStore()
 
 
 class YtmAuditRunner:
-    """In-memory background runner for manual YTM match audits triggered from Admin UI."""
+    """One resumable scan and a separate inbox of unresolved bindings."""
 
     def __init__(self) -> None:
         self._task: asyncio.Task[None] | None = None
+        self._actions = asyncio.Lock()
+        self._writer = asyncio.Lock()
         self._stop_requested = False
+        self._path = settings.media_dir.parent / "ytm_audit_state.json"
+        self._catalog_version = None
+        self._bindings = None
+        self._manual_ids: set[str] = set()
         self._items: list[dict[str, Any]] = []
-        self._state: dict[str, Any] = {
-            "running": False,
-            "total": 0,
-            "processed": 0,
-            "skippedVerified": 0,
-            "okCount": 0,
-            "suspiciousCount": 0,
-            "withSuggestion": 0,
-            "errors": 0,
-            "currentTrackTitle": None,
-            "audio": False,
-            "audioThreshold": 0.58,
-            "suggest": True,
-            "force": False,
-            "startedAt": None,
-            "finishedAt": None,
+        self._remaining: list[str] = []
+        self._state = {
+            "total": 0, "processed": 0, "skippedVerified": 0, "skippedPending": 0,
+            "okCount": 0, "errors": 0, "currentTrackTitle": None,
+            "anime": "", "limit": 0, "audio": False, "audioThreshold": 0.58,
+            "suggest": True, "force": False, "startedAt": None, "finishedAt": None,
             "stopped": False,
         }
+        saved = load_json_dict(self._path)
+        if (saved.get("format") == 1 and isinstance(saved.get("state"), dict)
+                and isinstance(saved.get("remaining"), list) and isinstance(saved.get("items"), list)
+                and all(isinstance(tid, str) for tid in saved["remaining"])
+                and all(isinstance(i, dict) and i.get("trackId") for i in saved["items"])):
+            self._items = saved["items"]
+            self._remaining = saved["remaining"]
+            self._state.update(saved["state"])
+            self._state.update(stopped=bool(self._remaining), currentTrackTitle=None)
+
+    async def save(self):
+        async with self._writer:
+            snapshot = {"format": 1, "items": list(self._items),
+                        "remaining": list(self._remaining), "state": dict(self._state)}
+            write = asyncio.create_task(asyncio.to_thread(write_json_atomic, self._path, snapshot, indent=None))
+            try:
+                await asyncio.shield(write)
+            except asyncio.CancelledError:
+                # Do not let an older write replace the last shutdown checkpoint.
+                await write
+                raise
+
+    @staticmethod
+    def _query():
+        return select(Track).options(
+            selectinload(Track.anime),
+            selectinload(Track.artist_links).selectinload(TrackArtist.artist),
+        )
+
+    @staticmethod
+    def matches(item, track) -> bool:
+        return bool(track and not track.is_banned and track.ytm_video_id
+                    and track.ytm_video_id == item.get("currentVideoId")
+                    and (not item.get("reviewVersion") or item["reviewVersion"] == review_version(track)))
+
+    async def refresh_catalog(self, session, version):
+        """Validate restored findings once per catalog change, not on every status poll."""
+        if version is not None and self._catalog_version == version:
+            return
+        rows = await session.execute(select(Track.id, Track.ytm_video_id, Track.verified_version).where(
+            Track.is_banned.is_(False), Track.ytm_video_id.is_not(None)))
+        bindings = {}
+        inspect_ids = {item["trackId"] for item in self._items}
+        for tid, vid, verified in rows:
+            bindings[tid] = vid
+            if verified:
+                inspect_ids.add(tid)
+        tracks = {}
+        if inspect_ids:
+            tracks = {tr.id: tr for tr in await session.scalars(self._query().where(Track.id.in_(inspect_ids)))}
+        self._bindings = bindings
+        self._manual_ids = {tr.id for tr in tracks.values() if tr.id in bindings and not tr.audio_file_id
+                            and tr.verified_version and tr.verified_version == review_version(tr)}
+        self._catalog_version = version
+        stale = {i["trackId"] for i in self._items if i["trackId"] in inspect_ids
+                 and (not self.matches(i, tracks.get(i["trackId"]))
+                      or (i["trackId"] in self._manual_ids and not i.get("alreadyApproved")))}
+        if stale:
+            self._items = [i for i in self._items if i["trackId"] not in stale]
+            await self.save()
 
     def is_running(self) -> bool:
-        return bool(self._task is not None and not self._task.done())
+        return self._task is not None and not self._task.done()
 
     def get_status(self) -> dict[str, Any]:
-        with_sug = sum(1 for x in self._items if x.get("suggestedVideoId"))
         return {
             **self._state,
             "running": self.is_running(),
+            "canResume": bool(self._remaining) and not self.is_running(),
             "ffmpegAvailable": resolve_ffmpeg_bin() is not None,
             "verifiedTotal": ytm_verified_store.count(),
+            "verifiedCounts": ytm_verified_store.breakdown(self._bindings, self._manual_ids),
             "suspiciousCount": len(self._items),
-            "withSuggestion": with_sug,
+            "withSuggestion": len(self.get_items_with_suggestions()),
             "items": list(self._items),
         }
 
@@ -477,6 +548,11 @@ class YtmAuditRunner:
             return False
         self._stop_requested = True
         return True
+
+    async def shutdown(self):
+        if self.is_running():
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
 
     def remove_item(self, track_id: str) -> dict[str, Any] | None:
         for idx, item in enumerate(self._items):
@@ -487,148 +563,147 @@ class YtmAuditRunner:
     def get_items_with_suggestions(self) -> list[dict[str, Any]]:
         return [it for it in self._items if it.get("suggestedVideoId")]
 
-    async def start(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        *,
-        limit: int = 0,
-        anime: str = "",
-        audio: bool = False,
-        audio_threshold: float = 0.58,
-        suggest: bool = True,
-        force: bool = False,
-    ) -> dict[str, Any]:
-        if self.is_running():
-            return {"started": False, "alreadyRunning": True, **self.get_status()}
+    def _verified(self, tr, audio):
+        return tr.id in self._manual_ids or ytm_verified_store.is_verified(
+            tr.id, tr.ytm_video_id, require_audio=audio, has_tv_audio=bool(tr.tv_audio)
+        )
 
+    @staticmethod
+    def _check_audio(audio):
         if audio and resolve_ffmpeg_bin() is None:
             raise RuntimeError("ffmpeg недоступний на сервері — перевірка аудіо неможлива")
 
-        async with session_factory() as s:
-            stmt = (
-                select(Track)
-                .where(Track.is_banned.is_(False), Track.ytm_video_id.is_not(None))
-                .options(
-                    selectinload(Track.anime),
-                    selectinload(Track.artist_links).selectinload(TrackArtist.artist),
-                )
-                .order_by(Track.created_at.asc())
+    async def start(self, session_factory, *, limit=0, anime="", audio=False, audio_threshold=0.58,
+                    suggest=True, force=False, resume=False):
+        async with self._actions:
+            if self.is_running():
+                return {"started": False, "alreadyRunning": True, **self.get_status()}
+            if resume and not self._remaining:
+                raise ValueError("Немає призупиненого аудиту")
+            self._check_audio(self._state["audio"] if resume else audio)
+            async with session_factory() as session:
+                await self.refresh_catalog(session, None)
+                if not resume:
+                    stmt = (select(Track.id, Track.title, Track.tv_audio, Track.ytm_video_id,
+                                   Anime.title.label("anime"), Anime.title_ua)
+                            .outerjoin(Anime, Track.anime_id == Anime.id)
+                            .where(Track.is_banned.is_(False), Track.ytm_video_id.is_not(None))
+                            .order_by(Track.created_at, Track.id))
+                    tracks = (await session.execute(stmt)).all()
+
+            if not resume:
+                pending = {item["trackId"] for item in self._items}
+                skipped = held = 0
+                queue = []
+                needle = anime.strip().casefold()
+                for tr in tracks:
+                    if needle and not any(needle in (s or "").casefold() for s in (tr.title, tr.anime, tr.title_ua)):
+                        continue
+                    if not force and tr.id in pending:
+                        held += 1
+                    elif not force and self._verified(tr, audio):
+                        skipped += 1
+                    else:
+                        queue.append(tr.id)
+                self._remaining = queue[:limit] if limit else queue
+                self._state = {
+                    "total": len(self._remaining), "processed": 0, "skippedVerified": skipped,
+                    "skippedPending": held, "okCount": 0, "errors": 0, "currentTrackTitle": None,
+                    "anime": anime, "limit": limit, "audio": audio, "audioThreshold": audio_threshold,
+                    "suggest": suggest, "force": force, "startedAt": datetime.now(timezone.utc).isoformat(),
+                }
+            self._stop_requested = False
+            self._state.pop("saveError", None)
+            self._state.update(stopped=False, finishedAt=None if self._remaining else datetime.now(timezone.utc).isoformat())
+            await self.save()
+            if self._remaining:
+                self._task = asyncio.create_task(self._worker(session_factory))
+            return {"started": bool(self._remaining), "alreadyRunning": False, **self.get_status()}
+
+    async def _inspect(self, factory, tid, *, audio, threshold, suggest, single=False):
+        async with factory() as session:
+            track = await session.scalar(self._query().where(Track.id == tid))
+        if not track or track.is_banned or not track.ytm_video_id:
+            if single:
+                raise ValueError("Трек не має доступної YTM-прив’язки")
+            return False, None
+        if not single:
+            self._state["currentTrackTitle"] = track.title
+            if not self._state["force"] and (
+                self._verified(track, audio) or any(i["trackId"] == tid for i in self._items)
+            ):
+                return False, None
+        version = review_version(track)
+        previous = next((i for i in self._items if i["trackId"] == tid), None)
+        flagged, details = await inspect_single_track_detailed(
+            track, audio=audio, audio_threshold=threshold, suggest=suggest,
+        )
+        # An admin may edit or approve the binding during the external requests.
+        async with factory() as session:
+            current = await session.scalar(self._query().where(Track.id == tid))
+        if (not current or current.is_banned or review_version(current) != version
+                or current.verified_version != track.verified_version
+                or (previous is not None and previous not in self._items)):
+            if single:
+                raise ValueError("Трек змінився під час перевірки. Оновіть список.")
+            return False, None
+        self.remove_item(tid)
+        if flagged:
+            flagged.update(reviewVersion=version, checkedAt=datetime.now(timezone.utc).isoformat(),
+                           alreadyApproved=track.verified_version == version,
+                           audioThreshold=threshold if audio else None)
+            self._items.append(flagged)
+            ytm_verified_store.unmark(tid)
+        elif details.get("videoId"):
+            ytm_verified_store.mark_verified(
+                tid, details["videoId"], source="audio_ok" if details.get("audioChecked") else "ok",
+                meta_score=details.get("metaScore"), audio_score=details.get("audioScore"),
+                audio_checked=bool(details.get("audioChecked")), save=False,
             )
-            tracks = list((await s.execute(stmt)).scalars().all())
+            await asyncio.to_thread(ytm_verified_store.flush)
+        return True, flagged
 
-        if anime.strip():
-            needle = anime.strip().casefold()
-            tracks = [
-                tr
-                for tr in tracks
-                if needle in (tr.title or "").casefold()
-                or (tr.anime and needle in f"{tr.anime.title or ''} {tr.anime.title_ua or ''}".casefold())
-            ]
+    async def recheck(self, factory, tid, *, audio, threshold, suggest):
+        async with self._actions:
+            if self.is_running():
+                raise ValueError("Спочатку призупиніть аудит")
+            self._check_audio(audio)
+            _, flagged = await self._inspect(factory, tid, audio=audio, threshold=threshold,
+                                             suggest=suggest, single=True)
+            await self.save()
+            return flagged
 
-        skipped_verified = 0
-        if not force:
-            pending_tracks: list[Track] = []
-            for tr in tracks:
-                if ytm_verified_store.is_verified(
-                    tr.id,
-                    tr.ytm_video_id,
-                    require_audio=bool(audio),
-                    has_tv_audio=bool(tr.tv_audio),
-                ):
-                    skipped_verified += 1
-                else:
-                    pending_tracks.append(tr)
-            tracks = pending_tracks
-
-        if limit and limit > 0:
-            tracks = tracks[: int(limit)]
-
-        track_ids = [tr.id for tr in tracks]
-        self._stop_requested = False
-        self._items = []
-        self._state = {
-            "running": bool(track_ids),
-            "total": len(track_ids),
-            "processed": 0,
-            "skippedVerified": skipped_verified,
-            "okCount": 0,
-            "suspiciousCount": 0,
-            "withSuggestion": 0,
-            "errors": 0,
-            "currentTrackTitle": None,
-            "audio": bool(audio),
-            "audioThreshold": float(audio_threshold),
-            "suggest": bool(suggest),
-            "force": bool(force),
-            "startedAt": datetime.now(timezone.utc).isoformat(),
-            "finishedAt": None if track_ids else datetime.now(timezone.utc).isoformat(),
-            "stopped": False,
-        }
-
-        if not track_ids:
-            return {"started": False, "alreadyRunning": False, **self.get_status()}
-
-        async def _worker() -> None:
-            dirty_verified = False
-            try:
-                for tid in track_ids:
-                    if self._stop_requested:
-                        self._state["stopped"] = True
-                        break
-                    try:
-                        async with session_factory() as s:
-                            tr = (
-                                await s.execute(
-                                    select(Track)
-                                    .where(Track.id == tid)
-                                    .options(
-                                        selectinload(Track.anime),
-                                        selectinload(Track.artist_links).selectinload(TrackArtist.artist),
-                                    )
-                                )
-                            ).scalar_one_or_none()
-                        if tr is None or tr.is_banned or not tr.ytm_video_id:
-                            continue
-                        self._state["currentTrackTitle"] = tr.title
-                        flagged, details = await inspect_single_track_detailed(
-                            tr,
-                            audio=bool(audio),
-                            audio_threshold=float(audio_threshold),
-                            suggest=bool(suggest),
-                        )
-                        if flagged is not None:
-                            self._items.append(flagged)
-                        else:
-                            self._state["okCount"] += 1
-                            if details.get("videoId"):
-                                ytm_verified_store.mark_verified(
-                                    tr.id,
-                                    details["videoId"],
-                                    source="audio_ok" if details.get("audioChecked") else "ok",
-                                    meta_score=details.get("metaScore"),
-                                    audio_score=details.get("audioScore"),
-                                    audio_checked=bool(details.get("audioChecked")),
-                                    save=False,
-                                )
-                                dirty_verified = True
-                                if self._state["okCount"] % 10 == 0:
-                                    ytm_verified_store.flush()
-                                    dirty_verified = False
-                    except Exception as exc:
-                        logger.warning("YTM audit error for track %s: %s", tid, exc)
-                        self._state["errors"] += 1
-                    finally:
-                        self._state["processed"] += 1
-                    await asyncio.sleep(0.15)
-            finally:
-                if dirty_verified:
-                    ytm_verified_store.flush()
-                self._state["running"] = False
+    async def _worker(self, factory):
+        try:
+            while self._remaining and not self._stop_requested:
+                tid = self._remaining[0]
+                try:
+                    checked, flagged = await self._inspect(
+                        factory, tid, audio=self._state["audio"], threshold=self._state["audioThreshold"],
+                        suggest=self._state["suggest"],
+                    )
+                    if checked and not flagged:
+                        self._state["okCount"] += 1
+                except Exception as exc:
+                    logger.warning("YTM audit error for track %s: %s", tid, exc)
+                    self._state["errors"] += 1
+                self._remaining.pop(0)
+                self._state["processed"] += 1
                 self._state["currentTrackTitle"] = None
-                self._state["finishedAt"] = datetime.now(timezone.utc).isoformat()
-
-        self._task = asyncio.create_task(_worker())
-        return {"started": True, "alreadyRunning": False, **self.get_status()}
+                await self.save()
+                if self._remaining and not self._stop_requested:
+                    await asyncio.sleep(0.15)
+        except OSError:
+            logger.exception("Could not save audit progress")
+            self._state["saveError"] = True
+        finally:
+            self._state.update(stopped=bool(self._remaining), currentTrackTitle=None,
+                               finishedAt=datetime.now(timezone.utc).isoformat())
+            try:
+                await self.save()
+            except OSError:
+                self._state["saveError"] = True
+                logger.exception("Could not save final audit progress")
 
 
 ytm_audit_runner = YtmAuditRunner()

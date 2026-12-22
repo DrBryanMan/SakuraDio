@@ -9,6 +9,7 @@ import { mediaUrl } from "../core/config.js";
 import { getAnimeTitleLang } from "../core/theme.js";
 import { createAutocomplete } from "../components/autocomplete.js";
 import { openFluentDialog } from "../components/dialog.js";
+import { openYtmArtistModal } from "../components/ytm-artist-modal.js";
 import { showToast } from "../components/toast.js";
 
 function buildTrackFormControls({ animeId = "", track = null, prefillFile = null, onAnalyzed = null }) {
@@ -834,6 +835,32 @@ export function openEditArtistModal(artist, onSaved = null) {
     "Підтягнути з YTM / Hikka",
   );
 
+  const replaceYtmBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn subtle sm",
+      title: "Обрати інший канал YouTube Music і замінити метадані виконавця",
+      onclick: () =>
+        openYtmArtistModal(artist, {
+          onUpdated: (item) => {
+            if (item) {
+              photoCtl.setUrl(item.photo || "");
+              bannerCtl.setUrl(item.banner || "");
+              bioInput.value = item.bio || "";
+              subscribersInput.value = item.subscribers || "";
+              ytmUrlInput.value = item.links?.youtubeMusic || "";
+              if (item.links?.spotify) spotifyUrlInput.value = item.links.spotify;
+              artist = item;
+            }
+            if (typeof onSaved === "function") onSaved();
+          },
+        }),
+    },
+    icon("ytm", "sm"),
+    "Замінити канал YTM",
+  );
+
   let dlg;
   const save = async () => {
     if (!nameInput.value.trim()) {
@@ -887,7 +914,12 @@ export function openEditArtistModal(artist, onSaved = null) {
       h(
         "div",
         { class: "form-grid" },
-        h("div", { class: "span-2", style: { display: "flex", justifyContent: "flex-end" } }, syncMetaBtn),
+        h(
+          "div",
+          { class: "span-2", style: { display: "flex", justifyContent: "flex-end", gap: "8px", flexWrap: "wrap" } },
+          replaceYtmBtn,
+          syncMetaBtn,
+        ),
         h("div", { class: "field" }, h("label", { class: "req" }, "Ім'я"), nameInput),
         h("div", { class: "field" }, h("label", null, "Псевдонім"), aliasInput),
         h("div", { class: "field" }, h("label", null, "Фото (URL)"), photoCtl.urlInput),

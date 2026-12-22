@@ -46,6 +46,7 @@ import { STREAM_CHANNELS } from "../core/personal-player-logic.js";
 import { wsRequestTrack, wsUnvote } from "../core/ws.js";
 import { createFavoriteButton, openAuthDialog } from "./auth-dialog.js";
 import { createPlaylistAddButton } from "./playlist-picker.js";
+import { createTrackReviewButtons } from "./track-review.js";
 import { openOrderDialog } from "./order-dialog.js";
 import { openSearchModal } from "./search-modal.js";
 import { openChatModal } from "./chat-modal.js";
@@ -53,11 +54,16 @@ import { openYtmVersionModal } from "./ytm-version-modal.js";
 import { mountPlayerVisualizer } from "./visualizer.js";
 import { createHolidayCountdownEl, createSnowcapEl } from "./holiday.js";
 import { createNotificationBellButton } from "./notification-center.js";
-import { createLiveReactionsButton } from "./live-reactions.js";
+import { createLiveReactionsButton, LIVE_REACTION_EMOJIS, sendLiveReaction } from "./live-reactions.js";
 import { isDocumentPiPSupported, isPiPOpen, onPiPStateChange, togglePiPPlayer } from "./pip-player.js";
 import { openSleepTimerDialog } from "./sleep-timer-dialog.js";
 import { formatSleepRemaining, isSleepTimerActive } from "../core/sleep-timer-logic.js";
 import { getSleepTimerRemainingNowMs } from "../core/sleep-timer.js";
+import {
+  getMobileNavIds,
+  getPinnedPlayerActions,
+  MOBILE_NAV_OPTION_MAP,
+} from "../core/ui-prefs.js";
 import { renderMetaLinks } from "./anime-cards.js";
 import { showToast } from "./toast.js";
 import { attachDioMenacing } from "./menacing.js";
@@ -513,21 +519,25 @@ function createLiveStatusEl({ connState, syncText, listeners }) {
   );
 }
 
-function renderMobileMoreSheet({ effDark, connState, syncText, listeners }) {
+function isRouteActive(route) {
+  return (
+    store.route === route ||
+    (route === "/catalog" && (store.route === "/artists" || store.route.startsWith("/artist/"))) ||
+    (route === "/playlists" && store.route.startsWith("/playlists/")) ||
+    (route === "/settings" && store.route.startsWith("/settings/"))
+  );
+}
+
+function renderMobileMoreSheet({ effDark, connState, syncText, listeners, pinnedMobileSet }) {
   const sheet = ensureMobileMoreSheet();
-  const moreLink = (route, label, ic) =>
-    h(
+  const moreLink = (id, route, label, ic) => {
+    if (pinnedMobileSet?.has(id)) return null;
+    return h(
       "a",
       {
         href: routeHref(route),
         class: "mobile-more-item",
-        "aria-current":
-          store.route === route ||
-          (route === "/catalog" && (store.route === "/artists" || store.route.startsWith("/artist/"))) ||
-          (route === "/playlists" && store.route.startsWith("/playlists/")) ||
-          (route === "/settings" && store.route.startsWith("/settings/"))
-            ? "page"
-            : undefined,
+        "aria-current": isRouteActive(route) ? "page" : undefined,
         onclick: (e) => {
           e.preventDefault();
           closeMobileMoreSheet();
@@ -537,18 +547,21 @@ function renderMobileMoreSheet({ effDark, connState, syncText, listeners }) {
       icon(ic),
       h("span", { class: "truncate" }, label),
     );
+  };
 
   const listItems = [
-    moreLink("/playlists", t.nav.playlists, "playlist"),
-    moreLink("/users", t.nav.users, "trophy"),
-    moreLink("/share", "Віджети", "widget"),
-    moreLink("/partners", "Партнери", "globe"),
-  ];
-  if (store.session.isAdmin) {
-    listItems.push(moreLink("/admin", t.nav.admin, "database"));
-  }
+    moreLink("radio", "/", t.nav.radio, "live"),
+    moreLink("catalog", "/catalog", t.nav.catalog, "library"),
+    moreLink("playlists", "/playlists", t.nav.playlists, "playlist"),
+    moreLink("chat", "/chat", t.nav.chat, "chat"),
+    moreLink("requests", "/requests", t.nav.requests, "requests"),
+    moreLink("users", "/users", t.nav.users, "trophy"),
+    moreLink("share", "/share", "Віджети", "widget"),
+    moreLink("partners", "/partners", "Партнери", "globe"),
+    store.session.isAdmin ? moreLink("admin", "/admin", t.nav.admin, "database") : null,
+    moreLink("settings", "/settings", t.nav.settings, "settings"),
+  ].filter(Boolean);
   const holidayOn = getHolidayMode() === "on";
-  listItems.push(moreLink("/settings", t.nav.settings, "settings"));
   listItems.push(
     h(
       "button",
@@ -604,24 +617,19 @@ function renderNavPane() {
   const listeners = Math.max(1, Number(store.radio.listenersCount || 0));
   const effDark = getEffectiveScheme() === "dark";
 
-  const navLink = (route, label, ic, badgeVal = null, badgeClass = "", { dataset = undefined } = {}) =>
+  const navLink = (route, label, ic, badgeVal = null, badgeClass = "", { dataset = undefined, extraClass = "", onClickOverride = null } = {}) =>
     h(
       "a",
       {
         href: routeHref(route),
-        class: "nav-item",
+        class: `nav-item${extraClass ? ` ${extraClass}` : ""}`,
         title: label,
         dataset,
-        "aria-current":
-          store.route === route ||
-          (route === "/catalog" && (store.route === "/artists" || store.route.startsWith("/artist/"))) ||
-          (route === "/playlists" && store.route.startsWith("/playlists/")) ||
-          (route === "/settings" && store.route.startsWith("/settings/"))
-            ? "page"
-            : undefined,
+        "aria-current": isRouteActive(route) ? "page" : undefined,
         onclick: (e) => {
           e.preventDefault();
-          navigate(route);
+          if (onClickOverride) onClickOverride();
+          else navigate(route);
         },
       },
       icon(ic),
@@ -633,7 +641,7 @@ function renderNavPane() {
     ? [
         h("div", { class: "nav-sep" }),
         h("div", { class: "nav-header" }, "Керування"),
-        navLink("/admin", t.nav.admin, "database", null, "", { dataset: { mobileSecondary: "true" } }),
+        navLink("/admin", t.nav.admin, "database", null, "", { dataset: { desktopNav: "true" } }),
       ]
     : [];
 
@@ -677,6 +685,45 @@ function renderNavPane() {
   const chatUnread = Number(store.chat.unreadCount || 0);
   const chatMentions = Number(store.chat.unreadMentions || 0);
 
+  const pinnedMobileIds = getMobileNavIds({ isAdmin: store.session.isAdmin });
+  const pinnedMobileSet = new Set(pinnedMobileIds);
+  nav.style.setProperty("--mobile-nav-cols", String(pinnedMobileIds.length + 1));
+
+  const mobilePinnedItems = pinnedMobileIds
+    .map((id) => {
+      const opt = MOBILE_NAV_OPTION_MAP.get(id);
+      if (!opt) return null;
+      let badgeVal = null;
+      let badgeClass = "";
+      const dataset = {};
+      let onClickOverride = null;
+      if (id === "chat") {
+        if (chatUnread > 0) {
+          badgeVal = chatUnread > 99 ? "99+" : chatUnread;
+          badgeClass = chatMentions > 0 ? "solid" : "accent";
+          dataset.mobileBadge = "true";
+        }
+        dataset.mobileChatHighlight = "true";
+      } else if (id === "playlists" && store.radio.activePlaylist?.id) {
+        badgeVal = "LIVE";
+        badgeClass = "accent";
+        dataset.mobileBadge = "true";
+      } else if (id === "profile" && !store.session.user) {
+        onClickOverride = () => openAuthDialog({ initialTab: "login" });
+      }
+      return navLink(opt.route, opt.label, opt.icon, badgeVal, badgeClass, {
+        dataset,
+        extraClass: "nav-mobile-pin",
+        onClickOverride,
+      });
+    })
+    .filter(Boolean);
+
+  const isCurrentInMobilePins = pinnedMobileIds.some((id) => {
+    const opt = MOBILE_NAV_OPTION_MAP.get(id);
+    return opt ? isRouteActive(opt.route) : false;
+  });
+
   const mobileMoreBtn = h(
     "button",
     {
@@ -686,12 +733,7 @@ function renderNavPane() {
       popovertargetaction: "toggle",
       "aria-controls": "mobile-nav-more",
       "aria-expanded": String(isMobileMoreOpen()),
-      "aria-current":
-        ["/profile", "/premium", "/settings", "/admin", "/users", "/playlists", "/share", "/partners"].includes(store.route) ||
-        store.route.startsWith("/playlists/") ||
-        store.route.startsWith("/settings/")
-          ? "page"
-          : undefined,
+      "aria-current": !isCurrentInMobilePins ? "page" : undefined,
       title: t.nav.more,
       "aria-label": t.nav.more,
       onclick: () => {
@@ -707,15 +749,15 @@ function renderNavPane() {
   );
 
   nav.replaceChildren(
-    navLink("/", t.nav.radio, "live", queueLen > 0 ? queueLen : null, "accent"),
-    navLink("/catalog", t.nav.catalog, "library", catalogCount > 0 ? catalogCount : null),
+    navLink("/", t.nav.radio, "live", queueLen > 0 ? queueLen : null, "accent", { dataset: { desktopNav: "true" } }),
+    navLink("/catalog", t.nav.catalog, "library", catalogCount > 0 ? catalogCount : null, "", { dataset: { desktopNav: "true" } }),
     navLink(
       "/playlists",
       t.nav.playlists,
       "playlist",
       store.radio.activePlaylist?.id ? "LIVE" : null,
       "accent",
-      { dataset: { mobileSecondary: "true" } },
+      { dataset: { desktopNav: "true" } },
     ),
     navLink(
       "/chat",
@@ -723,10 +765,10 @@ function renderNavPane() {
       "chat",
       chatUnread > 0 ? (chatUnread > 99 ? "99+" : chatUnread) : null,
       chatMentions > 0 ? "solid" : "accent",
-      { dataset: { mobileBadge: "true", mobileChatHighlight: "true" } },
+      { dataset: { desktopNav: "true" } },
     ),
-    navLink("/requests", t.nav.requests, "requests"),
-    navLink("/users", t.nav.users, "trophy", null, "", { dataset: { mobileSecondary: "true" } }),
+    navLink("/requests", t.nav.requests, "requests", null, "", { dataset: { desktopNav: "true" } }),
+    navLink("/users", t.nav.users, "trophy", null, "", { dataset: { desktopNav: "true" } }),
     ...adminSection,
     h("div", { class: "nav-spacer" }),
     profileCard,
@@ -734,10 +776,11 @@ function renderNavPane() {
     createLiveStatusEl({ connState, syncText, listeners }),
     h("div", { class: "nav-sep" }),
     h("div", { class: "nav-footer" }, navLink("/settings", t.nav.settings, "settings"), holidayBtn, themeBtn),
+    ...mobilePinnedItems,
     mobileMoreBtn,
   );
 
-  renderMobileMoreSheet({ effDark, connState, syncText, listeners });
+  renderMobileMoreSheet({ effDark, connState, syncText, listeners, pinnedMobileSet });
 }
 
 /* ── Persistent Floating Player Bar (Mounted ONCE so AudioMotionAnalyzer canvas stays alive!) ── */
@@ -752,10 +795,14 @@ let fpTimeEl = null;
 let fpVolBtn = null;
 let fpVolSlider = null;
 let fpFavSlot = null;
+let fpLiveReactSlot = null;
 let fpPersonalSlot = null;
 let fpAdminSlot = null;
 let fpPlayBtn = null;
 let fpSleepBtn = null;
+let fpPipBtn = null;
+let fpMoreBtn = null;
+let fpMorePopover = null;
 let fpQueueDock = null;
 let fpQueueTrigger = null;
 let fpQueueLayers = null;
@@ -1463,6 +1510,7 @@ function mountFloatingPlayerBar() {
   syncSliderFill(fpVolSlider);
 
   fpFavSlot = h("div", { class: "fp-fav-slot" });
+  fpLiveReactSlot = h("div", { class: "fp-live-react-slot" }, createLiveReactionsButton());
   fpPersonalSlot = h("div", { class: "fp-personal-controls" });
   fpAdminSlot = h("div", { class: "fp-admin-extra" });
 
@@ -1486,7 +1534,7 @@ function mountFloatingPlayerBar() {
   );
   syncFloatingSleepButton();
 
-  let fpPipBtn = null;
+  fpPipBtn = null;
   if (isDocumentPiPSupported()) {
     fpPipBtn = h(
       "button",
@@ -1501,12 +1549,42 @@ function mountFloatingPlayerBar() {
       icon("pip", "sm"),
     );
     onPiPStateChange((open) => {
-      if (!fpPipBtn) return;
-      fpPipBtn.classList.toggle("is-active", open);
-      fpPipBtn.setAttribute("aria-pressed", String(open));
-      fpPipBtn.title = open ? "Закрити плаваюче вікно плеєра" : "Відкріпити міні-плеєр поверх вікон (Picture-in-Picture)";
+      if (fpPipBtn) {
+        fpPipBtn.classList.toggle("is-active", open);
+        fpPipBtn.setAttribute("aria-pressed", String(open));
+        fpPipBtn.title = open ? "Закрити плаваюче вікно плеєра" : "Відкріпити міні-плеєр поверх вікон (Picture-in-Picture)";
+      }
+      syncPlayerMoreIndicator();
+      if (isPlayerMoreOpen()) renderPlayerMorePopover();
     });
   }
+
+  ensurePlayerMorePopover();
+  fpMoreBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn subtle icon-only sm fp-more-btn",
+      popovertarget: "fp-more-popover",
+      popovertargetaction: "toggle",
+      "aria-controls": "fp-more-popover",
+      "aria-expanded": "false",
+      title: "Більше дій плеєра",
+      "aria-label": "Більше дій плеєра",
+      onclick: () => {
+        if (supportsPopover()) return;
+        const pop = ensurePlayerMorePopover();
+        const nextOpen = !pop.classList.contains("is-open");
+        if (nextOpen) {
+          renderPlayerMorePopover();
+          positionPlayerMoreFallback();
+        }
+        pop.classList.toggle("is-open", nextOpen);
+        syncPlayerMoreExpanded();
+      },
+    },
+    icon("more", "sm"),
+  );
 
   const vizCrownSlot = h("div", { class: "fp-viz-crown", "aria-hidden": "true" });
   const vizBgSlot = h("div", { class: "fp-viz-bg", "aria-hidden": "true" });
@@ -1527,9 +1605,10 @@ function mountFloatingPlayerBar() {
       h("div", { class: "fp-vol" }, fpVolBtn, fpVolSlider),
       fpFavSlot,
       fpPersonalSlot,
-      createLiveReactionsButton(),
+      fpLiveReactSlot,
       fpSleepBtn,
       fpPipBtn,
+      fpMoreBtn,
       fpPlayBtn,
       fpAdminSlot,
     ),
@@ -1624,6 +1703,281 @@ let lastControlsPersonalSig = "";
 let lastControlsAdminSig = "";
 let lastSleepBtnSig = "";
 
+function isPlayerMoreOpen() {
+  if (!fpMorePopover) return false;
+  return supportsPopover()
+    ? fpMorePopover.matches(":popover-open")
+    : fpMorePopover.classList.contains("is-open");
+}
+
+function syncPlayerMoreExpanded() {
+  if (fpMoreBtn) {
+    fpMoreBtn.setAttribute("aria-expanded", String(isPlayerMoreOpen()));
+  }
+}
+
+function closePlayerMorePopover() {
+  if (!fpMorePopover || !isPlayerMoreOpen()) return;
+  if (supportsPopover()) {
+    try {
+      fpMorePopover.hidePopover();
+    } catch {}
+  } else {
+    fpMorePopover.classList.remove("is-open");
+  }
+  syncPlayerMoreExpanded();
+}
+
+function positionPlayerMoreFallback() {
+  if (!fpMorePopover || !fpMoreBtn) return;
+  if (typeof CSS !== "undefined" && CSS.supports?.("position-area: block-start")) return;
+  const rect = fpMoreBtn.getBoundingClientRect();
+  const popW = Math.min(276, window.innerWidth - 16);
+  const left = Math.max(8, Math.min(window.innerWidth - popW - 8, rect.right - popW));
+  const bottom = Math.max(12, window.innerHeight - rect.top + 8);
+  fpMorePopover.style.left = `${Math.round(left)}px`;
+  fpMorePopover.style.right = "auto";
+  fpMorePopover.style.top = "auto";
+  fpMorePopover.style.bottom = `${Math.round(bottom)}px`;
+}
+
+function ensurePlayerMorePopover() {
+  if (fpMorePopover && fpMorePopover.isConnected) return fpMorePopover;
+  fpMorePopover = h("div", {
+    id: "fp-more-popover",
+    popover: "auto",
+    class: "fp-more-popover",
+    "aria-label": "Додаткові дії плеєра",
+  });
+  fpMorePopover.addEventListener("beforetoggle", (e) => {
+    if (e.newState === "open") {
+      renderPlayerMorePopover();
+      requestAnimationFrame(positionPlayerMoreFallback);
+    }
+  });
+  fpMorePopover.addEventListener("toggle", syncPlayerMoreExpanded);
+  document.body.appendChild(fpMorePopover);
+  return fpMorePopover;
+}
+
+function syncPlayerMoreIndicator() {
+  if (!fpMoreBtn) return;
+  const pinnedSet = new Set(getPinnedPlayerActions());
+  const hasActiveHidden =
+    (!pinnedSet.has("sleepTimer") && isSleepTimerActive(store.sleepTimer)) ||
+    (isDocumentPiPSupported() && !pinnedSet.has("pip") && isPiPOpen());
+  fpMoreBtn.classList.toggle("has-active-hidden", hasActiveHidden);
+}
+
+function renderPlayerMorePopover() {
+  const pop = ensurePlayerMorePopover();
+  const pinnedSet = new Set(getPinnedPlayerActions());
+  const isPersonal = isPersonalStreamActive();
+  const cur = getActivePlaybackTrack();
+  const sections = [];
+
+  if (!isPersonal && cur && !pinnedSet.has("reactions")) {
+    const mineSet = new Set(Array.isArray(store.radio.liveReactions?.mine) ? store.radio.liveReactions.mine : []);
+    sections.push(
+      h(
+        "div",
+        { class: "fp-more-reactions", role: "group", "aria-label": "Живі реакції в етер" },
+        ...LIVE_REACTION_EMOJIS.map((em) => {
+          const isMine = mineSet.has(em);
+          return h(
+            "button",
+            {
+              type: "button",
+              class: `fp-more-react-btn${isMine ? " is-mine" : ""}`,
+              "aria-pressed": String(isMine),
+              title: `Реакція ${em} на трек`,
+              onclick: (e) => {
+                e.stopPropagation();
+                sendLiveReaction(em);
+              },
+            },
+            em,
+          );
+        }),
+      ),
+    );
+  }
+
+  const actionItems = [];
+  if (cur) {
+    if (!pinnedSet.has("favorite")) {
+      const btn = createFavoriteButton(cur, { size: "sm", withLabel: true, subtle: true });
+      btn.classList.add("fp-more-item");
+      actionItems.push(btn);
+    }
+    if (!pinnedSet.has("playlistAdd")) {
+      const btn = createPlaylistAddButton(cur, { size: "sm", withLabel: true, subtle: true });
+      btn.classList.add("fp-more-item");
+      btn.addEventListener("click", () => closePlayerMorePopover());
+      actionItems.push(btn);
+    }
+    if (!pinnedSet.has("verify") || !pinnedSet.has("report")) {
+      const [verifyBtn, reportBtn] = createTrackReviewButtons(cur, true, { withLabel: true });
+      if (!pinnedSet.has("verify")) {
+        verifyBtn.classList.add("fp-more-item");
+        verifyBtn.addEventListener("click", () => closePlayerMorePopover());
+        actionItems.push(verifyBtn);
+      }
+      if (!pinnedSet.has("report")) {
+        reportBtn.classList.add("fp-more-item");
+        reportBtn.addEventListener("click", () => closePlayerMorePopover());
+        actionItems.push(reportBtn);
+      }
+    }
+  }
+
+  if (!pinnedSet.has("sleepTimer")) {
+    const st = store.sleepTimer;
+    const sleepActive = isSleepTimerActive(st);
+    const sleepBadge = sleepActive
+      ? st.mode === "end_of_track"
+        ? "До кінця"
+        : formatSleepRemaining(getSleepTimerRemainingNowMs())
+      : null;
+    actionItems.push(
+      h(
+        "button",
+        {
+          type: "button",
+          class: `btn subtle sm fp-more-item${sleepActive ? " is-active" : ""}`,
+          "aria-pressed": String(sleepActive),
+          onclick: () => {
+            closePlayerMorePopover();
+            openSleepTimerDialog();
+          },
+        },
+        icon("moon", "sm"),
+        h("span", { class: "fp-more-item-label" }, "Таймер сну"),
+        sleepBadge ? h("span", { class: "badge accent num fp-more-item-badge" }, sleepBadge) : null,
+      ),
+    );
+  }
+
+  if (isDocumentPiPSupported() && !pinnedSet.has("pip")) {
+    const pipActive = isPiPOpen();
+    actionItems.push(
+      h(
+        "button",
+        {
+          type: "button",
+          class: `btn subtle sm fp-more-item${pipActive ? " is-active" : ""}`,
+          "aria-pressed": String(pipActive),
+          onclick: () => {
+            closePlayerMorePopover();
+            togglePiPPlayer();
+          },
+        },
+        icon("pip", "sm"),
+        h("span", { class: "fp-more-item-label" }, pipActive ? "Закрити міні-плеєр" : "Міні-плеєр (PiP)"),
+      ),
+    );
+  }
+
+  if (actionItems.length) {
+    sections.push(h("div", { class: "fp-more-group" }, ...actionItems));
+  }
+
+  if (store.session.isAdmin && !isPersonal && !pinnedSet.has("admin")) {
+    const toggleBroadcast = async (pauseNext) => {
+      closePlayerMorePopover();
+      try {
+        await setBroadcastPausedApi(pauseNext);
+      } catch (err) {
+        showToast(err.message, "err");
+      }
+    };
+    const adminItems = [];
+    if (store.radio.broadcastPaused) {
+      adminItems.push(
+        h(
+          "button",
+          {
+            type: "button",
+            class: "btn subtle sm fp-more-item is-active",
+            onclick: () => toggleBroadcast(false),
+          },
+          icon("radio", "sm"),
+          h("span", { class: "fp-more-item-label" }, t.radio.resumeBroadcast),
+        ),
+      );
+    } else if (cur) {
+      adminItems.push(
+        h(
+          "button",
+          {
+            type: "button",
+            class: "btn subtle sm fp-more-item",
+            onclick: () => {
+              closePlayerMorePopover();
+              openYtmVersionModal(cur);
+            },
+          },
+          icon("sync", "sm"),
+          h("span", { class: "fp-more-item-label" }, t.radio.changeVersion),
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            class: "btn subtle sm fp-more-item",
+            onclick: async () => {
+              closePlayerMorePopover();
+              try {
+                await apiRequest("/api/admin/radio/skip", { method: "POST" });
+              } catch (err) {
+                showToast(err.message, "err");
+              }
+            },
+          },
+          icon("skip", "sm"),
+          h("span", { class: "fp-more-item-label" }, t.radio.skipTrack),
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            class: "btn subtle sm fp-more-item",
+            onclick: () => toggleBroadcast(true),
+          },
+          icon("pause", "sm"),
+          h("span", { class: "fp-more-item-label" }, t.radio.pauseBroadcast),
+        ),
+      );
+    }
+    if (adminItems.length) {
+      sections.push(
+        h("div", { class: "fp-more-sep" }),
+        h("div", { class: "fp-more-section-label" }, "Етер (адмін)"),
+        h("div", { class: "fp-more-group" }, ...adminItems),
+      );
+    }
+  }
+
+  sections.push(
+    h("div", { class: "fp-more-sep" }),
+    h(
+      "button",
+      {
+        type: "button",
+        class: "btn subtle sm fp-more-item fp-more-customize",
+        onclick: () => {
+          closePlayerMorePopover();
+          navigate("/settings#settings-ui");
+        },
+      },
+      icon("settings", "sm"),
+      h("span", { class: "fp-more-item-label" }, "Налаштувати кнопки"),
+    ),
+  );
+
+  pop.replaceChildren(...sections);
+}
+
 function syncFloatingSleepButton() {
   if (!fpSleepBtn) return;
   const st = store.sleepTimer;
@@ -1655,6 +2009,8 @@ function syncFloatingSleepButton() {
   } else {
     fpSleepBtn.replaceChildren(icon("moon", "sm"));
   }
+  syncPlayerMoreIndicator();
+  if (isPlayerMoreOpen()) renderPlayerMorePopover();
 }
 let lastProgressText = "";
 let lastRadioTitlebarSig = "";
@@ -1704,17 +2060,39 @@ function updateFloatingPlayerControls() {
       fpPlayBtn.replaceChildren(icon(listening ? (isPersonal ? "pause" : "stop") : "play"));
     }
   }
+  const pinnedActions = getPinnedPlayerActions();
+  const pinnedSet = new Set(pinnedActions);
+  const pinnedKey = pinnedActions.join(",");
+
+  if (fpLiveReactSlot) {
+    fpLiveReactSlot.hidden = !pinnedSet.has("reactions");
+  }
+  if (fpSleepBtn) {
+    fpSleepBtn.hidden = !pinnedSet.has("sleepTimer");
+  }
+  if (fpPipBtn) {
+    fpPipBtn.hidden = !pinnedSet.has("pip");
+  }
+  syncPlayerMoreIndicator();
+
   if (fpFavSlot) {
     const favSig = cur
-      ? `${cur.id}:${store.session.user?.id || ""}:${store.session.isAdmin ? 1 : 0}:${store.session.favoriteTrackIds?.has(cur.id) ? 1 : 0}:${store.session.playlistTrackIds?.has(cur.id) ? 1 : 0}:${(store.session.myPlaylists || []).length}`
+      ? [pinnedKey, cur.id, cur.reviewVersion, cur.verified, cur.alternatePlayback, cur.ytmVideoId,
+          store.session.user?.id, store.session.isAdmin, store.session.favoriteTrackIds?.has(cur.id),
+          store.session.playlistTrackIds?.has(cur.id), store.session.myPlaylists?.length].join(":")
       : "";
     if (favSig !== lastControlsFavSig) {
       lastControlsFavSig = favSig;
       if (cur) {
-        fpFavSlot.replaceChildren(
-          createFavoriteButton(cur, { size: "sm" }),
-          createPlaylistAddButton(cur, { size: "sm" }),
-        );
+        const slotBtns = [];
+        if (pinnedSet.has("favorite")) slotBtns.push(createFavoriteButton(cur, { size: "sm" }));
+        if (pinnedSet.has("playlistAdd")) slotBtns.push(createPlaylistAddButton(cur, { size: "sm" }));
+        if (pinnedSet.has("verify") || pinnedSet.has("report")) {
+          const [verifyBtn, reportBtn] = createTrackReviewButtons(cur, true);
+          if (pinnedSet.has("verify")) slotBtns.push(verifyBtn);
+          if (pinnedSet.has("report")) slotBtns.push(reportBtn);
+        }
+        fpFavSlot.replaceChildren(...slotBtns);
       } else {
         fpFavSlot.replaceChildren();
       }
@@ -1792,80 +2170,84 @@ function updateFloatingPlayerControls() {
     }
   }
   if (fpAdminSlot) {
-    const adminSig = `${isPersonal ? 1 : 0}:${store.session.isAdmin ? 1 : 0}:${store.radio.broadcastPaused ? 1 : 0}:${cur?.id || ""}`;
+    const showAdminBar = pinnedSet.has("admin") && !isPersonal && store.session.isAdmin;
+    const adminSig = `${showAdminBar ? 1 : 0}:${store.radio.broadcastPaused ? 1 : 0}:${cur?.id || ""}`;
     if (adminSig !== lastControlsAdminSig) {
       lastControlsAdminSig = adminSig;
-      if (isPersonal) {
+      if (!showAdminBar) {
         fpAdminSlot.replaceChildren();
-        return;
-      }
-      const toggleBroadcastFromBar = async (pauseNext) => {
-        try {
-          await setBroadcastPausedApi(pauseNext);
-        } catch (err) {
-          showToast(err.message, "err");
-        }
-      };
-      if (store.session.isAdmin && store.radio.broadcastPaused) {
-        fpAdminSlot.replaceChildren(
-          h(
-            "button",
-            {
-              type: "button",
-              class: "btn accent icon-only sm",
-              title: t.radio.resumeBroadcast,
-              "aria-label": t.radio.resumeBroadcast,
-              onclick: () => toggleBroadcastFromBar(false),
-            },
-            icon("radio", "sm"),
-          ),
-        );
-      } else if (store.session.isAdmin && cur) {
-        fpAdminSlot.replaceChildren(
-          h(
-            "button",
-            {
-              type: "button",
-              class: "btn subtle icon-only sm",
-              title: t.radio.changeVersion,
-              "aria-label": t.radio.changeVersion,
-              onclick: () => openYtmVersionModal(cur),
-            },
-            icon("sync", "sm"),
-          ),
-          h(
-            "button",
-            {
-              type: "button",
-              class: "btn subtle icon-only sm",
-              title: t.radio.skipTrack,
-              "aria-label": t.radio.skipTrack,
-              onclick: async () => {
-                try {
-                  await apiRequest("/api/admin/radio/skip", { method: "POST" });
-                } catch (err) {
-                  showToast(err.message, "err");
-                }
-              },
-            },
-            icon("skip", "sm"),
-          ),
-          h(
-            "button",
-            {
-              type: "button",
-              class: "btn subtle icon-only sm",
-              title: t.radio.pauseBroadcast,
-              "aria-label": t.radio.pauseBroadcast,
-              onclick: () => toggleBroadcastFromBar(true),
-            },
-            icon("pause", "sm"),
-          ),
-        );
       } else {
-        fpAdminSlot.replaceChildren();
+        const toggleBroadcastFromBar = async (pauseNext) => {
+          try {
+            await setBroadcastPausedApi(pauseNext);
+          } catch (err) {
+            showToast(err.message, "err");
+          }
+        };
+        if (store.radio.broadcastPaused) {
+          fpAdminSlot.replaceChildren(
+            h(
+              "button",
+              {
+                type: "button",
+                class: "btn accent icon-only sm",
+                title: t.radio.resumeBroadcast,
+                "aria-label": t.radio.resumeBroadcast,
+                onclick: () => toggleBroadcastFromBar(false),
+              },
+              icon("radio", "sm"),
+            ),
+          );
+        } else if (cur) {
+          fpAdminSlot.replaceChildren(
+            h(
+              "button",
+              {
+                type: "button",
+                class: "btn subtle icon-only sm",
+                title: t.radio.changeVersion,
+                "aria-label": t.radio.changeVersion,
+                onclick: () => openYtmVersionModal(cur),
+              },
+              icon("sync", "sm"),
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "btn subtle icon-only sm",
+                title: t.radio.skipTrack,
+                "aria-label": t.radio.skipTrack,
+                onclick: async () => {
+                  try {
+                    await apiRequest("/api/admin/radio/skip", { method: "POST" });
+                  } catch (err) {
+                    showToast(err.message, "err");
+                  }
+                },
+              },
+              icon("skip", "sm"),
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "btn subtle icon-only sm",
+                title: t.radio.pauseBroadcast,
+                "aria-label": t.radio.pauseBroadcast,
+                onclick: () => toggleBroadcastFromBar(true),
+              },
+              icon("pause", "sm"),
+            ),
+          );
+        } else {
+          fpAdminSlot.replaceChildren();
+        }
       }
     }
+  }
+  if (isPlayerMoreOpen()) {
+    renderPlayerMorePopover();
   }
 }
 
@@ -1903,6 +2285,7 @@ export function initShell() {
 
   subscribe("route", () => {
     closeMobileMoreSheet();
+    closePlayerMorePopover();
     renderTitleBar();
     renderNavPane();
   });
@@ -1959,6 +2342,7 @@ export function initShell() {
     updateFloatingPlayerQueue();
   });
   subscribe("audio", updateFloatingPlayerControls);
+  subscribe("trackReview", updateFloatingPlayerControls);
   subscribe("sleepTimer", syncFloatingSleepButton);
   subscribe("progress", updateFloatingPlayerProgress);
   subscribe("chatUnread", () => {
@@ -1967,6 +2351,13 @@ export function initShell() {
   });
   subscribe("notifications", () => {
     renderTitleBar();
+  });
+  subscribe("uiPrefs", (info) => {
+    if (!info?.changed || info.changed === "mobileNav") renderNavPane();
+    if (!info?.changed || info.changed === "playerActions") updateFloatingPlayerControls();
+  });
+  subscribe("liveReaction", () => {
+    if (isPlayerMoreOpen()) renderPlayerMorePopover();
   });
   onThemeChange((info) => {
     if (!info?.changed || info.changed === "scheme" || info.changed === "holidayMode") renderNavPane();
@@ -1984,6 +2375,9 @@ export function initShell() {
     }
     if (!supportsPopover() && isMobileMoreOpen() && !target.closest("#mobile-nav-more") && !target.closest(".nav-mobile-more-btn")) {
       closeMobileMoreSheet();
+    }
+    if (!supportsPopover() && isPlayerMoreOpen() && !target.closest("#fp-more-popover") && !target.closest(".fp-more-btn")) {
+      closePlayerMorePopover();
     }
   });
 

@@ -2,6 +2,7 @@
 
 import { h, icon, syncSliderFill, tierIcon } from "../core/dom.js";
 import { createDiagnosticsPanel } from "../components/diagnostics-panel.js";
+import { createUiPrefsSettingsSection } from "../components/ui-prefs-settings.js";
 import { getVoteMode, saveVoteMode } from "../core/vote-preference.js";
 import { t } from "../i18n/uk.js";
 import { getServerNowMs, hasPremiumAccess, store, subscribe } from "../core/store.js";
@@ -1277,6 +1278,7 @@ export function mountSettingsView(container) {
 
     const anchorDefs = [
       { id: "settings-appearance", label: "Вигляд", iconEl: icon("dark", "sm") },
+      { id: "settings-ui", label: "Кнопки", iconEl: icon("more", "sm") },
       { id: "settings-audio", label: "Профіль", iconEl: icon("volumeHigh", "sm") },
       { id: "settings-app", label: "Сповіщення", iconEl: icon("bell", "sm") },
       hikkaWatchlistGroup ? { id: "settings-hikka", label: "Hikka", iconEl: hikkaIcon("sm") } : null,
@@ -1681,6 +1683,7 @@ export function mountSettingsView(container) {
             ),
           ),
         ),
+        createUiPrefsSettingsSection(),
         h(
           "section",
           { id: "settings-audio", class: "settings-group" },
@@ -2361,6 +2364,7 @@ export function mountSettingsView(container) {
     onPiPStateChange(render),
     subscribe("liveReactionsPref", render),
     subscribe("notifications", render),
+    subscribe("uiPrefs", render),
   ];
   render();
   return () => {

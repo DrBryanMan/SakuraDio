@@ -56,6 +56,7 @@ class Probe:
                     audioUrl=f"/audio/track/{track.id}", ytmVideoId=self.video)
         if self.source != "local":
             item["audioFileId"] = None
+        mark_alternate_playback(item, track)
         return item
 
     async def apply(self, session, track):
@@ -77,6 +78,15 @@ class Probe:
             if self.source:
                 track.duration = self.duration
         return before != (track.duration, track.ytm_status, track.ytm_video_id)
+
+
+def mark_alternate_playback(item, track):
+    """A listener hearing a fallback cannot vouch for the catalog's primary recording."""
+    alternate = (item.get("audioFileId") != track.audio_file_id or
+                 (not item.get("audioFileId") and item.get("ytmVideoId") != track.ytm_video_id))
+    item["alternatePlayback"] = alternate
+    if alternate:
+        item["verified"] = False
 
 
 async def inspect_source(ytm, track, alternatives, *, allow_tv=True, excluded=()):

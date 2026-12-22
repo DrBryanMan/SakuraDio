@@ -6,7 +6,7 @@ import { fetchSession, updateGuestNick } from "../core/api.js";
 import { formatGuestCooldownRemaining } from "../core/chat-logic.js";
 import { getDisplayNick, getServerNowMs, store } from "../core/store.js";
 import { getTrackAvailability } from "../core/catalog-logic.js";
-import { wsRequestTrack } from "../core/ws.js";
+import { wsPrepareOrder, wsRequestTrack } from "../core/ws.js";
 import { resolveBlossomVote } from "../core/vote-preference.js";
 import { showToast } from "./toast.js";
 import { openFluentDialog } from "./dialog.js";
@@ -42,6 +42,7 @@ export async function chooseQueueVote(track, { support = false } = {}) {
   if (orderDialogBusy) return;
   orderDialogBusy = true;
   try {
+    if (!support && store.session.user) wsPrepareOrder(track.id);
     if (store.session.user) await fetchSession();
     const nick = getDisplayNick().trim() || t.common.anonymous;
     const balance = Number(store.session.user?.blossomBalance || 0);
@@ -139,6 +140,7 @@ export async function openOrderDialog(track) {
   if (!checkCanOrderOrToast(track)) return;
   orderDialogBusy = true;
   try {
+    wsPrepareOrder(track.id);
     if (store.session.user) await fetchSession();
     if (!checkCanOrderOrToast(track)) {
       orderDialogBusy = false;

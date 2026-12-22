@@ -159,6 +159,7 @@ class Track(Base):
     )
     ytm_video_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     ytm_clip_video_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    verified_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
     ytm_status: Mapped[str] = mapped_column(String(20), nullable=False, default="unsearched")
     animethemes_slug: Mapped[str | None] = mapped_column(String(100), nullable=True)
     tv_video_hq: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -192,6 +193,34 @@ class Track(Base):
         order_by="TrackArtist.position",
         cascade="all, delete-orphan",
         passive_deletes=True,
+    )
+
+
+class TrackReviewVote(Base):
+    __tablename__ = "track_review_votes"
+
+    track_id: Mapped[str] = mapped_column(ForeignKey("tracks.id", ondelete="CASCADE"), primary_key=True)
+    voter: Mapped[str] = mapped_column(String(72), primary_key=True)
+    version: Mapped[str] = mapped_column(String(32))
+    correct: Mapped[bool] = mapped_column(Boolean)
+
+
+class TrackReport(Base):
+    __tablename__ = "track_reports"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    track_id: Mapped[str] = mapped_column(ForeignKey("tracks.id", ondelete="CASCADE"), index=True)
+    reporter: Mapped[str] = mapped_column(String(72), index=True)
+    version: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    changes: Mapped[str] = mapped_column(Text)
+    note: Mapped[str] = mapped_column(String(500))
+    played_video_id: Mapped[str | None] = mapped_column(String(11))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    __table_args__ = (
+        Index("uq_pending_track_report", track_id, reporter, version, unique=True,
+              sqlite_where=status == "pending"),
     )
 
 

@@ -1851,6 +1851,491 @@ async def test_artist_releases_crud_and_catalog(test_env):
     assert r_cat2.json()["releases"] == []
 
 
+@pytest.mark.asyncio
+async def test_ost_overview_persistent_disk_cache_and_reindex(test_env, monkeypatch):
+    import backend.routers.importers as importers_mod
+    from backend.services.ost_index import ost_overview_cache
+
+    client = test_env["client"]
+    login = await client.post("/api/auth/login", json={"password": "secret123"})
+    assert login.status_code == 200
+    headers = {"X-CSRF-Token": login.json()["csrfToken"]}
+
+    raw_calls = 0
+    enrich_calls: list[list[int]] = []
+
+    async def fake_fetch_hikka_raw_page(**kwargs):
+        nonlocal raw_calls
+        raw_calls += 1
+        items = [
+            {
+                "mal_id": 29795,
+                "slug": "soba-flower-no-ost",
+                "title_en": "The Soba Flower of Mt. Oni",
+                "media_type": "movie",
+                "year": 1979,
+                "score": 5.7,
+                "scored_by": 120,
+            },
+            {
+                "mal_id": 16498,
+                "slug": "shingeki-no-kyojin",
+                "title_en": "Attack on Titan",
+                "title_ua": "Атака титанів",
+                "media_type": "tv",
+                "year": 2013,
+                "season": "spring",
+                "status": "finished",
+                "episodes_total": 25,
+                "score": 8.54,
+                "studios": [{"name": "Wit Studio"}],
+                "genres": [{"name_ua": "Екшн", "name_en": "Action"}],
+            },
+        ]
+        return {"items": items, "page": 1, "total": len(items), "totalPages": 1}
+
+    async def fake_enrich_hikka_raw_items(raw_list):
+        enrich_calls.append([int(r["mal_id"]) for r in raw_list])
+        out = []
+        for r in raw_list:
+            if r["mal_id"] == 29795:
+                out.append(
+                    {
+                        "animethemesId": None,
+                        "malId": 29795,
+                        "hikkaSlug": "soba-flower-no-ost",
+                        "title": "The Soba Flower of Mt. Oni",
+                        "displayTitle": "The Soba Flower of Mt. Oni",
+                        "year": 1979,
+                        "mediaType": "movie",
+                        "themes": [],
+                        "themesCount": 0,
+                        "opCount": 0,
+                        "edCount": 0,
+                        "ostCount": 0,
+                        "source": "anisongdb_fast",
+                    }
+                )
+            else:
+                out.append(
+                    {
+                        "animethemesId": None,
+                        "malId": 16498,
+                        "hikkaSlug": "shingeki-no-kyojin",
+                        "title": "Attack on Titan",
+                        "titleUa": "Атака титанів",
+                        "displayTitle": "Атака титанів",
+                        "year": 2013,
+                        "season": "Spring",
+                        "mediaType": "tv",
+                        "animeStatus": "finished",
+                        "episodes": 25,
+                        "score": 8.54,
+                        "studio": "Wit Studio",
+                        "genres": ["Екшн"],
+                        "hasFranchise": True,
+                        "themes": [
+                            {"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Guren no Yumiya", "artists": ["Linked Horizon"]}
+                        ],
+                        "themesCount": 1,
+                        "opCount": 1,
+                        "edCount": 0,
+                        "ostCount": 0,
+                        "source": "hikka+anisongdb",
+                    }
+                )
+        return out
+
+    monkeypatch.setattr(importers_mod, "fetch_hikka_raw_page", fake_fetch_hikka_raw_page)
+    monkeypatch.setattr(importers_mod, "enrich_hikka_raw_items", fake_enrich_hikka_raw_items)
+
+    # 1. Cold run: fetches raw list + enriches both items, filtering out 0-OST 29795
+    r1 = await client.get("/api/admin/ost-overview?status=not_added")
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert [it["malId"] for it in d1["items"]] == [16498]
+    assert raw_calls == 1
+    assert enrich_calls == [[29795, 16498]]
+    assert d1["indexStatus"]["totalChecked"] == 2
+    assert d1["indexStatus"]["withOst"] == 1
+    assert d1["indexStatus"]["withoutOst"] == 1
+
+    # Flush persistent cache to disk and simulate full server restart
+    await ost_overview_cache.flush()
+    assert ost_overview_cache.cache_path().exists()
+    ost_overview_cache._loaded_path = None
+    ost_overview_cache.themes.clear()
+    ost_overview_cache.indexes.clear()
+    importers_mod._overview_indexes.clear()
+
+    # 2. Warm run after simulated restart: zero raw list calls and zero enrichment calls!
+    r2 = await client.get("/api/admin/ost-overview?status=not_added")
+    assert r2.status_code == 200
+    d2 = r2.json()
+    assert [it["malId"] for it in d2["items"]] == [16498]
+    assert d2["items"][0]["studio"] == "Wit Studio"
+    assert d2["items"][0]["episodes"] == 25
+    assert raw_calls == 1
+    assert len(enrich_calls) == 1
+
+    # Lightweight index-status endpoint works without touching upstream
+    r_st = await client.get("/api/admin/ost-overview/index-status")
+    assert r_st.status_code == 200
+    assert r_st.json()["withOst"] == 1
+    assert r_st.json()["withoutOst"] == 1
+
+    # 3. Partial reindex clears browse index (re-fetching raw list) while keeping old 1979 0-OST cached!
+    r_re = await client.post("/api/admin/ost-overview/reindex", headers=headers)
+    assert r_re.status_code == 200
+    assert r_re.json()["ok"] is True
+
+    r3 = await client.get("/api/admin/ost-overview?status=not_added")
+    assert r3.status_code == 200
+    assert raw_calls == 2
+    assert len(enrich_calls) == 1  # both 1979 and 2013 titles remained in persistent OST cache!
+
+    # 4. Full reindex clears theme cache as well
+    r_full = await client.post("/api/admin/ost-overview/reindex?full=true", headers=headers)
+    assert r_full.status_code == 200
+    assert r_full.json()["clearedThemes"] == 2
+
+
+@pytest.mark.asyncio
+async def test_import_entry_inline_metadata_skips_redundant_enrichment(test_env, monkeypatch):
+    import backend.services.catalog as catalog_mod
+
+    enrich_called = 0
+
+    async def fail_if_called(*args, **kwargs):
+        nonlocal enrich_called
+        enrich_called += 1
+        return False
+
+    monkeypatch.setattr(catalog_mod, "enrich_anime_metadata", fail_if_called)
+
+    sf = test_env["session_factory"]
+    async with sf() as s:
+        res = await import_anime_from_animethemes_entry(
+            s,
+            {
+                "malId": 16498,
+                "hikkaSlug": "shingeki-no-kyojin",
+                "title": "Attack on Titan",
+                "titleJa": "Shingeki no Kyojin",
+                "titleUa": "Атака титанів",
+                "poster": "https://cdn.hikka.io/aot.jpg",
+                "year": 2013,
+                "season": "Spring",
+                "mediaType": "tv",
+                "animeStatus": "finished",
+                "episodes": 25,
+                "score": 8.54,
+                "studio": "Wit Studio",
+                "genres": ["Екшн", "Драма"],
+                "hasFranchise": True,
+                "source": "hikka+anisongdb",
+                "themes": [
+                    {"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Guren no Yumiya", "artists": ["Linked Horizon"]}
+                ],
+            },
+            enrich_hikka=False,
+        )
+        await s.commit()
+        anime = await s.get(Anime, res["animeId"])
+        assert anime is not None
+        assert anime.year == 2013
+        assert anime.season == "spring"
+        assert anime.media_type == "tv"
+        assert anime.status == "finished"
+        assert anime.episodes == 25
+        assert anime.score == 8.54
+        assert anime.studio == "Wit Studio"
+        assert anime.has_franchise is True
+        assert enrich_called == 0
+
+
+@pytest.mark.asyncio
+async def test_ost_overview_excludes_queued_import_job_items(test_env, monkeypatch):
+    import json
+    import backend.routers.importers as importers_mod
+    from backend.db.models import ImportJob
+
+    client = test_env["client"]
+    sf = test_env["session_factory"]
+
+    login = await client.post("/api/auth/login", json={"password": "secret123"})
+    assert login.status_code == 200
+
+    items = [
+        {
+            "malId": 1001,
+            "hikkaSlug": "alpha-one",
+            "title": "Alpha One",
+            "titleUa": "Альфа 1",
+            "mediaType": "tv",
+            "year": 2020,
+            "themes": [{"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Song A", "artists": ["Art A"]}],
+        },
+        {
+            "malId": 1002,
+            "hikkaSlug": "beta-two",
+            "title": "Beta Two",
+            "titleUa": "Бета 2",
+            "mediaType": "tv",
+            "year": 2021,
+            "themes": [{"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Song B", "artists": ["Art B"]}],
+        },
+        {
+            "malId": 1003,
+            "hikkaSlug": "gamma-three",
+            "title": "Gamma Three",
+            "titleUa": "Гамма 3",
+            "mediaType": "tv",
+            "year": 2022,
+            "themes": [{"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Song C", "artists": ["Art C"]}],
+        },
+    ]
+
+    async def fake_fetch_hikka_raw_page(**kwargs):
+        return {
+            "items": [
+                {
+                    "mal_id": it["malId"],
+                    "slug": it["hikkaSlug"],
+                    "title_en": it["title"],
+                    "title_ua": it["titleUa"],
+                    "media_type": it["mediaType"],
+                    "year": it["year"],
+                }
+                for it in items
+            ],
+            "page": 1,
+            "total": len(items),
+            "totalPages": 1,
+        }
+
+    async def fake_enrich_hikka_raw_items(raw_list):
+        by_mal = {it["malId"]: it for it in items}
+        return [
+            {
+                "animethemesId": None,
+                "malId": r["mal_id"],
+                "hikkaSlug": r["slug"],
+                "title": r["title_en"],
+                "titleUa": r["title_ua"],
+                "displayTitle": r["title_ua"],
+                "year": r["year"],
+                "mediaType": r["media_type"],
+                "themes": by_mal[r["mal_id"]]["themes"],
+                "themesCount": len(by_mal[r["mal_id"]]["themes"]),
+                "opCount": 1,
+                "edCount": 0,
+                "ostCount": 0,
+                "source": "hikka",
+            }
+            for r in raw_list
+        ]
+
+    monkeypatch.setattr(importers_mod, "fetch_hikka_raw_page", fake_fetch_hikka_raw_page)
+    monkeypatch.setattr(importers_mod, "enrich_hikka_raw_items", fake_enrich_hikka_raw_items)
+
+    # 1. Seed a queued job containing 1001 and 1002
+    async with sf() as s:
+        job = ImportJob(
+            kind="themes",
+            state="queued",
+            payload=json.dumps({"items": [{"malId": 1001, "hikkaSlug": "alpha-one", "title": "Alpha One"}, {"malId": 1002, "hikkaSlug": "beta-two", "title": "Beta Two"}], "enrich": False}),
+            progress="[]",
+        )
+        s.add(job)
+        await s.commit()
+        job_id = job.id
+
+    # `not_added` immediately excludes queued 1001 and 1002, returning 1003
+    r_na = await client.get("/api/admin/ost-overview?status=not_added")
+    assert r_na.status_code == 200
+    assert [it["malId"] for it in r_na.json()["items"]] == [1003]
+
+    # `all` marks queued items as `importing`
+    r_all = await client.get("/api/admin/ost-overview?status=all")
+    assert r_all.status_code == 200
+    statuses = {it["malId"]: it["status"] for it in r_all.json()["items"]}
+    assert statuses == {1001: "importing", 1002: "importing", 1003: "not_added"}
+
+    # 2. When 1001 already finished with an error and 1002 is still pending, 1001 returns to `not_added`
+    async with sf() as s:
+        j = await s.get(ImportJob, job_id)
+        j.state = "running"
+        j.progress = json.dumps([{"error": "boom", "title": "Alpha One"}])
+        await s.commit()
+
+    r_run = await client.get("/api/admin/ost-overview?status=not_added")
+    assert r_run.status_code == 200
+    assert [it["malId"] for it in r_run.json()["items"]] == [1001, 1003]
+
+    # 3. After cancellation, all items return to `not_added`
+    async with sf() as s:
+        j = await s.get(ImportJob, job_id)
+        j.state = "cancelled"
+        await s.commit()
+
+    r_can = await client.get("/api/admin/ost-overview?status=not_added")
+    assert r_can.status_code == 200
+    assert [it["malId"] for it in r_can.json()["items"]] == [1001, 1002, 1003]
+
+
+@pytest.mark.asyncio
+async def test_schedule_prefetch_lites_warms_details_for_known_ost_items(test_env, monkeypatch):
+    import asyncio
+    import backend.routers.importers as importers_mod
+    from backend.services.ost_index import ost_overview_cache
+
+    ost_overview_cache.ensure_loaded()
+    ost_overview_cache.themes.clear()
+    ost_overview_cache.put_enriched_item(
+        {
+            "malId": 55501,
+            "hikkaSlug": "warm-me-slug",
+            "title": "Warm Me",
+            "year": 2015,
+            "themes": [{"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Opening", "artists": ["Band"]}],
+            "themesCount": 1,
+            "source": "hikka+anisongdb",
+        },
+        detail_checked=False,
+    )
+    assert ost_overview_cache.get_theme_entry("warm-me-slug", 55501)["detailChecked"] is False
+
+    called_require_detail: list[bool] = []
+
+    async def fake_enrich_cached(batch_lites, *, fast_ost_filter=False, require_detail=False, client=None):
+        called_require_detail.append(require_detail)
+        for lt in batch_lites:
+            ost_overview_cache.put_enriched_item(
+                {
+                    "malId": lt["malId"],
+                    "hikkaSlug": lt["hikkaSlug"],
+                    "title": lt["title"],
+                    "year": 2015,
+                    "themes": [{"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Opening", "artists": ["Band"]}],
+                    "themesCount": 1,
+                    "hasFranchise": True,
+                    "source": "hikka+anisongdb",
+                },
+                detail_checked=require_detail,
+            )
+        return []
+
+    monkeypatch.setattr(importers_mod, "_enrich_lites_cached", fake_enrich_cached)
+
+    lite = {"malId": 55501, "hikkaSlug": "warm-me-slug", "title": "Warm Me", "mediaType": "tv", "hasOst": True, "raw": {}}
+    importers_mod._schedule_prefetch_lites([lite], page_size=24)
+
+    for task in list(importers_mod._prefetch_tasks):
+        await asyncio.wait_for(task, timeout=5.0)
+
+    assert called_require_detail == [True]
+    assert ost_overview_cache.get_theme_entry("warm-me-slug", 55501)["detailChecked"] is True
+
+
+@pytest.mark.asyncio
+async def test_ost_overview_import_bulk_limit_and_all(test_env, monkeypatch):
+    import backend.routers.importers as importers_mod
+    from backend.services import import_jobs
+    from backend.services.ost_index import ost_overview_cache
+
+    client = test_env["client"]
+    sf = test_env["session_factory"]
+    radio = test_env["radio"]
+
+    login = await client.post("/api/auth/login", json={"password": "secret123"})
+    assert login.status_code == 200
+    headers = {"X-CSRF-Token": login.json()["csrfToken"]}
+
+    # Seed 1 already-added anime (should be skipped)
+    async with sf() as s:
+        await import_anime_from_animethemes_entry(
+            s,
+            {
+                "malId": 2001,
+                "hikkaSlug": "already-added",
+                "title": "Already Added",
+                "themes": [{"slug": "OP1", "type": "OP", "typeNumber": 1, "title": "Old Song", "artists": ["Old"]}],
+            },
+            enrich_hikka=False,
+        )
+        await s.commit()
+
+    raw_items = [
+        {"mal_id": 2001, "slug": "already-added", "title_en": "Already Added", "media_type": "tv", "year": 2015},
+        {"mal_id": 2002, "slug": "empty-no-ost", "title_en": "Empty No OST", "media_type": "movie", "year": 1990},
+        {"mal_id": 2003, "slug": "bulk-one", "title_en": "Bulk One", "title_ua": "Масовий 1", "media_type": "tv", "year": 2016},
+        {"mal_id": 2004, "slug": "bulk-two", "title_en": "Bulk Two", "title_ua": "Масовий 2", "media_type": "tv", "year": 2017},
+        {"mal_id": 2005, "slug": "bulk-three", "title_en": "Bulk Three", "title_ua": "Масовий 3", "media_type": "tv", "year": 2018},
+    ]
+
+    async def fake_fetch_hikka_raw_page(**kwargs):
+        return {"items": raw_items, "page": 1, "total": len(raw_items), "totalPages": 1}
+
+    monkeypatch.setattr(importers_mod, "fetch_hikka_raw_page", fake_fetch_hikka_raw_page)
+
+    ost_overview_cache.ensure_loaded()
+    ost_overview_cache.themes.clear()
+    ost_overview_cache.put_enriched_item(
+        {"malId": 2002, "hikkaSlug": "empty-no-ost", "title": "Empty No OST", "year": 1990, "themes": [], "themesCount": 0, "source": "anisongdb_fast"},
+        detail_checked=True,
+    )
+    for mid, slug, title in [(2003, "bulk-one", "Bulk One"), (2004, "bulk-two", "Bulk Two"), (2005, "bulk-three", "Bulk Three")]:
+        ost_overview_cache.put_enriched_item(
+            {
+                "malId": mid,
+                "hikkaSlug": slug,
+                "title": title,
+                "year": 2016,
+                "themes": [{"slug": "OP1", "type": "OP", "typeNumber": 1, "title": f"Song {mid}", "artists": ["Artist"]}],
+                "themesCount": 1,
+                "source": "hikka+anisongdb",
+            },
+            detail_checked=True,
+        )
+
+    # 1. Enqueue limit=2 -> picks 2003 & 2004 (skips added 2001 & 0-OST 2002)
+    r_bulk1 = await client.post("/api/admin/ost-overview/import-bulk", headers=headers, json={"limit": 2})
+    assert r_bulk1.status_code == 202, r_bulk1.text
+    j1 = r_bulk1.json()
+    assert j1["total"] == 2
+    assert j1["done"] == 0
+
+    # `not_added` immediately excludes queued 2003 & 2004, showing only 2005
+    r_na = await client.get("/api/admin/ost-overview?status=not_added")
+    assert r_na.status_code == 200
+    assert [it["malId"] for it in r_na.json()["items"]] == [2005]
+
+    # Process both items and verify incremental delta offset=1
+    while await import_jobs.process_one(sf, radio):
+        pass
+    r_delta = await client.get(f"/api/admin/imports/{j1['id']}?offset=1")
+    assert r_delta.status_code == 200
+    delta_data = r_delta.json()
+    assert delta_data["done"] == 2
+    assert delta_data["resultsOffset"] == 1
+    assert len(delta_data["results"]) == 1
+    assert delta_data["results"][0]["result"]["malId"] == 2004
+
+    # 2. Enqueue all remaining (limit=null) -> picks only 2005
+    r_bulk2 = await client.post("/api/admin/ost-overview/import-bulk", headers=headers, json={"limit": None})
+    assert r_bulk2.status_code == 202, r_bulk2.text
+    assert r_bulk2.json()["total"] == 1
+
+    # 3. Calling again while 2005 is queued returns 409 (nothing left)
+    r_empty = await client.post("/api/admin/ost-overview/import-bulk", headers=headers, json={"limit": None})
+    assert r_empty.status_code == 409
+
+
+
+
+
+
 
 
 

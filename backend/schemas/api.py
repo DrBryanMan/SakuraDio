@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 
 class LoginRequest(BaseModel):
@@ -56,6 +56,29 @@ class ProfileUpdateRequest(BaseModel):
     cover: str | None = Field(default=None, max_length=1000)
     currentPassword: str | None = Field(default=None, max_length=128)
     newPassword: str | None = Field(default=None, max_length=128)
+
+
+class TrackReviewRequest(BaseModel):
+    version: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class TrackVoteRequest(TrackReviewRequest):
+    correct: StrictBool
+
+
+class TrackReportRequest(TrackReviewRequest):
+    youtubeMusic: str = Field(default="", max_length=500)
+    spotify: str = Field(default="", max_length=500)
+    title: str = Field(default="", max_length=255)
+    artist: str = Field(default="", max_length=400)
+    album: str = Field(default="", max_length=200)
+    type: str | None = Field(default=None, pattern="^(OP|ED|OST)$")
+    typeNumber: int | None = Field(default=None, ge=1, le=9999)
+    episode: int | None = Field(default=None, ge=1, le=9999)
+    part: int | None = Field(default=None, ge=1, le=9999)
+    partLabel: str = Field(default="", max_length=200)
+    note: str = Field(default="", max_length=500)
+    playedVideoId: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{11}$")
 
 
 class ProposalVoteRequest(BaseModel):
@@ -135,6 +158,13 @@ class ArtistCreateRequest(BaseModel):
 class ArtistUpdateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     alias: str | None = Field(default=None, max_length=200)
+
+
+class ArtistYtmSourceRequest(BaseModel):
+    channelId: str | None = Field(default=None, max_length=64)
+    url: str | None = Field(default=None, max_length=500)
+    includeHikka: bool = True
+    overwriteManualMedia: bool = False
     photo: str | None = Field(default=None, max_length=1000)
 
 

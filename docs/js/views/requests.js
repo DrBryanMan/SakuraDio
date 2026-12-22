@@ -10,9 +10,11 @@ import { hasAnimeInCatalog, renderAnimeLink, typeChipClass } from "../components
 import { getAnimeOriginalTitle } from "../core/catalog-logic.js";
 import { getAnimeTitleLang } from "../core/theme.js";
 import { showToast } from "../components/toast.js";
+import { createTrackReports } from "./track-reports.js";
 
 export function mountRequestsView(container) {
-  let activeMode = "songs"; // songs | animes
+  let activeMode = "songs";
+  let reviewCount = 0;
   let proposals = [];
   let activeFilter = "all"; // all | pending | approved | rejected
   let selectedFile = null;
@@ -1098,12 +1100,27 @@ export function mountRequestsView(container) {
     ),
   );
 
+  const reviews = createTrackReports((count) => {
+    reviewCount = count;
+    renderModeTabs();
+  });
+
+  const setMode = (id) => {
+    activeMode = id;
+    songsGrid.hidden = id !== "songs";
+    animesGrid.hidden = id !== "animes";
+    reviews.grid.hidden = id !== "reports";
+    renderModeTabs();
+    if (id === "reports") reviews.refresh();
+  };
+
   const renderModeTabs = () => {
     const pendingSongs = proposals.filter((p) => p.status === "pending").length;
     const pendingAnimes = animeProposals.filter((p) => p.status === "pending").length;
     const defs = [
       { id: "songs", label: "Пісні", count: pendingSongs },
       { id: "animes", label: "Аніме-тайтли", count: pendingAnimes },
+      { id: "reports", label: "Скарги", count: reviewCount },
     ];
     modeTabsEl.replaceChildren(
       ...defs.map((d) =>
@@ -1114,12 +1131,7 @@ export function mountRequestsView(container) {
             role: "tab",
             "aria-selected": String(activeMode === d.id),
             class: activeMode === d.id ? "is-active" : "",
-            onclick: () => {
-              activeMode = d.id;
-              songsGrid.hidden = activeMode !== "songs";
-              animesGrid.hidden = activeMode !== "animes";
-              renderModeTabs();
-            },
+            onclick: () => setMode(d.id),
           },
           d.label,
           d.count > 0 ? h("span", { class: "count" }, String(d.count)) : null,
@@ -1136,35 +1148,33 @@ export function mountRequestsView(container) {
         "div",
         { class: "grow" },
         h("h1", null, t.nav.requests),
-        h("p", null, "Запропонуйте нову аніме-пісню чи цілий тайтл до бази або підтримайте заявки інших слухачів"),
+        h("p", null, "Запропонуйте нову пісню чи аніме або повідомте про помилку в треку з каталогу."),
       ),
       modeTabsEl,
     ),
     songsGrid,
     animesGrid,
+    reviews.grid,
   );
 
-  renderModeTabs();
   renderAnimePreview();
 
-  const presetParam = new URLSearchParams(window.location.search).get("preset");
-  if (presetParam === "reupload") {
-    activeMode = "songs";
-    songsGrid.hidden = false;
-    animesGrid.hidden = true;
-    renderModeTabs();
-    if (!noteInput.value.trim()) {
-      noteInput.value = "Перезалив битого треку: ";
-    }
-    queueMicrotask(() => titleInput.focus());
-  }
+  const params = new URLSearchParams(window.location.search);
+  setMode(params.get("tab") === "reports" || params.get("preset") === "reupload" ? "reports" : "songs");
+  if (store.session.isAdmin && activeMode !== "reports") reviews.refresh();
+  if (activeMode === "reports" && params.get("track")) reviews.selectTrack(params.get("track"), params.get("played"));
 
   const unsubSession = subscribe("session", () => {
     renderTabsAndList();
     renderAnimeTabsAndList();
+    reviews.refresh();
   });
+  const unsubReview = subscribe("trackReview", reviews.refresh);
   loadProposals();
   loadAnimeProposals();
 
-  return () => unsubSession();
+  return () => {
+    unsubSession();
+    unsubReview();
+  };
 }

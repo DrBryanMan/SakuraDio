@@ -83,8 +83,11 @@ async def lifespan(_app: FastAPI):
         await telegram_bot_worker.stop()
         await close_telegram_http_client()
         await radio_engine.stop()
+        from backend.services.ytm_audit import ytm_audit_runner
+        await ytm_audit_runner.shutdown()
         await ytm_service.cancel_prefetches()
         ytm_service.flush_stream_cache(force=True)
+        await importers.shutdown_ost_overview_tasks()
         await ytm_audio_cache.close()
         await media.close_media_http_client()
         await optimize_db()

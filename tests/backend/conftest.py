@@ -68,6 +68,22 @@ class FakeYTMService:
     def schedule_prefetch(self, video_id: str) -> None:
         pass
 
+    async def resolve_artist_channel_id(self, raw: str | None) -> str | None:
+        from backend.services.ytm import extract_ytm_channel_id
+
+        return extract_ytm_channel_id(raw)
+
+    async def search_artists(self, query_str: str, limit: int = 10) -> list[dict[str, Any]]:
+        return []
+
+    async def detect_artist_channels_from_tracks(
+        self, video_ids: list[str], *, expected_name: str = "", expected_alias: str | None = None
+    ) -> list[dict[str, Any]]:
+        return []
+
+    async def fetch_artist_metadata_by_channel(self, channel_id: str) -> dict[str, Any] | None:
+        return None
+
     async def resolve_track(
         self, title: str, artist_display: str = "", anime_title: str = ""
     ) -> dict[str, Any] | None:
@@ -119,6 +135,9 @@ async def test_env(tmp_path: Path, monkeypatch):
     import backend.routers.users as users_router
     import backend.routers.ws as ws_router
     import backend.services.radio as radio_mod
+    import backend.services.ytm_audit as audit_mod
+
+    monkeypatch.setattr(audit_mod, "ytm_audit_runner", audit_mod.YtmAuditRunner())
 
     monkeypatch.setattr(radio_mod, "radio_engine", engine_inst)
     monkeypatch.setattr(admin_router, "radio_engine", engine_inst)
@@ -152,5 +171,6 @@ async def test_env(tmp_path: Path, monkeypatch):
             "media_dir": media_root,
         }
 
+    await audit_mod.ytm_audit_runner.shutdown()
     await engine_inst.stop()
     await eng.dispose()

@@ -35,6 +35,7 @@ import { PARTNERS_LIST, TELEGRAM_CHANNEL_URL } from "../core/partners-data.js";
 import { hikkaIcon } from "../components/hikka-icon.js";
 import { createFavoriteButton, createUserMentionEl, openAuthDialog } from "../components/auth-dialog.js";
 import { createPlaylistAddButton } from "../components/playlist-picker.js";
+import { createTrackReviewButtons, reportRoute } from "../components/track-review.js";
 import {
   hasTrackTvVideo,
   loadPreferredTvQuality,
@@ -1221,6 +1222,9 @@ export function mountRadioView(container) {
       cur.partTitle || "",
       cur.episode || "",
       cur.audioSource || "",
+      cur.reviewVersion || "",
+      cur.verified,
+      cur.alternatePlayback,
       cur.ytmVideoId || "",
       cur.ytmClipVideoId || "",
       cur.tvVideo?.hq ? "1" : "0",
@@ -1375,6 +1379,7 @@ export function mountRadioView(container) {
         ),
         createFavoriteButton(cur, { size: "md", withLabel: false, subtle: false }),
         createPlaylistAddButton(cur, { size: "md", withLabel: false, subtle: false }),
+        ...createTrackReviewButtons(cur),
       ];
       const vs = store.radio.voteSkip;
       if (
@@ -1579,7 +1584,7 @@ export function mountRadioView(container) {
             h(
               "span",
               null,
-              "Часом замість нормального OST може підтягнутися битий трек — індійські мотиви, реп чи інше сміття. Якщо зловили такий «шедевр», не терпіть мовчки: зробіть заявку на перезалив у «Запитах», і ми все полагодимо!",
+              "Якщо замість потрібного OST грає інша пісня, натисніть кнопку скарги в плеєрі. Можна описати помилку або додати посилання на правильний трек.",
             ),
           ),
           h(
@@ -1590,10 +1595,10 @@ export function mountRadioView(container) {
               {
                 type: "button",
                 class: "btn sm accent",
-                onclick: () => navigate("/requests?preset=reupload"),
+                onclick: () => navigate(reportRoute(getActivePlaybackTrack())),
               },
               icon("requests", "sm"),
-              "Заявка на перезалив",
+              "Поскаржитися на трек",
             ),
             h(
               "button",
@@ -2723,6 +2728,7 @@ export function mountRadioView(container) {
     subscribe("catalog", () => { renderStatsStrip(); renderLatestAnimes(); }),
     subscribe("session", onSessionChange),
     subscribe("favorites", syncHeroView),
+    subscribe("trackReview", syncHeroView),
     subscribe("playlists", () => {
       syncHeroView();
       renderActivityPanel();

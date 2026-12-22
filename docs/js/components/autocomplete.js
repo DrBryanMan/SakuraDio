@@ -2,9 +2,18 @@
 
 import { h } from "../core/dom.js";
 
+export function getCommaSeparatedEntry(raw, selectionStart, selectionEnd = selectionStart) {
+  const start = raw.slice(0, selectionStart).lastIndexOf(",") + 1;
+  const next = raw.indexOf(",", selectionEnd);
+  const end = next < 0 ? raw.length : next;
+  const others = (raw.slice(0, start) + raw.slice(end)).split(",").map((s) => s.trim()).filter(Boolean);
+  return { query: raw.slice(start, end).trim(), others, start, end };
+}
+
 /**
  * Create an input wrapped with a keyboard-navigable suggestion dropdown.
- * getOptions(query) -> [{ label, sublabel?, value }]
+ * getOptions(query, otherValues) -> [{ label, sublabel?, value }]
+ * In comma-separated lists, suggest and replace only the entry at the caret.
  */
 export function createAutocomplete({
   id = "",
@@ -12,6 +21,7 @@ export function createAutocomplete({
   value = "",
   placeholder = "",
   maxLength = 120,
+  commaSeparated = false,
   required = false,
   getOptions,
   onSelect = null,
@@ -44,8 +54,11 @@ export function createAutocomplete({
     input.setAttribute("aria-expanded", "false");
   };
 
+  const currentEntry = () => getCommaSeparatedEntry(input.value, input.selectionStart, input.selectionEnd);
+
   const renderOptions = () => {
-    currentOptions = (getOptions(input.value) || []).slice(0, 12);
+    const { query, others } = commaSeparated ? currentEntry() : { query: input.value, others: [] };
+    currentOptions = (getOptions(query, others) || []).slice(0, 12);
     if (!currentOptions.length) {
       close();
       return;
@@ -74,20 +87,31 @@ export function createAutocomplete({
   };
 
   const choose = (opt) => {
-    input.value = opt.value ?? opt.label;
-    close();
+    const selected = opt.value ?? opt.label;
+    if (commaSeparated) {
+      const { start, end } = currentEntry();
+      input.setRangeText((start ? " " : "") + selected, start, end, "end");
+    } else {
+      input.value = selected;
+    }
     if (typeof onSelect === "function") onSelect(opt);
     input.dispatchEvent(new Event("input", { bubbles: true }));
+    close();
   };
 
-  input.addEventListener("input", () => {
+  const refresh = () => {
     activeIndex = -1;
     renderOptions();
-  });
+  };
 
-  input.addEventListener("focus", () => {
-    renderOptions();
-  });
+  input.addEventListener("input", refresh);
+  input.addEventListener("focus", refresh);
+  if (commaSeparated) {
+    input.addEventListener("click", refresh);
+    input.addEventListener("keyup", (event) => {
+      if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) refresh();
+    });
+  }
 
   input.addEventListener("blur", () => {
     setTimeout(close, 120);

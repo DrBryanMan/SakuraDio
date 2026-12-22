@@ -13,20 +13,40 @@ const actions = { pause: "Пауза", resume: "Продовжити", cancel: "
 const btn = (text, onclick) => h("button", { type: "button", class: "btn", onclick }, text);
 const ms = n => n == null ? "—" : n + " мс";
 
-// Submit the entire selection before polling. Navigating away cannot interrupt the job.
-export async function submitImport(body, stop = () => false, onProgress = () => {}) {
-  const job = await apiRequest(path, { method: "POST", body });
-  showToast("Імпорт у фоні. Керування у вкладці «Сервер»", "info");
+// Poll an existing background import job (optionally requesting only incremental result deltas).
+export async function pollImportJob(
+  jobId,
+  stop = () => false,
+  onProgress = () => {},
+  { incremental = false } = {},
+) {
+  let offset = 0;
   for (;;) {
     await new Promise(resolve => setTimeout(resolve, 600));
-    const current = await apiRequest(path + "/" + job.id);
+    const qs = incremental ? `?offset=${offset}` : "";
+    const current = await apiRequest(`${path}/${jobId}${qs}`);
+    if (incremental && Array.isArray(current?.results)) {
+      const base = Number(current.resultsOffset ?? offset);
+      offset = base + current.results.length;
+    }
     onProgress(current);
     if (["done", "cancelled"].includes(current.state)) return current;
     if (stop()) {
-      await apiRequest(path + "/" + job.id + "/cancel", { method: "POST" });
-      return apiRequest(path + "/" + job.id);
+      await apiRequest(`${path}/${jobId}/cancel`, { method: "POST" });
+      const finalQs = incremental ? `?offset=${offset}` : "";
+      const finalState = await apiRequest(`${path}/${jobId}${finalQs}`);
+      if (incremental) onProgress(finalState);
+      return finalState;
     }
   }
+}
+
+// Submit the entire selection before polling. Navigating away cannot interrupt the job.
+export async function submitImport(body, stop = () => false, onProgress = () => {}, onQueued = () => {}) {
+  const job = await apiRequest(path, { method: "POST", body });
+  onQueued(job);
+  showToast("Імпорт у фоні. Керування у вкладці «Сервер»", "info");
+  return pollImportJob(job.id, stop, onProgress);
 }
 
 export function createServerPanel() {

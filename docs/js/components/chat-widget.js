@@ -188,23 +188,45 @@ export function mountChatWidget(
     t.chat.newMessages,
   );
 
-  // Single floating emoji reaction picker popover (mounted inside nearest <dialog> if modal so top-layer never covers it)
+  // Single floating emoji reaction picker popover (uses Popover API top-layer so modal <dialog> overflow/transform never clips it)
+  const useNativePopover = typeof HTMLElement !== "undefined" && "popover" in HTMLElement.prototype;
   const reactionPickerEl = h("div", {
     class: "chat-react-popover",
-    role: "menu",
+    popover: useNativePopover ? "auto" : undefined,
     "aria-label": "Обрати реакцію",
-    hidden: true,
+    hidden: useNativePopover ? undefined : true,
   });
   const pickerMountHost = container.closest?.("dialog") || document.body;
   pickerMountHost.appendChild(reactionPickerEl);
 
+  const isReactionPickerOpen = () =>
+    useNativePopover
+      ? reactionPickerEl.matches(":popover-open")
+      : !reactionPickerEl.hidden;
+
   const closeReactionPicker = () => {
     activeReactPickerMsgId = null;
-    reactionPickerEl.hidden = true;
+    if (useNativePopover) {
+      if (reactionPickerEl.matches(":popover-open")) {
+        try {
+          reactionPickerEl.hidePopover();
+        } catch {}
+      }
+    } else {
+      reactionPickerEl.hidden = true;
+    }
   };
 
+  if (useNativePopover) {
+    reactionPickerEl.addEventListener("toggle", (e) => {
+      if (e.newState === "closed") {
+        activeReactPickerMsgId = null;
+      }
+    });
+  }
+
   const openReactionPicker = (msgId, anchorBtn) => {
-    if (activeReactPickerMsgId === msgId && !reactionPickerEl.hidden) {
+    if (activeReactPickerMsgId === msgId && isReactionPickerOpen()) {
       closeReactionPicker();
       return;
     }
@@ -227,30 +249,62 @@ export function mountChatWidget(
         ),
       ),
     );
-    reactionPickerEl.hidden = false;
+    if (useNativePopover) {
+      if (!reactionPickerEl.matches(":popover-open")) {
+        try {
+          reactionPickerEl.showPopover();
+        } catch {}
+      }
+    } else {
+      reactionPickerEl.hidden = false;
+    }
+
     const rect = anchorBtn.getBoundingClientRect();
     const popW = reactionPickerEl.offsetWidth || 228;
     const popH = reactionPickerEl.offsetHeight || 112;
-    const left = Math.max(8, Math.min(window.innerWidth - popW - 8, rect.right - popW));
-    const top = rect.top - popH - 8 > 8 ? rect.top - popH - 8 : Math.min(window.innerHeight - popH - 8, rect.bottom + 8);
+    const vw = document.documentElement.clientWidth || window.innerWidth;
+    const vh = document.documentElement.clientHeight || window.innerHeight;
+
+    if (!useNativePopover && pickerMountHost !== document.body) {
+      const hostRect = pickerMountHost.getBoundingClientRect();
+      const localRight = rect.right - hostRect.left;
+      const localTop = rect.top - hostRect.top;
+      const localBottom = rect.bottom - hostRect.top;
+      const left = Math.max(8, Math.min(hostRect.width - popW - 8, localRight - popW));
+      const top =
+        localTop - popH - 8 > 8
+          ? localTop - popH - 8
+          : Math.min(hostRect.height - popH - 8, localBottom + 8);
+      reactionPickerEl.style.left = `${Math.round(left)}px`;
+      reactionPickerEl.style.top = `${Math.round(top)}px`;
+      return;
+    }
+
+    const left = Math.max(8, Math.min(vw - popW - 8, rect.right - popW));
+    const top =
+      rect.top - popH - 8 > 8
+        ? rect.top - popH - 8
+        : Math.max(8, Math.min(vh - popH - 8, rect.bottom + 8));
     reactionPickerEl.style.left = `${Math.round(left)}px`;
     reactionPickerEl.style.top = `${Math.round(top)}px`;
   };
 
   const onGlobalPointerDown = (e) => {
-    if (reactionPickerEl.hidden) return;
+    if (!isReactionPickerOpen()) return;
     const target = e.target;
     if (!(target instanceof Element)) return;
     if (reactionPickerEl.contains(target) || target.closest(".chat-react-trigger")) return;
     closeReactionPicker();
   };
   const onGlobalKeyDown = (e) => {
-    if (e.key === "Escape" && !reactionPickerEl.hidden) {
+    if (e.key === "Escape" && !useNativePopover && isReactionPickerOpen()) {
       closeReactionPicker();
     }
   };
-  document.addEventListener("pointerdown", onGlobalPointerDown);
-  window.addEventListener("keydown", onGlobalKeyDown);
+  if (!useNativePopover) {
+    document.addEventListener("pointerdown", onGlobalPointerDown);
+    window.addEventListener("keydown", onGlobalKeyDown);
+  }
 
   const renderReactionsRowContent = (msgId, reactions, hostEl) => {
     const list = Array.isArray(reactions) ? reactions : [];
@@ -332,7 +386,7 @@ export function mountChatWidget(
   };
 
   feedEl.addEventListener("scroll", () => {
-    if (!reactionPickerEl.hidden) closeReactionPicker();
+    if (isReactionPickerOpen()) closeReactionPicker();
     const gap = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight;
     isNearBottom = gap < 72;
     if (isNearBottom) {

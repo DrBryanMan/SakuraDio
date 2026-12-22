@@ -150,7 +150,19 @@ export async function fetchSession() {
   }
 }
 
-export async function fetchCatalog() {
+// The save response and WebSocket state can announce the same revision in either order.
+const pendingCatalogVersions = new Map();
+
+export function fetchCatalog(version = 0) {
+  if (!version) return loadCatalog();
+  if (store.catalog.loaded && store.catalog.catalogVersion === version) return Promise.resolve(store.catalog);
+  if (!pendingCatalogVersions.has(version)) {
+    pendingCatalogVersions.set(version, loadCatalog().finally(() => pendingCatalogVersions.delete(version)));
+  }
+  return pendingCatalogVersions.get(version);
+}
+
+async function loadCatalog() {
   const prev = store.catalog;
   const since = prev.loaded ? prev.catalogVersion : 0;
   let data;

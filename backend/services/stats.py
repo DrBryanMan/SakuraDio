@@ -61,13 +61,17 @@ def _mark_stats_dirty_on_bulk(orm_execute_state):
 
 @event.listens_for(Session, "after_rollback")
 def _clear_stats_dirty_on_rollback(session):
-    session.info.pop("stats_dirty", None)
+    if not session.in_nested_transaction():
+        session.info.pop("stats_dirty", None)
 
 
 @event.listens_for(Session, "after_commit")
 def _invalidate_stats(session):
+    # A listen is inserted inside a savepoint. Keep the dirty flag until the play commits.
+    if session.in_nested_transaction():
+        return
     is_dirty = bool(session.info.pop("stats_dirty", False))
-    if is_dirty and not session.in_nested_transaction() and session.bind is not None:
+    if is_dirty and session.bind is not None:
         _stats_cache.pop(session.bind.engine, None)
 
 

@@ -687,6 +687,24 @@ export function filterFranchiseItems(
   });
 }
 
+export function getArtistOptions(artists, query, selected = []) {
+  const needle = normalizeQuery(query);
+  const excluded = new Set(selected.map(normalizeQuery).filter(Boolean));
+  const options = [];
+  for (const artist of artists || []) {
+    if (!artist?.name) continue;
+    const name = normalizeQuery(artist.name);
+    const alias = normalizeQuery(artist.alias);
+    if (needle && !name.includes(needle) && !alias.includes(needle)) continue;
+    if (excluded.has(name) || (alias && alias.split(/[,;/]/).some(part => excluded.has(part.trim())))) continue;
+    options.push({
+      label: artist.alias ? `${artist.name} (${artist.alias})` : artist.name,
+      value: artist.name,
+    });
+  }
+  return options;
+}
+
 /**
  * Clean a comma-separated YouTube Music artist string (strip "- Topic", skip placeholders)
  * and map known artist names/aliases back to their canonical catalog Artist.name.

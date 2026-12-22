@@ -26,6 +26,7 @@ import {
   typeChipClass,
 } from "../components/anime-cards.js";
 import { openEditArtistModal } from "./admin-modals.js";
+import { openYtmArtistModal } from "../components/ytm-artist-modal.js";
 
 function createArtistCover(artist) {
   const banner = mediaUrl(artist?.banner);
@@ -583,13 +584,25 @@ export function mountArtistView(container, artistKey) {
                       href: ytmUrl,
                       target: "_blank",
                       rel: "noopener noreferrer",
-                      class: "badge anime-badge-link ytm",
+                      class: "artist-ext-link is-ytm",
+                      title: "Відкрити канал виконавця на YouTube Music",
                     },
                     icon("ytm", "sm"),
-                    artist.subscribers ? `YouTube Music · ${artist.subscribers}` : "YouTube Music",
+                    h("span", null, "YouTube Music"),
+                    icon("open", "sm"),
                   )
-                : artist.subscribers
-                ? h("span", { class: "badge num" }, `YTM · ${artist.subscribers}`)
+                : null,
+              artist.subscribers
+                ? h(
+                    "span",
+                    {
+                      class: "artist-subs-pill",
+                      title: "Підписники на YouTube Music",
+                    },
+                    icon("person", "sm"),
+                    h("strong", { class: "num" }, artist.subscribers),
+                    h("span", { class: "artist-subs-label" }, "підписників"),
+                  )
                 : null,
               spotifyUrl
                 ? h(
@@ -598,10 +611,12 @@ export function mountArtistView(container, artistKey) {
                       href: spotifyUrl,
                       target: "_blank",
                       rel: "noopener noreferrer",
-                      class: "badge anime-badge-link spotify",
+                      class: "artist-ext-link is-spotify",
+                      title: "Відкрити виконавця на Spotify",
                     },
                     icon("spotify", "sm"),
-                    "Spotify",
+                    h("span", null, "Spotify"),
+                    icon("open", "sm"),
                   )
                 : null,
             ),
@@ -614,62 +629,6 @@ export function mountArtistView(container, artistKey) {
               { class: "artist-fav-slot" },
               createFavoriteArtistButton(artist, { size: "sm", withLabel: true, subtle: false }),
             )),
-            store.session.isAdmin
-              ? h(
-                  "button",
-                  {
-                    type: "button",
-                    class: "btn sm",
-                    disabled: syncingMeta,
-                    title: "Підтягнути фото, банер і біографію з YTM / Hikka / AniList",
-                    onclick: () => syncArtistMeta(artist),
-                  },
-                  icon("sync", "sm"),
-                  syncingMeta ? "Оновлення…" : "Оновити інфу",
-                )
-              : null,
-            store.session.isAdmin
-              ? h(
-                  "button",
-                  {
-                    type: "button",
-                    class: "btn sm icon-only",
-                    title: "Редагувати виконавця",
-                    "aria-label": "Редагувати виконавця",
-                    onclick: () => openEditArtistModal(artist),
-                  },
-                  icon("edit", "sm"),
-                )
-              : null,
-            store.session.isAdmin
-              ? h(
-                  "a",
-                  {
-                    href: routeHref(adminRoute({ artistId: artist.id })),
-                    class: "btn sm",
-                    title: "Відкрити цього виконавця в адмінці",
-                    onclick: (e) => {
-                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-                      e.preventDefault();
-                      navigate(adminRoute({ artistId: artist.id }));
-                    },
-                  },
-                  icon("admin", "sm"),
-                  "В адмінці",
-                )
-              : null,
-            h(
-              "button",
-              { type: "button", class: "btn sm", onclick: () => navigate(catalogArtistsRoute()) },
-              icon("mic", "sm"),
-              "Усі виконавці",
-            ),
-            h(
-              "button",
-              { type: "button", class: "btn sm", onclick: () => navigate("/catalog") },
-              icon("library", "sm"),
-              "До каталогу",
-            ),
           ),
         ),
         bioBox,
@@ -687,6 +646,66 @@ export function mountArtistView(container, artistKey) {
           },
           { label: "Голосів слухачів", value: stats.totalVotes },
         ]),
+        store.session.isAdmin
+          ? h(
+              "div",
+              { class: "artist-admin-bar", role: "region", "aria-label": "Керування виконавцем (адмін)" },
+              h("span", { class: "artist-admin-label" }, icon("shield", "sm"), "Адмін"),
+              h(
+                "div",
+                { class: "row-actions artist-admin-actions" },
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn subtle sm",
+                    disabled: syncingMeta,
+                    title: "Підтягнути фото, банер і біографію з YTM / Hikka / AniList",
+                    onclick: () => syncArtistMeta(artist),
+                  },
+                  icon("sync", "sm"),
+                  syncingMeta ? "Оновлення…" : "Оновити інфу",
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn subtle sm",
+                    title: "Замінити канал YouTube Music і підтягнути нову інфу виконавця",
+                    onclick: () => openYtmArtistModal(artist, { onUpdated: () => render() }),
+                  },
+                  icon("ytm", "sm"),
+                  "Замінити YTM",
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn subtle sm",
+                    title: "Редагувати виконавця",
+                    onclick: () => openEditArtistModal(artist),
+                  },
+                  icon("edit", "sm"),
+                  "Редагувати",
+                ),
+                h(
+                  "a",
+                  {
+                    href: routeHref(adminRoute({ artistId: artist.id })),
+                    class: "btn subtle sm",
+                    title: "Відкрити цього виконавця в адмінці",
+                    onclick: (e) => {
+                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                      e.preventDefault();
+                      navigate(adminRoute({ artistId: artist.id }));
+                    },
+                  },
+                  icon("admin", "sm"),
+                  "В адмінці",
+                ),
+              ),
+            )
+          : null,
       ),
       (topHost || stats.collaborators.length)
         ? h(

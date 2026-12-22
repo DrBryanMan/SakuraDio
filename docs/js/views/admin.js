@@ -24,6 +24,7 @@ import { getAnimeTitleLang, onThemeChange } from "../core/theme.js";
 import { createSortControl } from "../components/sort-control.js";
 import { openConfirmDialog } from "../components/dialog.js";
 import { openYtmVersionModal } from "../components/ytm-version-modal.js";
+import { openYtmArtistModal } from "../components/ytm-artist-modal.js";
 import { createAdminCooldownsCard } from "../components/cooldown-manager.js";
 import { getTrackYtmUrl, renderAnimeLink, renderMetaLinks, tickCooldownBadges, typeChipClass, typeDividerClass } from "../components/anime-cards.js";
 import { showToast } from "../components/toast.js";
@@ -2220,6 +2221,17 @@ export function mountAdminView(container) {
                     kind: res.updated ? "ok" : "info",
                   }),
                 }),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn sm",
+                    title: "Обрати інший канал YouTube Music та замінити профіль виконавця",
+                    onclick: () => openYtmArtistModal(art, { onUpdated: renderArtistsList }),
+                  },
+                  icon("ytm", "sm"),
+                  "Замінити YTM",
+                ),
                 h(
                   "button",
                   {

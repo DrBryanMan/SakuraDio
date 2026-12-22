@@ -33,6 +33,7 @@ import { getAnimeTitleLang, onThemeChange } from "../core/theme.js";
 import { createFavoriteArtistButton, createFavoriteButton } from "../components/auth-dialog.js";
 import { openActionSheetDialog } from "../components/dialog.js";
 import { createPlaylistAddButton, openPlaylistPickerDialog } from "../components/playlist-picker.js";
+import { createVerifiedTrackBadge } from "../components/track-review.js";
 import { createTvVideoButton, hasTrackTvVideo, openTvVideoModal } from "../components/tv-video-modal.js";
 import { createPreviewButton, toggleTrackPreview } from "../core/preview.js";
 import { openOrderDialog, quickOrderTrack } from "../components/order-dialog.js";
@@ -528,8 +529,9 @@ export function mountCatalogView(container) {
             },
             h(
               "span",
-              { class: "row-main" },
+              { class: "row-main track-title-line" },
               h("strong", { title: track.title }, track.title),
+              createVerifiedTrackBadge(track),
             ),
           ),
           subBits.length

@@ -325,6 +325,7 @@ export function connectWs() {
       }
       store.radio = {
         broadcastPaused: Boolean(msg.broadcastPaused),
+        canPrepareOrder: Boolean(msg.canPrepareOrder),
         current: msg.current || null,
         upcoming: msg.upcoming || null,
         queue: Array.isArray(msg.queue) ? msg.queue : [],
@@ -365,7 +366,7 @@ export function connectWs() {
         store.radio.catalogVersion > 0 &&
         store.radio.catalogVersion !== store.catalog.catalogVersion
       ) {
-        fetchCatalog().catch(() => {});
+        fetchCatalog(store.radio.catalogVersion).catch(() => {});
       }
       return;
     }
@@ -421,6 +422,12 @@ export function sendWsMessage(payload) {
 const WS_REQUEST_DEDUPE_MS = 800;
 let lastTrackRequestKey = "";
 let lastTrackRequestAt = 0;
+
+export function wsPrepareOrder(trackId) {
+  if (store.radio.canPrepareOrder && socket?.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify({ type: "prepare_order", trackId }));
+  }
+}
 
 export function wsRequestTrack({ trackId, nick, target = "", message = "", blossom = false }) {
   const now = Date.now();

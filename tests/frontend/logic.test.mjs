@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { getCommaSeparatedEntry } from "../../docs/js/components/autocomplete.js";
 
 import {
   ACHIEVEMENT_RARITIES,
@@ -52,6 +53,7 @@ import {
   getAnimeCooldownRemainingSec,
   getAnimeOrderState,
   getAnimeOriginalTitle,
+  getArtistOptions,
   getOverviewItemKey,
   getOverviewThemeKey,
   getTrackAnimeOriginalTitle,
@@ -949,6 +951,30 @@ test("player layout helpers normalize, persist, and notify only on actual change
     globalThis.localStorage = prevStorage;
     globalThis.document = prevDocument;
   }
+});
+
+test("additional artist suggestions match aliases and omit the primary and other listed artists", () => {
+  const artists = [
+    { name: "LiSA", alias: "リサ, Risa Oribe" },
+    { name: "Ado" },
+    { name: "YOASOBI", alias: "ヨアソビ" },
+  ];
+  const raw = "Ado, ";
+  const { query, others } = getCommaSeparatedEntry(raw, raw.length);
+  assert.equal(query, "");
+  assert.deepEqual(getArtistOptions(artists, query, ["yoasobi", ...others]), [
+    { label: "LiSA (リサ, Risa Oribe)", value: "LiSA" },
+  ]);
+  assert.equal(getArtistOptions(artists, "rIsA")[0].value, "LiSA");
+  assert.deepEqual(getArtistOptions(artists, "lis", ["Risa Oribe"]), []);
+});
+
+test("editing a middle artist targets only that name and keeps both neighbors", () => {
+  const raw = "Ado, リサ, YOASOBI";
+  const { query, others, start, end } = getCommaSeparatedEntry(raw, raw.indexOf("サ"));
+  assert.equal(query, "リサ");
+  assert.deepEqual(others, ["Ado", "YOASOBI"]);
+  assert.equal(raw.slice(0, start) + " LiSA" + raw.slice(end), "Ado, LiSA, YOASOBI");
 });
 
 test("normalizeYtmArtistsInput strips Topic suffix, skips placeholders, and matches catalog aliases", () => {
@@ -2843,4 +2869,39 @@ test("router: catalogRoute, parseCatalogAnimeId, artistRoute, and adminRoute han
   assert.equal(adminRoute({ animeId: " a1 " }), "/admin?anime=a1");
   assert.equal(adminRoute({ artistId: " art-1 " }), "/admin?artist=art-1");
   assert.equal(adminRoute({ animeId: "a1", artistId: "art-1" }), "/admin?anime=a1");
+});
+
+test("ui-prefs: player actions and mobile nav normalization, defaults, and reordering", async () => {
+  const {
+    DEFAULT_MOBILE_NAV_IDS,
+    DEFAULT_PLAYER_ACTIONS,
+    MAX_MOBILE_NAV_ITEMS,
+    normalizeMobileNavIds,
+    normalizePlayerActions,
+    reorderListItems,
+  } = await import("../../docs/js/core/ui-prefs.js");
+
+  assert.deepEqual(DEFAULT_PLAYER_ACTIONS, ["favorite"]);
+  assert.deepEqual(normalizePlayerActions(null), ["favorite"]);
+  assert.deepEqual(normalizePlayerActions([]), []);
+  assert.deepEqual(normalizePlayerActions(["favorite", "sleepTimer", "favorite", "unknown", 123]), ["favorite", "sleepTimer"]);
+
+  assert.deepEqual(DEFAULT_MOBILE_NAV_IDS, ["radio", "catalog", "chat", "requests"]);
+  assert.deepEqual(normalizeMobileNavIds(null), DEFAULT_MOBILE_NAV_IDS);
+  assert.deepEqual(normalizeMobileNavIds([]), DEFAULT_MOBILE_NAV_IDS);
+  assert.deepEqual(
+    normalizeMobileNavIds(["chat", "playlists", "admin", "users", "settings"], { isAdmin: false }),
+    ["chat", "playlists", "users", "settings"],
+  );
+  assert.deepEqual(
+    normalizeMobileNavIds(["chat", "playlists", "admin", "users", "settings"], { isAdmin: true }),
+    ["chat", "playlists", "admin", "users"],
+  );
+  assert.equal(normalizeMobileNavIds(["radio", "catalog", "chat", "requests", "users"]).length, MAX_MOBILE_NAV_ITEMS);
+
+  assert.deepEqual(reorderListItems(["a", "b", "c", "d"], 0, 2), ["b", "c", "a", "d"]);
+  assert.deepEqual(reorderListItems(["a", "b", "c", "d"], 3, 1), ["a", "d", "b", "c"]);
+  assert.deepEqual(reorderListItems(["a", "b"], 1, 1), ["a", "b"]);
+  assert.deepEqual(reorderListItems(["a", "b"], -1, 0), ["a", "b"]);
+  assert.deepEqual(reorderListItems(["a", "b"], 0, 5), ["a", "b"]);
 });

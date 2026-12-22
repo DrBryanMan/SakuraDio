@@ -44,8 +44,8 @@ class HikkaAuthError(Exception):
 class HikkaApiError(Exception):
     """Raised when Hikka API fails with a non-auth HTTP or network error."""
 
-_DETAIL_CACHE_TTL_SEC = 15 * 60.0
-_DETAIL_CACHE_MAX_SIZE = 1200
+_DETAIL_CACHE_TTL_SEC = 6 * 3600.0
+_DETAIL_CACHE_MAX_SIZE = 12000
 _detail_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
 _FRANCHISE_CACHE_TTL_SEC = 15 * 60.0
@@ -473,12 +473,34 @@ async def search_hikka_anime(query: str, limit: int = 12) -> list[dict[str, Any]
         return []
 
 
+def _extract_hikka_list_studios(raw: dict[str, Any]) -> str | None:
+    """Extract studio names from either browse `studios` list or detail `companies` list."""
+    from_companies = _extract_hikka_studio(raw.get("companies"))
+    if from_companies:
+        return from_companies
+    studios: list[str] = []
+    seen: set[str] = set()
+    for item in raw.get("studios") or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        key = name.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        studios.append(name)
+    return ", ".join(studios)[:200] if studios else None
+
+
 def _format_hikka_browse_entry(
     base_norm: dict[str, Any],
     raw: dict[str, Any],
     themes: list[dict[str, Any]],
     *,
     has_franchise: bool | None = None,
+    source: str = "hikka",
 ) -> dict[str, Any]:
     op_count = sum(1 for th in themes if th.get("type") == "OP")
     ed_count = sum(1 for th in themes if th.get("type") == "ED")
@@ -489,9 +511,26 @@ def _format_hikka_browse_entry(
     score_val: float | None = None
     if raw_score is not None:
         try:
-            score_val = round(float(raw_score), 2)
+            f_sc = float(raw_score)
+            score_val = round(f_sc, 2) if f_sc > 0 else None
         except (TypeError, ValueError):
             score_val = None
+
+    ep_val: int | None = None
+    for ep_key in ("episodes_total", "episodes_released"):
+        raw_ep = raw.get(ep_key)
+        if raw_ep is not None:
+            try:
+                iv = int(raw_ep)
+                if iv > 0:
+                    ep_val = iv
+                    break
+            except (TypeError, ValueError):
+                pass
+
+    raw_status = str(raw.get("status") or "").strip().lower() or None
+    studio_val = _extract_hikka_list_studios(raw)
+    genres_val = _extract_hikka_genres(raw.get("genres"))
 
     return {
         "animethemesId": None,
@@ -506,14 +545,18 @@ def _format_hikka_browse_entry(
         "year": base_norm.get("year"),
         "season": season_cap,
         "mediaType": (raw.get("media_type") or "").strip().lower() or None,
+        "animeStatus": raw_status,
+        "episodes": ep_val,
         "score": score_val,
+        "studio": studio_val,
+        "genres": genres_val,
         "hasFranchise": has_franchise,
         "themes": themes,
         "themesCount": len(themes),
         "opCount": op_count,
         "edCount": ed_count,
         "ostCount": ost_count,
-        "source": "hikka",
+        "source": source,
     }
 
 
@@ -584,21 +627,96 @@ async def fetch_hikka_raw_page(
         return await _do(own)
 
 
-async def enrich_hikka_raw_items(raw_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Enrich raw Hikka browse entries with OST lists (Hikka detail + AnisongDB artists)."""
+def should_probe_hikka_ost_fallback(raw: dict[str, Any], *, current_year: int | None = None) -> bool:
+    """Return True if an anime with 0 AnisongDB songs could realistically have Hikka-only OSTs (recent, ONA/donghua, or popular)."""
+    cur_yr = current_year or datetime.now(timezone.utc).year
+    if not raw.get("mal_id"):
+        return True
+    mt = str(raw.get("media_type") or "").strip().lower()
+    if mt == "ona":
+        return True
+    raw_yr = raw.get("year")
+    if raw_yr is None:
+        return True
+    try:
+        if int(raw_yr) >= cur_yr - 1:
+            return True
+    except (TypeError, ValueError):
+        return True
+    try:
+        if int(raw.get("scored_by") or 0) >= 2500:
+            return True
+    except (TypeError, ValueError):
+        pass
+    return False
+
+
+async def enrich_hikka_raw_items(
+    raw_list: list[dict[str, Any]],
+    *,
+    client: httpx.AsyncClient | None = None,
+    fast_ost_filter: bool = False,
+) -> list[dict[str, Any]]:
+    """Enrich raw Hikka browse entries with OST lists.
+
+    When `fast_ost_filter=True` (used for scanning/skipping 0-OST pages), batch-queries AnisongDB
+    (up to 200 MAL IDs per request) FIRST and only probes individual Hikka `/anime/{slug}` pages
+    when AnisongDB has 0 songs AND `should_probe_hikka_ost_fallback(raw)` is True.
+    """
     if not raw_list:
         return []
-    async with httpx.AsyncClient(timeout=15.0, headers=HTTP_HEADERS, follow_redirects=True) as client:
-        sem = asyncio.Semaphore(8)
 
-        async def _enrich_one(raw: dict[str, Any]) -> dict[str, Any]:
-            norm = normalize_hikka_anime(raw)
+    async def _run(c: httpx.AsyncClient) -> list[dict[str, Any]]:
+        norms = [normalize_hikka_anime(r) for r in raw_list]
+        page_mal_ids = [int(n["malId"]) for n in norms if n.get("malId")]
+
+        if fast_ost_filter:
+            anisong_map = await fetch_anisongdb_by_mal_ids(page_mal_ids, client=c) if page_mal_ids else {}
+            sem = asyncio.Semaphore(10)
+            cur_yr = datetime.now(timezone.utc).year
+
+            async def _fast_one(raw: dict[str, Any], norm: dict[str, Any]) -> dict[str, Any]:
+                mid = norm.get("malId")
+                adb_themes = (anisong_map.get(int(mid)) or []) if mid else []
+                if adb_themes:
+                    return _format_hikka_browse_entry(
+                        norm,
+                        raw,
+                        adb_themes,
+                        has_franchise=None,
+                        source="hikka+anisongdb",
+                    )
+                slug = norm.get("hikkaSlug")
+                if slug and should_probe_hikka_ost_fallback(raw, current_year=cur_yr):
+                    async with sem:
+                        detail = await fetch_hikka_anime_detail(slug, client=c)
+                    if detail:
+                        if not norm.get("poster") and detail.get("poster"):
+                            norm["poster"] = detail["poster"]
+                        if not norm.get("titleUa") and detail.get("titleUa"):
+                            norm["titleUa"] = detail["titleUa"]
+                        if not norm.get("titleJa") and detail.get("titleJa"):
+                            norm["titleJa"] = detail["titleJa"]
+                        return _format_hikka_browse_entry(
+                            norm,
+                            raw,
+                            detail.get("themes") or [],
+                            has_franchise=detail.get("hasFranchise"),
+                            source="hikka",
+                        )
+                return _format_hikka_browse_entry(norm, raw, [], has_franchise=None, source="anisongdb_fast")
+
+            return list(await asyncio.gather(*(_fast_one(r, n) for r, n in zip(raw_list, norms))))
+
+        sem = asyncio.Semaphore(10)
+
+        async def _enrich_one(raw: dict[str, Any], norm: dict[str, Any]) -> dict[str, Any]:
             slug = norm.get("hikkaSlug")
             themes: list[dict[str, Any]] = []
             has_franchise: bool | None = None
             if slug:
                 async with sem:
-                    detail = await fetch_hikka_anime_detail(slug, client=client)
+                    detail = await fetch_hikka_anime_detail(slug, client=c)
                 if detail:
                     themes = detail.get("themes") or []
                     has_franchise = detail.get("hasFranchise")
@@ -610,12 +728,17 @@ async def enrich_hikka_raw_items(raw_list: list[dict[str, Any]]) -> list[dict[st
                         norm["titleJa"] = detail["titleJa"]
             return _format_hikka_browse_entry(norm, raw, themes, has_franchise=has_franchise)
 
-        items = list(await asyncio.gather(*(_enrich_one(r) for r in raw_list)))
+        # Run Hikka detail fetches and AnisongDB batch lookup concurrently instead of sequentially
+        details_task = asyncio.gather(*(_enrich_one(r, n) for r, n in zip(raw_list, norms)))
+        adb_task = (
+            fetch_anisongdb_by_mal_ids(page_mal_ids, client=c)
+            if page_mal_ids
+            else asyncio.sleep(0, result={})
+        )
+        items_tuple, anisong_map = await asyncio.gather(details_task, adb_task)
+        items = list(items_tuple)
 
-        # Batch-enrich themes via AnisongDB so preview & import use full artist names instead of Hikka's truncated ones
-        page_mal_ids = [int(it["malId"]) for it in items if it.get("malId")]
-        if page_mal_ids:
-            anisong_map = await fetch_anisongdb_by_mal_ids(page_mal_ids, client=client)
+        if anisong_map:
             for it in items:
                 mid = it.get("malId")
                 if not mid:
@@ -626,6 +749,11 @@ async def enrich_hikka_raw_items(raw_list: list[dict[str, Any]]) -> list[dict[st
                 merged = merge_theme_lists(adb_themes, it.get("themes") or [], append_missing=False)
                 _apply_themes_to_entry(it, merged, "hikka+anisongdb")
         return items
+
+    if client is not None:
+        return await _run(client)
+    async with httpx.AsyncClient(timeout=15.0, headers=HTTP_HEADERS, follow_redirects=True) as own_client:
+        return await _run(own_client)
 
 
 async def browse_hikka_page(

@@ -3,6 +3,7 @@
 import { h, icon } from "../core/dom.js";
 import { apiRequest, fetchCatalog } from "../core/api.js";
 import { getAllTracksFlat } from "../core/store.js";
+import { createAutocomplete } from "../components/autocomplete.js";
 import { openConfirmDialog } from "../components/dialog.js";
 import { openYtmVersionModal } from "../components/ytm-version-modal.js";
 import { showToast } from "../components/toast.js";
@@ -23,11 +24,14 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
   let destroyed = false;
   let loading = false;
   let lastStatus = null;
+  let checking = null;
+  let renderedItems = "";
+  const draftKey = "sakuradio.ytmAudit.options";
 
   const animeFilterInput = h("input", {
     type: "search",
     class: "textbox admin-search-input",
-    placeholder: "Фільтр за назвою аніме або треку (порожньо = усі)…",
+    placeholder: "Назва аніме або треку…",
     autocomplete: "off",
     spellcheck: "false",
   });
@@ -49,7 +53,7 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
     class: "textbox",
     min: "0.2",
     max: "0.95",
-    step: "0.02",
+    step: "0.01",
     value: "0.58",
     title: "Поріг схожості аудіо-хроми (0.20–0.95)",
     style: { width: "80px", flex: "none" },
@@ -57,7 +61,8 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
   });
 
   const startBtn = h("button", { type: "button", class: "btn accent sm" }, icon("search", "sm"), "Запустити аудит");
-  const stopBtn = h("button", { type: "button", class: "btn danger sm", hidden: true }, "Зупинити");
+  const resumeBtn = h("button", { type: "button", class: "btn accent sm", hidden: true }, "Продовжити");
+  const stopBtn = h("button", { type: "button", class: "btn sm", hidden: true }, "Призупинити");
   const resetCacheBtn = h(
     "button",
     {
@@ -80,102 +85,165 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
   const progressFill = h("div", { class: "ytm-audit-progress-fill" });
   const progressText = h("div", { class: "field-hint" });
   progressWrap.append(h("div", { class: "ytm-audit-bar" }, progressFill), progressText);
-  const hintEl = h("p", { class: "field-hint" }, "Перевірка по метаданих легка і без ffmpeg. Режим аудіо-хроми вмикайте лише локально (навантажує CPU).");
+  const hintEl = h("p", { class: "field-hint" }, "Прогрес зберігається після кожного треку. Звірка аудіо через ffmpeg навантажує процесор.");
+  const queueTitle = h("h3", { class: "t-body-strong" });
   const listHost = h("div", { class: "ytm-audit-list" });
+  let selectedTrack = null;
+  const singleTrack = createAutocomplete({
+    placeholder: "Назва, виконавець або ID відео…",
+    getOptions: (query) => {
+      const needle = query.trim().toLowerCase();
+      if (!needle) return [];
+      const matches = [];
+      for (const tr of getAllTracksFlat()) {
+        if (!tr.ytmVideoId || tr.isBanned) continue;
+        const label = `${tr.title} — ${tr.artistDisplay}`;
+        const sublabel = [tr.animeTitle, tr.ytmVideoId].filter(Boolean).join(" · ");
+        if (`${label} ${sublabel}`.toLowerCase().includes(needle)) {
+          matches.push({ label, sublabel, trackId: tr.id, title: tr.title });
+          if (matches.length >= 12) break;
+        }
+      }
+      return matches;
+    },
+    onSelect: (choice) => { selectedTrack = choice; },
+  });
+  singleTrack.input.setAttribute("aria-label", "Один трек для перевірки");
+  const singleBtn = h("button", {
+    type: "button", class: "btn sm", disabled: true, onclick: () => recheck(selectedTrack),
+  }, "Перевірити трек");
+  singleTrack.input.addEventListener("input", () => {
+    if (singleTrack.input.value !== selectedTrack?.label) selectedTrack = null;
+    singleBtn.disabled = !selectedTrack || !lastStatus || lastStatus.running || Boolean(checking);
+  });
+  const controls = [animeFilterInput, limitInput, suggestCheck, forceCheck, audioCheck, audioThresholdInput];
+  startBtn.disabled = true;
+  const options = () => ({
+    anime: animeFilterInput.value.trim(),
+    limit: Math.min(2000, Math.max(0, Math.trunc(Number(limitInput.value) || 0))),
+    suggest: suggestCheck.checked,
+    force: forceCheck.checked,
+    audio: audioCheck.checked,
+    audioThreshold: Math.min(0.95, Math.max(0.2, Number(audioThresholdInput.value) || 0.58)),
+  });
+  for (const el of controls) el.addEventListener("input", () => {
+    try {
+      localStorage.setItem(draftKey, JSON.stringify({ ...options(), startedAt: lastStatus?.startedAt }));
+    } catch {}
+  });
+  const restore = (st) => {
+    let saved = st;
+    if (!st.running) {
+      try {
+        const draft = JSON.parse(localStorage.getItem(draftKey));
+        if (draft && draft.startedAt === st.startedAt) saved = draft;
+      } catch {}
+    }
+    animeFilterInput.value = saved.anime || "";
+    limitInput.value = saved.limit || 0;
+    suggestCheck.checked = saved.suggest !== false;
+    forceCheck.checked = Boolean(saved.force);
+    audioCheck.checked = Boolean(saved.audio);
+    audioThresholdInput.value = saved.audioThreshold ?? 0.58;
+  };
 
   const renderStatus = (st) => {
+    if (!lastStatus || lastStatus.startedAt !== st.startedAt || (!lastStatus.running && st.running)) restore(st);
     lastStatus = st;
     const total = Number(st.total || 0);
     const processed = Number(st.processed || 0);
-    const okCount = Number(st.okCount || 0);
     const errors = Number(st.errors || 0);
     const skippedVerified = Number(st.skippedVerified || 0);
+    const counts = st.verifiedCounts || {};
     const verifiedTotal = Number(st.verifiedTotal || 0);
     const items = Array.isArray(st.items) ? st.items : [];
     const withSug = items.filter((it) => Boolean(it.suggestedVideoId)).length;
     const running = Boolean(st.running);
+    singleTrack.input.disabled = running || Boolean(checking);
+    singleBtn.disabled = !selectedTrack || running || Boolean(checking);
 
     if (typeof onSuspiciousCountChanged === "function") {
       onSuspiciousCountChanged(items.length);
     }
 
-    audioCheck.disabled = !st.ffmpegAvailable || running;
-    forceCheck.disabled = running;
+    for (const el of controls) el.disabled = running || Boolean(checking);
+    audioCheck.disabled ||= !st.ffmpegAvailable;
     audioCheck.title = st.ffmpegAvailable
       ? "Порівнювати аудіо-хрому з tv_audio (потребує ffmpeg і навантажує CPU)"
       : "ffmpeg не знайдено на сервері";
     if (!st.ffmpegAvailable) audioCheck.checked = false;
 
-    startBtn.disabled = running;
+    startBtn.disabled = running || Boolean(checking);
+    startBtn.hidden = running;
+    startBtn.className = st.canResume ? "btn sm" : "btn accent sm";
+    startBtn.replaceChildren(icon("search", "sm"), st.canResume ? "Новий аудит" : "Запустити аудит");
+    resumeBtn.hidden = running || !st.canResume;
+    resumeBtn.disabled = Boolean(checking) || (st.audio && !st.ffmpegAvailable);
+    resumeBtn.title = "Продовжити з параметрами збереженого запуску";
+    resumeBtn.textContent = `Продовжити (${total - processed})`;
     stopBtn.hidden = !running;
     resetCacheBtn.hidden = running || verifiedTotal === 0;
+    resetCacheBtn.disabled = Boolean(checking);
     resetCacheBtn.textContent = `Скинути кеш (${verifiedTotal})`;
-    applyAllBtn.hidden = running || withSug === 0;
+    applyAllBtn.hidden = running || withSug === 0 || Boolean(checking);
     applyAllBtn.replaceChildren(icon("check", "sm"), `Застосувати всі заміни (${withSug})`);
 
-    kpisHost.replaceChildren(
-      h(
-        "div",
-        { class: "ach-forge-kpi" },
-        h("span", { class: "ach-forge-kpi-lbl" }, "Перевірено"),
-        h("strong", { class: "ach-forge-kpi-val" }, total > 0 ? `${processed}/${total}` : "—"),
-      ),
-      h(
-        "div",
-        { class: "ach-forge-kpi" },
-        h("span", { class: "ach-forge-kpi-lbl" }, "Гарний збіг"),
-        h("strong", { class: "ach-forge-kpi-val admin-logs-kpi-val is-ok" }, String(okCount)),
-      ),
-      h(
-        "div",
-        { class: "ach-forge-kpi" },
-        h("span", { class: "ach-forge-kpi-lbl" }, "Зафіксовано (кеш)"),
-        h("strong", { class: "ach-forge-kpi-val" }, String(verifiedTotal)),
-      ),
-      h(
-        "div",
-        { class: "ach-forge-kpi" },
-        h("span", { class: "ach-forge-kpi-lbl" }, "Підозрілі"),
-        h("strong", { class: `ach-forge-kpi-val ${items.length ? "admin-logs-kpi-val is-err" : ""}` }, String(items.length)),
-      ),
-      h(
-        "div",
-        { class: "ach-forge-kpi" },
-        h("span", { class: "ach-forge-kpi-lbl" }, "Є заміна"),
-        h("strong", { class: "ach-forge-kpi-val" }, String(withSug)),
-      ),
-      h(
-        "div",
-        { class: "ach-forge-kpi" },
-        h("span", { class: "ach-forge-kpi-lbl" }, "Помилки"),
-        h("strong", { class: `ach-forge-kpi-val ${errors ? "admin-logs-kpi-val is-warn" : ""}` }, String(errors)),
-      ),
+    const metric = (label, value, tone = "") => h(
+      "div", { class: "ach-forge-kpi" },
+      h("span", { class: "ach-forge-kpi-lbl" }, label),
+      h("strong", { class: `ach-forge-kpi-val admin-logs-kpi-val ${tone}` }, String(value)),
     );
+    kpisHost.replaceChildren(
+      metric("Перевірено", total ? `${processed}/${total}` : "—"),
+      metric("Лише метадані", counts.metadata ?? "—"),
+      metric("Звірено аудіо", counts.audio ?? "—", "is-ok"),
+      metric("Підтверджено вручну", counts.manual ?? "—"),
+      metric("Чекають рішення", items.length, items.length ? "is-err" : ""),
+      metric("Є заміна", withSug),
+    );
+    queueTitle.textContent = `Чекають рішення · ${items.length}`;
+    progressWrap.hidden = !st.startedAt;
+    progressFill.style.width = `${total ? processed / total * 100 : 100}%`;
+    const mode = st.audio ? `Аудіо · поріг ${Number(st.audioThreshold).toLocaleString("uk-UA")}` : "Метадані";
+    const result = running ? "Перевірка" : st.canResume ? "Призупинено" : "Завершено";
+    progressText.textContent = [
+      st.saveError && "Не вдалося зберегти прогрес на диск", result, running && st.currentTrackTitle,
+      mode, st.anime && `«${st.anime}»`, st.limit && `ліміт ${st.limit}`,
+      st.force && "повторна перевірка", st.suggest ? "з пошуком замін" : "без пошуку замін",
+      `збігів ${st.okCount || 0}`, `пропущено підтверджених ${skippedVerified}`,
+      st.skippedPending && `очікують рішення ${st.skippedPending}`, `помилок ${errors}`,
+    ].filter(Boolean).join(" · ");
+    if (running && !pollTimer) pollTimer = setInterval(refresh, 2000);
+    if (!running && pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    // Preserve focus and scroll during status polling when only the cursor changed.
+    const signature = JSON.stringify([running, checking, items]);
+    if (signature !== renderedItems) {
+      renderItems(items);
+      renderedItems = signature;
+    }
+  };
 
-    const skipSuffix = skippedVerified > 0 ? ` · пропущено з кешу: ${skippedVerified}` : "";
-    if (running) {
-      const pct = total > 0 ? Math.round((processed / total) * 100) : 0;
-      progressWrap.hidden = false;
-      progressFill.style.width = `${pct}%`;
-      progressText.textContent = `Перевірка: ${processed}/${total} (${pct}%)${skipSuffix}${st.currentTrackTitle ? ` · ${st.currentTrackTitle}` : ""}`;
-      if (!pollTimer) pollTimer = setInterval(refresh, 2000);
-    } else {
-      if (total > 0 || skippedVerified > 0) {
-        progressWrap.hidden = false;
-        progressFill.style.width = `${total > 0 ? Math.round((processed / total) * 100) : 100}%`;
-        progressText.textContent = st.stopped
-          ? `Зупинено на ${processed}/${total}${skipSuffix}. Знайдено підозрілих: ${items.length}.`
-          : `Готово: перевірено ${processed}/${total}${skipSuffix}, підозрілих: ${items.length}, із готовою заміною: ${withSug}.`;
-      } else {
-        progressWrap.hidden = true;
-      }
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
+  const recheck = async (item) => {
+    if (!item || checking || lastStatus.running) return;
+    checking = item.trackId;
+    renderStatus(lastStatus);
+    try {
+      const res = await apiRequest("/api/admin/ytm-audit/recheck", {
+        method: "POST", body: { trackId: item.trackId, ...options() },
+      });
+      showToast(res.item ? `«${item.title}» потребує рішення` : `Збіг підтверджено для «${item.title}»`, res.item ? "info" : "ok");
+    } catch (err) {
+      showToast(err.message || "Не вдалося перевірити трек", "err");
+    } finally {
+      checking = null;
+      if (!destroyed) {
+        renderStatus(lastStatus);
+        await refresh();
       }
     }
-
-    renderItems(items);
   };
 
   const renderItems = (items) => {
@@ -246,11 +314,11 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
                 ytmStatus: "resolved",
               };
               openYtmVersionModal(trackObj, {
-                onUpdated: async () => {
+                onUpdated: async (updated) => {
                   await apiRequest("/api/admin/ytm-audit/dismiss", {
                     method: "POST",
-                    body: { trackId: item.trackId, source: "manual" },
-                  }).catch(() => {});
+                    body: { trackId: item.trackId, source: "manual", currentVideoId: updated?.ytmVideoId },
+                  }).catch((err) => showToast(err.message || "Не вдалося зафіксувати версію", "err"));
                   await refresh();
                 },
               });
@@ -271,7 +339,7 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
               try {
                 await apiRequest("/api/admin/ytm-audit/mark-not-found", {
                   method: "POST",
-                  body: { trackId: item.trackId },
+                  body: { trackId: item.trackId, currentVideoId: item.currentVideoId },
                 });
                 showToast(`«${item.title}» перенесено в ручну чергу`, "info");
                 await fetchCatalog();
@@ -296,7 +364,7 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
               try {
                 await apiRequest("/api/admin/ytm-audit/dismiss", {
                   method: "POST",
-                  body: { trackId: item.trackId },
+                  body: { trackId: item.trackId, currentVideoId: item.currentVideoId },
                 });
                 await refresh();
               } catch (err) {
@@ -308,6 +376,14 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
           "ОК, залишити",
         );
 
+        const retryBtn = h("button", {
+          type: "button", class: "btn sm", disabled: lastStatus.running || Boolean(checking),
+          title: "Перевірити тільки цей трек із вибраними параметрами",
+          onclick: () => recheck(item),
+        }, checking === item.trackId ? "Перевіряю…" : "Перевірити ще раз");
+        if (checking === item.trackId) {
+          for (const btn of [replaceBtn, manualBtn, notFoundBtn, dismissBtn]) if (btn) btn.disabled = true;
+        }
         return h(
           "article",
           { class: "ytm-audit-row" },
@@ -362,7 +438,7 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
                   h("span", { class: "text-3" }, "Надійної заміни не знайдено — підберіть вручну або перенесіть у ручну чергу"),
                 ),
           ),
-          h("div", { class: "row-actions ytm-audit-actions" }, replaceBtn, manualBtn, notFoundBtn, dismissBtn),
+          h("div", { class: "row-actions ytm-audit-actions" }, replaceBtn, manualBtn, retryBtn, notFoundBtn, dismissBtn),
         );
       }),
     );
@@ -377,6 +453,8 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
       renderStatus(st);
     } catch (err) {
       if (destroyed) return;
+      renderedItems = "";
+      startBtn.disabled = false;
       listHost.replaceChildren(
         h("div", { class: "admin-logs-empty" }, h("p", null, err.message || "Не вдалося отримати статус аудиту")),
       );
@@ -385,35 +463,28 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
     }
   };
 
-  startBtn.onclick = async () => {
-    startBtn.disabled = true;
+  const start = async (resume) => {
+    if (!resume && lastStatus?.canResume && !await openConfirmDialog({
+      title: "Почати новий аудит?",
+      message: "Нова черга замінить збережений прогрес. Підтвердження та треки, які чекають рішення, залишаться.",
+      confirmLabel: "Почати новий",
+    })) return;
+    startBtn.disabled = resumeBtn.disabled = true;
     try {
       const res = await apiRequest("/api/admin/ytm-audit/start", {
-        method: "POST",
-        body: {
-          anime: animeFilterInput.value.trim(),
-          limit: Number(limitInput.value) || 0,
-          suggest: suggestCheck.checked,
-          audio: audioCheck.checked,
-          force: forceCheck.checked,
-          audioThreshold: Number(audioThresholdInput.value) || 0.58,
-        },
+        method: "POST", body: resume ? { resume: true } : options(),
       });
-      if (res.started) {
-        showToast(`Запущено аудит для ${res.total} треків`, "ok");
-      } else if (res.alreadyRunning) {
-        showToast("Аудит уже виконується", "info");
-      } else if (res.skippedVerified > 0) {
-        showToast(`Усі треки (${res.skippedVerified}) уже перевірені й зафіксовані у кеші!`, "info");
-      } else {
-        showToast("Не знайдено треків для перевірки", "info");
-      }
-      renderStatus(res);
+      if (res.alreadyRunning) showToast("Аудит уже виконується", "info");
+      else if (res.started) showToast(resume ? "Аудит продовжено" : `В черзі ${res.total} треків`, "ok");
+      else showToast("Нових треків для перевірки немає", "info");
+      if (!destroyed) renderStatus(res);
     } catch (err) {
       showToast(err.message || "Не вдалося запустити аудит", "err");
-      startBtn.disabled = false;
+      startBtn.disabled = resumeBtn.disabled = false;
     }
   };
+  startBtn.onclick = () => start(false);
+  resumeBtn.onclick = () => start(true);
 
   stopBtn.onclick = async () => {
     try {
@@ -429,7 +500,7 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
     if (!count) return;
     const ok = await openConfirmDialog({
       title: "Скинути кеш перевірених треків?",
-      message: `${count} зафіксованих треків знову перевірятимуться під час наступного запуску аудиту.`,
+      message: `Буде очищено ${count} записів кешу. Черга та треки, що чекають рішення, залишаться.`,
       confirmLabel: "Скинути",
       danger: true,
     });
@@ -447,19 +518,21 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
   };
 
   applyAllBtn.onclick = async () => {
-    const withSug = (lastStatus?.items || []).filter((it) => Boolean(it.suggestedVideoId)).length;
+    const suggestions = Object.fromEntries((lastStatus?.items || [])
+      .filter(it => it.suggestedVideoId).map(it => [it.trackId, it.suggestedVideoId]));
+    const withSug = Object.keys(suggestions).length;
     if (!withSug) return;
     const ok = await openConfirmDialog({
       title: "Застосувати всі запропоновані заміни?",
-      message: `Буде оновлено YTM-посилання для ${withSug} треків.`,
+      message: `Буде оновлено YTM-посилання для ${withSug} треків з усіх збережених запусків, незалежно від фільтра.`,
       confirmLabel: "Застосувати",
       danger: false,
     });
     if (!ok) return;
     applyAllBtn.disabled = true;
     try {
-      const res = await apiRequest("/api/admin/ytm-audit/apply-all", { method: "POST" });
-      showToast(`Оновлено треків: ${res.applied || 0}`, "ok");
+      const res = await apiRequest("/api/admin/ytm-audit/apply-all", { method: "POST", body: { suggestions } });
+      showToast(`Оновлено треків: ${res.applied || 0}` + (res.skipped ? ` · застарілих пропущено ${res.skipped}` : ""), "ok");
       await fetchCatalog();
       await refresh();
     } catch (err) {
@@ -476,7 +549,7 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
       "div",
       { class: "admin-logs-header" },
       h("div", { class: "grow" }, h("h2", { class: "t-subtitle" }, "Аудит YTM-прив’язок"), hintEl),
-      h("div", { class: "row-actions" }, startBtn, stopBtn, applyAllBtn, resetCacheBtn),
+      h("div", { class: "row-actions ytm-audit-actions" }, resumeBtn, startBtn, stopBtn, applyAllBtn, resetCacheBtn),
     ),
     h(
       "div",
@@ -490,6 +563,11 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
     ),
     kpisHost,
     progressWrap,
+    h("details", { class: "ytm-audit-single" },
+      h("summary", null, "Перевірити один трек із каталогу"),
+      h("div", { class: "admin-logs-toolbar" }, singleTrack.wrap, singleBtn)),
+    h("div", null, queueTitle,
+      h("p", { class: "field-hint" }, "Тут зібрані результати всіх запусків. Для повторної перевірки одного треку виберіть параметри вище.")),
     listHost,
   );
 

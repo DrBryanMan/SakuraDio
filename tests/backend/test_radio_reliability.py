@@ -184,6 +184,98 @@ async def test_catalog_patch_and_status(test_env):
     assert "YTM" in status["sources"] and status["balanceMismatches"] == 1
 
 
+async def test_track_edits_refresh_only_affected_rows(test_env, monkeypatch):
+    from backend.routers import public
+    from backend.services.catalog import load_full_catalog
+    from backend.db.models import Artist, ArtistRelease, TrackArtist
+
+    _, tid = await seed(test_env)
+    c, sf = test_env["client"], test_env["session_factory"]
+    headers = await admin_headers(c)
+    async with sf() as s:
+        artist = Artist(name="Old", name_normalized="old")
+        other = Anime(title="Hidden songs")
+        s.add_all([artist, other])
+        await s.flush()
+        release = ArtistRelease(artist_id=artist.id, title="Single")
+        hidden = Track(anime_id=other.id, title="Hidden", is_banned=True, ban_visible=False)
+        s.add_all([hidden, release])
+        await s.flush()
+        song = Track(release_id=release.id, title="Album track")
+        s.add_all([song, TrackArtist(track_id=tid, artist_id=artist.id, position=0),
+                   TrackArtist(track_id=hidden.id, artist_id=artist.id, position=0)])
+        await s.commit()
+    base = (await c.get("/api/catalog")).json()
+    reads = []
+    async def traced(session, **kwargs):
+        reads.append(kwargs.get("track_ids"))
+        return await load_full_catalog(session, **kwargs)
+    monkeypatch.setattr(public, "load_full_catalog", traced)
+    async def cached_stream(vid, *, force=False):
+        assert not force
+        return {"duration": 201}
+    monkeypatch.setattr(test_env["ytm"], "extract_stream_info", cached_stream)
+    for track_id, body in [(tid, {"artist": "A new artist", "videoId": "NewVideo001"}),
+                           (song.id, {"title": "Edited"})]:
+        res = await c.post(f"/api/tracks/{track_id}/ytm-version", headers=headers, json=body)
+        assert res.status_code == 200, res.text
+    params = {"since": base["catalogVersion"]}
+    delta = (await c.get("/api/catalog/changes", params=params)).json()
+    assert len(delta["changes"]["animes"]["updated"]) == 1
+    assert delta["changes"]["releases"]["updated"][0]["tracks"][0]["title"] == "Edited"
+    assert [art["trackIds"] for art in delta["changes"]["artists"]["updated"]] == [[tid], []]
+    assert (await c.get("/api/catalog/changes", params=params)).json() == delta
+    updated = (await c.get("/api/catalog")).json()
+    assert reads == [{tid, song.id}]
+    async with sf() as s:
+        assert updated == {"catalogVersion": delta["catalogVersion"], **await load_full_catalog(s)}
+    test_env["radio"].invalidate_catalog()
+    await c.get("/api/catalog")
+    assert reads[-1] is None
+
+
+async def test_order_preparation_is_read_only_and_reuses_success(test_env, monkeypatch):
+    uid, tid = await seed(test_env)
+    r = test_env["radio"]
+    calls = []
+    async def extract(vid):
+        calls.append(vid)
+        return {"duration": 201}
+    monkeypatch.setattr(test_env["ytm"], "extract_stream_info", extract)
+    r._prepare_order(tid)
+    r._prepare_order(tid)
+    await r._order_warmups[tid]
+    async with test_env["session_factory"]() as s:
+        assert (await s.get(Track, tid)).duration == 195
+        assert not await s.scalar(select(QueueItem.id))
+    await order(r, uid, tid)
+    assert calls == ["TestVideo01"]
+    assert (await r.build_state_payload())["queue"][0]["duration"] == 201
+
+
+async def test_preparation_expires_on_edit_and_queue_wins_over_auto(test_env):
+    uid, tid = await seed(test_env)
+    r = test_env["radio"]
+    r._prepare_order(tid)
+    await r._order_warmups[tid]
+    async with test_env["session_factory"]() as s:
+        (await s.get(Track, tid)).ytm_video_id = "NewVideo001"
+        await s.commit()
+    r.invalidate_catalog(track_ids=[tid])
+    assert (await r._order_probe(tid)).video == "NewVideo001"
+    await r.play_next()
+    await r._prefetch_upcoming()
+    assert r._upcoming_track_id == tid
+    async with test_env["session_factory"]() as s:
+        song = Track(title="Ordered", ytm_video_id="OtherSong01", ytm_status="resolved", duration=195)
+        s.add(song)
+        await s.commit()
+    r.invalidate_catalog()
+    await order(r, uid, song.id)
+    await r.play_next()
+    assert r.current["id"] == song.id
+
+
 async def test_job_resumes_without_repeating_committed_items(test_env, monkeypatch):
     c, r, sf = test_env["client"], test_env["radio"], test_env["session_factory"]
     seen = []

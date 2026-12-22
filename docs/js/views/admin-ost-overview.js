@@ -11,9 +11,9 @@ import {
   summarizeFranchiseItems,
 } from "../core/catalog-logic.js";
 import { getAnimeTitleLang } from "../core/theme.js";
-import { openFluentDialog } from "../components/dialog.js";
+import { openConfirmDialog, openFluentDialog } from "../components/dialog.js";
 import { showToast } from "../components/toast.js";
-import { submitImport } from "./admin-status.js";
+import { pollImportJob, submitImport } from "./admin-status.js";
 import { createPager } from "../components/pager.js";
 
 const PAGE_SIZE = 24;
@@ -54,6 +54,9 @@ function renderStatusBadge(status) {
   }
   if (status === "ignored") {
     return h("span", { class: "badge caution" }, icon("prohibited", "sm"), "Ігноровано");
+  }
+  if (status === "importing") {
+    return h("span", { class: "badge info" }, icon("sync", "sm"), "Імпортується…");
   }
   return h("span", { class: "badge accent" }, "Ще не додано");
 }
@@ -185,6 +188,9 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
     totalPages: 1,
     items: [],
     counts: { added: 0, ignored: 0, ignoredTracks: 0 },
+    batchCount: 100,
+    indexStatus: null,
+    reindexing: false,
     loading: false,
     loadedOnce: false,
     error: null,
@@ -192,6 +198,7 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
 
   let requestSeq = 0;
   let searchTimer = null;
+  let indexPollTimer = null;
   let hostEl = null;
   const selectedKeys = new Set();
   const expandedKeys = new Set();
@@ -450,6 +457,21 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
     icon("refresh", "sm"),
     "Оновити",
   );
+  const indexDotEl = h("span", { class: "ost-index-dot", "aria-hidden": "true" });
+  const indexTextEl = h("span", { class: "ost-index-text" });
+  const indexPillEl = h("span", { class: "ost-index-pill", hidden: true }, indexDotEl, indexTextEl);
+  const reindexBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn sm subtle",
+      title: "Оновити індекс Hikka та свіжі релізи (Shift+клік — повний перескан кешу OST)",
+      onclick: (ev) => triggerReindex(Boolean(ev?.shiftKey)),
+    },
+    icon("sync", "sm"),
+    "Оновити індекс",
+  );
+  const indexBarEl = h("div", { class: "ost-index-bar" }, indexPillEl, reindexBtn);
 
   const bulkBarEl = h("div", { class: "ost-bulk-bar" });
   const listHostEl = h("div", { class: "ost-overview-body" });
@@ -503,6 +525,100 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
     const hasActiveFilter = Boolean(state.q || state.year || state.season || state.mediaType);
     resetFiltersBtn.hidden = !hasActiveFilter;
     refreshBtn.disabled = state.loading;
+    reindexBtn.disabled = state.loading || state.reindexing;
+  }
+
+  function fmtInt(val) {
+    return Number(val || 0).toLocaleString("uk-UA");
+  }
+
+  function renderIndexStatusBar() {
+    const st = state.indexStatus;
+    reindexBtn.disabled = state.loading || state.reindexing;
+    if (!st) {
+      indexPillEl.hidden = true;
+      return;
+    }
+    if (st.scanning) {
+      indexPillEl.hidden = false;
+      indexDotEl.className = "ost-index-dot is-scanning";
+      if (st.phase === "list" && st.rawPagesTotal > 0) {
+        const pct = Math.round((st.rawPagesDone / st.rawPagesTotal) * 100);
+        indexTextEl.textContent = `Індекс Hikka: ${st.rawPagesDone}/${st.rawPagesTotal} стор. (${pct}%)`;
+      } else if (st.phase === "ost" && st.ostScanTotal > 0) {
+        const pct = Math.round((st.ostScanDone / st.ostScanTotal) * 100);
+        indexTextEl.textContent = `Фоновий скан OST: ${fmtInt(st.ostScanDone)}/${fmtInt(st.ostScanTotal)} (${pct}%)`;
+      } else {
+        indexTextEl.textContent = "Фонове оновлення індексу…";
+      }
+      indexPillEl.title = "Фонова індексація виконується автоматично й зберігається на диску";
+      return;
+    }
+    if (Number(st.totalChecked || 0) > 0) {
+      indexPillEl.hidden = false;
+      indexDotEl.className = "ost-index-dot is-ready";
+      indexTextEl.textContent = `Кеш OST: ${fmtInt(st.withOst)} з OST · ${fmtInt(st.withoutOst)} без OST`;
+      indexPillEl.title = "Збережено на диску (storage/ost_overview_cache.json.gz) — порожні тайтли пропускаються миттєво";
+    } else {
+      indexPillEl.hidden = true;
+    }
+  }
+
+  function scheduleIndexStatusPoll() {
+    clearTimeout(indexPollTimer);
+    indexPollTimer = null;
+    if (!state.indexStatus?.scanning || !hostEl || !hostEl.isConnected) return;
+    indexPollTimer = setTimeout(async () => {
+      if (!hostEl || !hostEl.isConnected) return;
+      try {
+        const qs = new URLSearchParams({ sort: state.sort });
+        if (state.q) qs.set("q", state.q);
+        if (state.year) qs.set("year", state.year);
+        if (state.season) qs.set("season", state.season);
+        if (state.mediaType) qs.set("mediaType", state.mediaType);
+        const nextSt = await apiRequest(`/api/admin/ost-overview/index-status?${qs.toString()}`);
+        const wasScanning = Boolean(state.indexStatus?.scanning);
+        state.indexStatus = nextSt || null;
+        renderIndexStatusBar();
+        if (nextSt?.scanning) {
+          scheduleIndexStatusPoll();
+        } else if (
+          wasScanning &&
+          state.status === "not_added" &&
+          !state.loading &&
+          busyKeys.size === 0 &&
+          !termState.running &&
+          state.items.length === 0
+        ) {
+          loadPage(1);
+        }
+      } catch {
+        // Silent retry pause on transient error
+      }
+    }, 2500);
+  }
+
+  async function triggerReindex(full = false) {
+    if (state.reindexing || state.loading) return;
+    state.reindexing = true;
+    renderIndexStatusBar();
+    try {
+      await apiRequest(`/api/admin/ost-overview/reindex?full=${full ? "true" : "false"}`, {
+        method: "POST",
+      });
+      showToast(
+        full
+          ? "Увесь дисковий кеш OST очищено — запускаємо повний перескан…"
+          : "Індекс Hikka та свіжі релізи оновлено — перезавантажуємо…",
+        "info",
+      );
+      await loadPage(1);
+    } catch (err) {
+      showToast(err.message || "Не вдалося оновити індекс OST", "err");
+    } finally {
+      state.reindexing = false;
+      renderIndexStatusBar();
+    }
   }
 
   function renderStatusTabs() {
@@ -559,6 +675,15 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
       titleJa: item.titleJa || null,
       titleUa: item.titleUa || null,
       poster: item.poster || null,
+      year: item.year ?? null,
+      season: item.season || null,
+      mediaType: item.mediaType || null,
+      animeStatus: item.animeStatus || null,
+      episodes: item.episodes ?? null,
+      score: item.score ?? null,
+      studio: item.studio || null,
+      genres: Array.isArray(item.genres) && item.genres.length ? item.genres : null,
+      hasFranchise: typeof item.hasFranchise === "boolean" ? item.hasFranchise : null,
       source: item.source || null,
       themes: Array.isArray(item.themes) ? item.themes : [],
     };
@@ -577,7 +702,7 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
     try {
       const res = await apiRequest("/api/admin/animethemes/import-batch", {
         method: "POST",
-        body: { entries: [buildImportEntry(item)], enrichHikka: !item.titleUa || !item.titleJa },
+        body: { entries: [buildImportEntry(item)], enrichHikka: !item.hikkaSlug },
       });
       const imp = res.imported?.[0];
       const errItem = res.errors?.[0];
@@ -992,60 +1117,79 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
       let totalSkippedIgnored = 0;
       const succeededItems = [];
       const errorsList = [];
-      try {
-        const batch = await submitImport({
-          entries: targets.map(buildImportEntry),
-          enrichHikka: targets.some(it => !it.titleUa || !it.titleJa || !it.hikkaSlug),
-        }, () => termState.stopRequested, job => { termState.done = job.done; termSyncHeader(); });
-        termState.done = 0;
-        for (let i = 0; i < targets.length; i += 1) {
-          if (!batch.results[i]) {
-            termLog("Імпорт франшизи зупинено користувачем.", "warn");
-            break;
-          }
+      let printedCount = 0;
+      const flushFranchiseRows = (results) => {
+        if (!Array.isArray(results)) return;
+        let changed = false;
+        while (printedCount < results.length && printedCount < targets.length) {
+          const i = printedCount;
+          printedCount += 1;
+          changed = true;
           const it = targets[i];
           const itKey = getOverviewItemKey(it);
           const label = it.displayTitle || it.title;
           termLog(`[${i + 1}/${targets.length}] ${label}${it.malId ? ` (MAL #${it.malId})` : ""}…`, "info");
           try {
-            const { result: imp, error } = batch.results[i];
-            const errItem = error ? { error } : null;
-            if (!imp && errItem) {
-              throw new Error(errItem.error || "Помилка додавання");
+            const { result: imp, error } = results[i] || {};
+            if (!imp && error) {
+              throw new Error(error || "Помилка додавання");
             }
             if (!imp) {
               termState.errCount += 1;
               errorsList.push({ title: label, error: "Порожня відповідь сервера" });
               termLog("  ✕ Помилка: порожня відповідь сервера", "err");
-              continue;
-            }
-            const wasIgnored = it.status === "ignored";
-            const addedTracks = Number(imp.tracksAdded || 0);
-            totalTracks += addedTracks;
-            totalSkippedIgnored += Number(imp.tracksSkippedIgnored || 0);
-            if (imp.animeCreated) deltaAdded += 1;
-            if (wasIgnored) deltaIgnored -= 1;
+            } else {
+              const wasIgnored = it.status === "ignored";
+              const addedTracks = Number(imp.tracksAdded || 0);
+              totalTracks += addedTracks;
+              totalSkippedIgnored += Number(imp.tracksSkippedIgnored || 0);
+              if (imp.animeCreated) deltaAdded += 1;
+              if (wasIgnored) deltaIgnored -= 1;
 
-            it.status = "added";
-            it.existingAnimeId = imp.animeId || it.existingAnimeId || null;
-            it.existingTracksCount = (it.existingTracksCount || 0) + addedTracks;
-            it.ignoredId = null;
-            it.reason = null;
-            fSelected.delete(itKey);
-            succeededItems.push(it);
-            termState.okCount += 1;
-            termState.tracksAdded += addedTracks;
-            termLogImportedEntry(imp);
+              it.status = "added";
+              it.existingAnimeId = imp.animeId || it.existingAnimeId || null;
+              it.existingTracksCount = (it.existingTracksCount || 0) + addedTracks;
+              it.ignoredId = null;
+              it.reason = null;
+              fSelected.delete(itKey);
+              succeededItems.push(it);
+              termState.okCount += 1;
+              termState.tracksAdded += addedTracks;
+              termLogImportedEntry(imp);
+            }
           } catch (err) {
             termState.errCount += 1;
             errorsList.push({ title: label, error: err.message || "Помилка" });
             termLog(`  ✕ Помилка: ${err.message || "Не вдалося додати"}`, "err");
           } finally {
-            termState.done += 1;
+            termState.done = printedCount;
             fBusy.delete(itKey);
-            termSyncHeader();
-            if (!closed) renderDialog();
           }
+        }
+        if (changed) {
+          termSyncHeader();
+          if (!closed) renderDialog();
+        }
+      };
+
+      try {
+        const batch = await submitImport(
+          {
+            entries: targets.map(buildImportEntry),
+            enrichHikka: targets.some((it) => !it.hikkaSlug),
+          },
+          () => termState.stopRequested,
+          (job) => {
+            flushFranchiseRows(job?.results);
+            if (typeof job?.done === "number" && job.done > termState.done) {
+              termState.done = job.done;
+              termSyncHeader();
+            }
+          },
+        );
+        flushFranchiseRows(batch?.results);
+        if (printedCount < targets.length) {
+          termLog("Імпорт франшизи зупинено користувачем.", "warn");
         }
 
         const skipSuffix = totalSkippedIgnored ? `, пропущено ігнорованих: ${totalSkippedIgnored}` : "";
@@ -1723,10 +1867,12 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
     renderContent();
 
     let importedCount = 0;
+    let createdAnimesCount = 0;
     let tracksAdded = 0;
     let tracksSkipped = 0;
     let stopped = false;
     let printedCount = 0;
+    let earlyLoaded = false;
 
     const flushProgressRows = (results) => {
       if (!Array.isArray(results)) return;
@@ -1751,11 +1897,12 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
             const added = Number(imp.tracksAdded || 0);
             const skipped = Number(imp.tracksSkippedIgnored || 0);
             importedCount += 1;
+            if (imp.animeCreated) createdAnimesCount += 1;
             tracksAdded += added;
             tracksSkipped += skipped;
             termState.okCount += 1;
             termState.tracksAdded += added;
-            selectedKeys.delete(key);
+            if (!earlyLoaded) selectedKeys.delete(key);
             termLogImportedEntry(imp);
           }
         } catch (err) {
@@ -1768,7 +1915,7 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
       }
       if (changed) {
         termSyncHeader();
-        renderContent();
+        if (!earlyLoaded) renderContent();
       }
     };
 
@@ -1786,6 +1933,16 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
             termSyncHeader();
           }
         },
+        () => {
+          keys.forEach((k) => {
+            selectedKeys.delete(k);
+            busyKeys.delete(k);
+          });
+          if (state.status === "not_added") {
+            earlyLoaded = true;
+            loadPage(state.page).catch(() => {});
+          }
+        },
       );
       flushProgressRows(batch?.results);
       if (printedCount < targets.length) {
@@ -1801,9 +1958,17 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
         termState.errCount ? "info" : "ok",
         4500,
       );
-      if (importedCount > 0) {
-        await fetchCatalog();
-        await loadPage(state.page);
+      if (earlyLoaded) {
+        if (createdAnimesCount > 0) {
+          state.counts.added = (state.counts.added || 0) + createdAnimesCount;
+          if (typeof onCountsChanged === "function") onCountsChanged(state.counts);
+          renderStatusTabs();
+        }
+        if (importedCount > 0) {
+          fetchCatalog().catch(() => {});
+        }
+      } else if (importedCount > 0) {
+        await Promise.all([fetchCatalog(), loadPage(state.page)]);
       }
     } catch (err) {
       termLog(`✕ Критична помилка: ${err.message || "Помилка масового імпорту"}`, "err");
@@ -1811,7 +1976,169 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
       showToast(err.message || "Помилка масового імпорту", "err");
     } finally {
       keys.forEach((k) => busyKeys.delete(k));
-      renderContent();
+      if (earlyLoaded) renderBulkBar();
+      else renderContent();
+    }
+  }
+
+  async function runOverviewBulkImport(limit) {
+    if (termState.running) return;
+    const safeLimit =
+      limit === null ? null : Math.max(1, Math.min(20000, Math.floor(Number(limit) || 100)));
+
+    if (safeLimit === null || safeLimit > 200) {
+      const approx = state.totalExact ? "" : "≈";
+      const targetDesc =
+        safeLimit === null
+          ? `усі недодані тайтли з OST за поточними фільтрами (${approx}${fmtInt(state.total)})`
+          : `${fmtInt(safeLimit)} недоданих тайтлів з OST за поточними фільтрами`;
+      const filterBits = [];
+      if (state.q) filterBits.push(`пошук: «${state.q}»`);
+      if (state.year) filterBits.push(`рік: ${state.year}`);
+      if (state.season) filterBits.push(`сезон: ${SEASON_LABELS[state.season] || state.season}`);
+      if (state.mediaType) filterBits.push(`формат: ${MEDIA_LABELS[state.mediaType] || state.mediaType}`);
+      const filterNote = filterBits.length ? `\nФільтри: ${filterBits.join(", ")}.` : "";
+      const confirmed = await openConfirmDialog({
+        title: safeLimit === null ? "Спарсити всі тайтли?" : `Спарсити ${fmtInt(safeLimit)} тайтлів?`,
+        message: `У фонову чергу імпорту буде додано ${targetDesc}.${filterNote}\nПроцес можна зупинити кнопкою «Зупинити» у терміналі або у вкладці «Сервер».`,
+        confirmLabel: safeLimit === null ? "Запустити все" : `Спарсити ${fmtInt(safeLimit)}`,
+        cancelLabel: "Скасувати",
+        danger: false,
+      });
+      if (!confirmed || termState.running) return;
+    }
+
+    const headLabel =
+      safeLimit === null
+        ? "$ масовий імпорт: усі недодані тайтли за фільтрами"
+        : `$ масовий імпорт: наступні ${fmtInt(safeLimit)} тайтлів`;
+    termBegin(safeLimit || state.total || 0, headLabel);
+    renderBulkBar();
+
+    let importedCount = 0;
+    let createdAnimesCount = 0;
+    let tracksAdded = 0;
+    let tracksSkipped = 0;
+    let processedCount = 0;
+    let jobTotal = 0;
+    let compactMode = false;
+    let stopped = false;
+
+    const handleDeltaProgress = (job) => {
+      if (!job) return;
+      if (Number(job.total || 0) > 0 && job.total !== jobTotal) {
+        jobTotal = Number(job.total);
+        termState.total = jobTotal;
+        compactMode = jobTotal > 200;
+      }
+      if (Array.isArray(job.results) && job.results.length > 0) {
+        const base = Number(job.resultsOffset ?? processedCount);
+        for (let idx = 0; idx < job.results.length; idx += 1) {
+          const itemNum = base + idx + 1;
+          if (itemNum <= processedCount) continue;
+          processedCount = itemNum;
+          const row = job.results[idx] || {};
+          const imp = row.result;
+          const errMsg = row.error;
+          if (!imp && errMsg) {
+            termState.errCount += 1;
+            termLog(`[${itemNum}/${jobTotal || "?"}] ✕ ${row.title || "?"}: ${errMsg}`, "err");
+          } else if (!imp) {
+            termState.errCount += 1;
+            termLog(`[${itemNum}/${jobTotal || "?"}] ✕ Порожня відповідь сервера`, "err");
+          } else {
+            const added = Number(imp.tracksAdded || 0);
+            const skipped = Number(imp.tracksSkippedIgnored || 0);
+            importedCount += 1;
+            if (imp.animeCreated) createdAnimesCount += 1;
+            tracksAdded += added;
+            tracksSkipped += skipped;
+            termState.okCount += 1;
+            termState.tracksAdded += added;
+            if (compactMode) {
+              const label = imp.title || (imp.malId ? `MAL #${imp.malId}` : "Тайтл");
+              const skipBit = skipped ? ` · проп.: ${skipped}` : "";
+              termLog(
+                `[${itemNum}/${jobTotal}] ✓ ${label}${imp.malId ? ` (MAL #${imp.malId})` : ""} · треків +${added}${skipBit}`,
+                "ok",
+              );
+            } else {
+              termLog(
+                `[${itemNum}/${jobTotal || "?"}] ${imp.title || "?"}${imp.malId ? ` (MAL #${imp.malId})` : ""}…`,
+                "info",
+              );
+              termLogImportedEntry(imp);
+            }
+          }
+        }
+      }
+      const nextDone = Math.max(processedCount, Number(job.done || 0));
+      if (nextDone > termState.done) termState.done = nextDone;
+      termSyncHeader();
+    };
+
+    try {
+      const job = await apiRequest("/api/admin/ost-overview/import-bulk", {
+        method: "POST",
+        body: {
+          q: state.q || "",
+          sort: state.sort || "popular",
+          year: state.year ? Number(state.year) : null,
+          season: state.season || null,
+          mediaType: state.mediaType || null,
+          onlyWithOst: true,
+          limit: safeLimit,
+        },
+      });
+      jobTotal = Number(job?.total || 0);
+      termState.total = jobTotal;
+      compactMode = jobTotal > 200;
+      termLog(`Поставлено в чергу: ${fmtInt(jobTotal)} тайтлів…`, "head");
+      termSyncHeader();
+      showToast("Імпорт у фоні. Керування у вкладці «Сервер»", "info");
+
+      if (state.status === "not_added") {
+        loadPage(state.page).catch(() => {});
+      }
+
+      const finalJob = await pollImportJob(
+        job.id,
+        () => termState.stopRequested,
+        handleDeltaProgress,
+        { incremental: true },
+      );
+      if (finalJob?.state === "cancelled" || processedCount < jobTotal) {
+        stopped = true;
+        termLog(`Зупинено користувачем на ${fmtInt(processedCount)}/${fmtInt(jobTotal)}.`, "warn");
+      }
+
+      const skipNote = tracksSkipped ? ` (пропущено ігнорованих: ${tracksSkipped})` : "";
+      const stopNote = stopped ? " [зупинено]" : "";
+      termFinish(
+        `Готово${stopNote}: ${fmtInt(importedCount)}/${fmtInt(jobTotal)} тайтлів · треків +${fmtInt(tracksAdded)}${skipNote}${termState.errCount ? ` · помилок: ${termState.errCount}` : ""}.`,
+      );
+      showToast(
+        `Імпортовано тайтлів: ${fmtInt(importedCount)}, треків: +${fmtInt(tracksAdded)}${skipNote}${stopNote}`,
+        termState.errCount ? "info" : "ok",
+        4500,
+      );
+      if (createdAnimesCount > 0) {
+        state.counts.added = (state.counts.added || 0) + createdAnimesCount;
+        if (typeof onCountsChanged === "function") onCountsChanged(state.counts);
+        renderStatusTabs();
+      }
+      if (importedCount > 0) {
+        fetchCatalog().catch(() => {});
+      }
+      if ((stopped || state.items.length === 0) && !state.loading && selectedKeys.size === 0) {
+        loadPage(1).catch(() => {});
+      }
+    } catch (err) {
+      termLog(`✕ Критична помилка: ${err.message || "Помилка масового імпорту"}`, "err");
+      termFinish("Завершено з помилкою.");
+      showToast(err.message || "Помилка масового імпорту", "err");
+    } finally {
+      renderBulkBar();
     }
   }
 
@@ -1887,11 +2214,14 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
             {
               type: "button",
               class: "btn sm accent",
-              disabled: anyBusy,
+              disabled: anyBusy || termState.running,
+              title: termState.running ? "Дочекайтесь завершення поточного імпорту у терміналі вище" : null,
               onclick: runBulkImport,
             },
             icon("add", "sm"),
-            `Додати обрані (${selectedOnPage.length})`,
+            termState.running
+              ? `Триває імпорт… (${selectedOnPage.length})`
+              : `Додати обрані (${selectedOnPage.length})`,
           ),
           h(
             "button",
@@ -1903,6 +2233,65 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
             },
             icon("prohibited", "sm"),
             `Ігнорувати обрані (${selectedOnPage.length})`,
+          ),
+        ),
+      );
+    } else if (state.status === "not_added") {
+      const approxPrefix = state.totalExact ? "" : "≈";
+      const runNLabel = h(
+        "span",
+        null,
+        termState.running ? "Триває імпорт…" : `Спарсити ${fmtInt(state.batchCount)}`,
+      );
+      const countInput = h("input", {
+        type: "number",
+        class: "textbox ost-batch-count-input",
+        min: "1",
+        max: "20000",
+        value: String(state.batchCount),
+        "aria-label": "Кількість тайтлів для масового імпорту",
+        oninput: () => {
+          const parsed = Math.floor(Number(countInput.value));
+          if (Number.isFinite(parsed) && parsed >= 1) {
+            state.batchCount = Math.min(20000, parsed);
+            if (!termState.running) runNLabel.textContent = `Спарсити ${fmtInt(state.batchCount)}`;
+          }
+        },
+        onchange: () => {
+          const parsed = Math.max(1, Math.min(20000, Math.floor(Number(countInput.value) || 100)));
+          state.batchCount = parsed;
+          countInput.value = String(parsed);
+          if (!termState.running) runNLabel.textContent = `Спарсити ${fmtInt(state.batchCount)}`;
+        },
+      });
+      bulkChildren.push(
+        h(
+          "div",
+          { class: "ost-batch-runner" },
+          countInput,
+          h(
+            "button",
+            {
+              type: "button",
+              class: "btn sm accent",
+              disabled: anyBusy || termState.running,
+              title: "Поставити в чергу імпорту вказану кількість недоданих тайтлів з OST",
+              onclick: () => runOverviewBulkImport(state.batchCount),
+            },
+            icon("add", "sm"),
+            runNLabel,
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "btn sm",
+              disabled: anyBusy || termState.running || state.total <= 0,
+              title: "Поставити в чергу імпорту всі недодані тайтли з OST за поточними фільтрами",
+              onclick: () => runOverviewBulkImport(null),
+            },
+            icon("sync", "sm"),
+            `Спарсити всі (${approxPrefix}${fmtInt(state.total)})`,
           ),
         ),
       );
@@ -2288,6 +2677,9 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
         };
         if (typeof onCountsChanged === "function") onCountsChanged(state.counts);
       }
+      if (res?.indexStatus) {
+        state.indexStatus = res.indexStatus;
+      }
       state.loadedOnce = true;
       selectedKeys.clear();
     } catch (err) {
@@ -2298,6 +2690,8 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
       state.loading = false;
       syncFilterControls();
       renderStatusTabs();
+      renderIndexStatusBar();
+      scheduleIndexStatusPoll();
       renderContent();
     }
   }
@@ -2330,7 +2724,7 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
             "Переглядайте тайтли з опенінгами, ендінгами та OST, фільтруйте додані й недодані та ігноруйте зайві.",
           ),
         ),
-        statusTabsEl,
+        h("div", { class: "ost-tabs-bar" }, statusTabsEl, indexBarEl),
       ),
       h(
         "div",
@@ -2350,6 +2744,8 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
     termSyncHeader();
     syncFilterControls();
     renderStatusTabs();
+    renderIndexStatusBar();
+    scheduleIndexStatusPoll();
     renderContent();
 
     if (!state.loadedOnce && !state.loading) {
@@ -2369,6 +2765,8 @@ export function createOstOverviewController({ onCountsChanged } = {}) {
 
   function destroy() {
     clearTimeout(searchTimer);
+    clearTimeout(indexPollTimer);
+    indexPollTimer = null;
     requestSeq += 1;
   }
 
