@@ -217,18 +217,25 @@ async def test_remote_pull_and_push_endpoints(test_env, monkeypatch):
                 },
             )
 
-        async def post(self, url, headers=None, json=None):
-            captured_calls.append(("POST", url, json))
+        async def post(self, url, headers=None, json=None, content=None):
+            import gzip as _gzip
+            import json as _json
+            body_obj = json
+            if body_obj is None and content is not None:
+                raw = _gzip.decompress(content) if (headers or {}).get("Content-Encoding") == "gzip" else content
+                body_obj = _json.loads(raw.decode("utf-8"))
+            captured_calls.append(("POST", url, body_obj))
             assert headers and headers["Authorization"] == "Bearer tok_remote"
             return FakeResp(
                 200,
                 {
                     "ok": True,
-                    "dryRun": json["dryRun"],
+                    "dryRun": body_obj["dryRun"],
                     "matched": 1,
                     "unmatched": 0,
                     "ytmChanged": 1,
                     "moodChanged": 0,
+                    "verificationChanged": 0,
                     "verifiedMerged": 0,
                     "preview": [],
                 },
@@ -378,3 +385,189 @@ async def test_catalog_sync_creates_missing_animes_artists_releases_and_tracks(t
 
     assert ytm_verified_store.is_verified("tr_personal_1", "soloVid0001") is True
     ytm_verified_store.clear()
+
+
+@pytest.mark.asyncio
+async def test_catalog_sync_transfers_track_verification_and_gzip(test_env):
+    import gzip
+    import json
+    from backend.db.models import Anime, Track
+    from backend.services.backups import export_catalog_sync_payload
+    from backend.services.catalog import load_track_with_relations, review_version
+
+    client = test_env["client"]
+    sf = test_env["session_factory"]
+
+    login = await client.post("/api/auth/login", json={"password": "secret123"})
+    headers = {"X-CSRF-Token": login.json()["csrfToken"]}
+
+    async with sf() as s:
+        anime = Anime(title="Verified Sync Anime", mal_id=77711)
+        s.add(anime)
+        await s.flush()
+        tr_same = Track(
+            id="tr_ver_same",
+            anime_id=anime.id,
+            title="Verified Song One",
+            type="OP",
+            ytm_video_id="verVid00001",
+            ytm_status="resolved",
+        )
+        tr_src_fb = Track(
+            id="tr_ver_fb_src",
+            anime_id=anime.id,
+            title="Verified Fallback Song",
+            type="ED",
+            ytm_video_id="verVid00002",
+            ytm_status="resolved",
+        )
+        s.add_all([tr_same, tr_src_fb])
+        await s.commit()
+
+        loaded_same = await load_track_with_relations(s, tr_same.id)
+        loaded_fb = await load_track_with_relations(s, tr_src_fb.id)
+        loaded_same.verified_version = review_version(loaded_same)
+        loaded_fb.verified_version = review_version(loaded_fb)
+        await s.commit()
+
+        bundle = await export_catalog_sync_payload(s)
+
+    by_src = {t["id"]: t for t in bundle["tracks"]}
+    assert by_src["tr_ver_same"]["isVerified"] is True
+    assert by_src["tr_ver_fb_src"]["isVerified"] is True
+
+    # Reset target track 1 to unverified, and simulate fallback match with a different ID for track 2
+    async with sf() as s:
+        t1 = await s.get(Track, "tr_ver_same")
+        t1.verified_version = None
+        t2_old = await s.get(Track, "tr_ver_fb_src")
+        anime_id = t2_old.anime_id
+        await s.delete(t2_old)
+        await s.flush()
+        t2_new = Track(
+            id="tr_ver_fb_dst",
+            anime_id=anime_id,
+            title="Verified Fallback Song",
+            type="ED",
+            ytm_video_id="verVid00002",
+            ytm_status="resolved",
+            verified_version=None,
+        )
+        s.add(t2_new)
+        await s.commit()
+
+    # Send gzip-compressed payload with applyVerification=True
+    gz_body = gzip.compress(
+        json.dumps(
+            {
+                "data": bundle,
+                "dryRun": False,
+                "applyYtm": True,
+                "applyMood": False,
+                "applyVerified": False,
+                "applyVerification": True,
+                "createMissing": False,
+            }
+        ).encode("utf-8")
+    )
+    r_imp = await client.post(
+        "/api/admin/sync/import-catalog",
+        content=gz_body,
+        headers={**headers, "Content-Type": "application/json", "Content-Encoding": "gzip"},
+    )
+    assert r_imp.status_code == 200, r_imp.text
+    assert r_imp.json()["verificationChanged"] == 2
+
+    async with sf() as s:
+        l1 = await load_track_with_relations(s, "tr_ver_same")
+        l2 = await load_track_with_relations(s, "tr_ver_fb_dst")
+        assert l1.verified_version == review_version(l1)
+        assert l2.verified_version == review_version(l2)
+
+    # Guard: if target video_id differs and applyYtm=False, verification must NOT be applied
+    async with sf() as s:
+        t1 = await s.get(Track, "tr_ver_same")
+        t1.ytm_video_id = "diffVid9999"
+        t1.verified_version = None
+        await s.commit()
+
+    r_guard = await client.post(
+        "/api/admin/sync/import-catalog",
+        json={
+            "data": bundle,
+            "dryRun": False,
+            "applyYtm": False,
+            "applyMood": False,
+            "applyVerified": False,
+            "applyVerification": True,
+            "createMissing": False,
+        },
+        headers=headers,
+    )
+    assert r_guard.status_code == 200
+    assert r_guard.json()["verificationChanged"] == 0
+    async with sf() as s:
+        assert (await s.get(Track, "tr_ver_same")).verified_version is None
+
+
+@pytest.mark.asyncio
+async def test_remote_sync_start_and_status_job(test_env, monkeypatch):
+    import asyncio
+    from backend.services import backups as backups_svc
+
+    client = test_env["client"]
+    login = await client.post("/api/auth/login", json={"password": "secret123"})
+    headers = {"X-CSRF-Token": login.json()["csrfToken"]}
+
+    async def fake_pull(session, *, on_progress=None, **kwargs):
+        if on_progress:
+            on_progress("download", "Downloading…", 20)
+            on_progress("merge", "Merging…", 75)
+        return {
+            "direction": "pull",
+            "remoteUrl": kwargs.get("remote_url"),
+            "dryRun": kwargs.get("dry_run", True),
+            "matched": 3,
+            "unmatched": 0,
+            "animesCreated": 0,
+            "artistsCreated": 0,
+            "releasesCreated": 0,
+            "tracksCreated": 0,
+            "ytmChanged": 1,
+            "moodChanged": 0,
+            "verificationChanged": 2,
+            "verifiedMerged": 0,
+            "preview": [],
+        }
+
+    monkeypatch.setattr(backups_svc, "pull_catalog_from_remote", fake_pull)
+
+    r_bad = await client.post(
+        "/api/admin/sync/remote/start",
+        json={"direction": "pull", "remoteUrl": "ftp://invalid", "adminToken": "tok"},
+        headers=headers,
+    )
+    assert r_bad.status_code == 400
+
+    r_start = await client.post(
+        "/api/admin/sync/remote/start",
+        json={"direction": "pull", "remoteUrl": "https://prod.example", "adminToken": "tok_ok", "dryRun": True},
+        headers=headers,
+    )
+    assert r_start.status_code == 202
+    job_id = r_start.json()["id"]
+
+    status_data = None
+    for _ in range(30):
+        r_st = await client.get(f"/api/admin/sync/remote/status/{job_id}", headers=headers)
+        assert r_st.status_code == 200
+        status_data = r_st.json()
+        if status_data["state"] in ("done", "error"):
+            break
+        await asyncio.sleep(0.05)
+
+    assert status_data is not None
+    assert status_data["state"] == "done"
+    assert status_data["percent"] == 100
+    assert status_data["result"]["verificationChanged"] == 2
+

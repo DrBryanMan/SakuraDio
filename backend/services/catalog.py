@@ -290,15 +290,55 @@ def serialize_artist(artist: Artist, track_ids: list[str] | None = None) -> dict
     return data
 
 
-def review_version(track: Track) -> str:
-    """Only changes to the recording or its identifying metadata invalidate listener feedback."""
+def compute_review_version(
+    *,
+    track_id: str,
+    anime_id: str | None,
+    release_id: str | None,
+    title: str,
+    track_type: str | None,
+    type_number: int | None,
+    episode: int | None,
+    part: int | None,
+    part_label: str | None,
+    album: str | None,
+    audio_file_id: str | None,
+    ytm_video_id: str | None,
+    link_youtube_music: str | None,
+    tv_audio: str | None,
+    link_spotify: str | None,
+    artists: list[tuple[str, str]],
+) -> str:
+    """Compute stable hash identifying a track's recording and core metadata for listener/admin reviews."""
     fields = (
-        track.id, track.anime_id, track.release_id, track.title, track.type, track.type_number,
-        track.episode, track.part, track.part_label, track.album, track.audio_file_id,
-        track.ytm_video_id or extract_video_id(track.link_youtube_music), track.tv_audio,
-        track.link_spotify, [(link.artist_id, link.artist.name) for link in track.artist_links if link.artist],
+        track_id, anime_id, release_id, title, track_type, type_number,
+        episode, part, part_label, album, audio_file_id,
+        ytm_video_id or extract_video_id(link_youtube_music), tv_audio,
+        link_spotify, artists,
     )
     return hashlib.blake2s(json.dumps(fields, ensure_ascii=False).encode(), digest_size=16).hexdigest()
+
+
+def review_version(track: Track) -> str:
+    """Only changes to the recording or its identifying metadata invalidate listener feedback."""
+    return compute_review_version(
+        track_id=track.id,
+        anime_id=track.anime_id,
+        release_id=track.release_id,
+        title=track.title,
+        track_type=track.type,
+        type_number=track.type_number,
+        episode=track.episode,
+        part=track.part,
+        part_label=track.part_label,
+        album=track.album,
+        audio_file_id=track.audio_file_id,
+        ytm_video_id=track.ytm_video_id,
+        link_youtube_music=track.link_youtube_music,
+        tv_audio=track.tv_audio,
+        link_spotify=track.link_spotify,
+        artists=[(link.artist_id, link.artist.name) for link in track.artist_links if link.artist],
+    )
 
 
 def serialize_track(

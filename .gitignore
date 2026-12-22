@@ -46,3 +46,7 @@ Thumbs.db
 
 backups/
 app.jsonl
+storage/logs/app.jsonl
+storage/ytm_stream_cache.json
+*.jsonl
+/storage/logs

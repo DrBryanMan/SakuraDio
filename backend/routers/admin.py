@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import gzip
+import json
 import logging
 from typing import Any
 
@@ -2286,16 +2288,28 @@ async def admin_export_catalog_sync(session: AsyncSession = Depends(get_session)
 
 @router.post("/admin/sync/import-catalog")
 async def admin_import_catalog_sync(
-    body: dict[str, Any],
+    request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     from backend.services.backups import import_catalog_sync_payload
+
+    raw_body = await request.body()
+    content_enc = (request.headers.get("content-encoding") or "").strip().lower()
+    try:
+        if "gzip" in content_enc:
+            raw_body = await asyncio.to_thread(gzip.decompress, raw_body)
+        body = await asyncio.to_thread(json.loads, raw_body.decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Некоректне тіло запиту синхронізації: {exc}") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Очікується JSON-об'єкт")
 
     data = body.get("data")
     dry_run = bool(body.get("dryRun", True))
     apply_ytm = bool(body.get("applyYtm", True))
     apply_mood = bool(body.get("applyMood", True))
     apply_verified = bool(body.get("applyVerified", True))
+    apply_verification = bool(body.get("applyVerification", True))
     create_missing = bool(body.get("createMissing", False))
     try:
         res = await import_catalog_sync_payload(
@@ -2305,6 +2319,7 @@ async def admin_import_catalog_sync(
             apply_ytm=apply_ytm,
             apply_mood=apply_mood,
             apply_verified=apply_verified,
+            apply_verification=apply_verification,
             create_missing=create_missing,
         )
     except ValueError as exc:
@@ -2313,6 +2328,7 @@ async def admin_import_catalog_sync(
     any_change = (
         res["ytmChanged"]
         or res["moodChanged"]
+        or res.get("verificationChanged", 0)
         or res["animesCreated"]
         or res["artistsCreated"]
         or res["releasesCreated"]
@@ -2320,7 +2336,7 @@ async def admin_import_catalog_sync(
     )
     if not dry_run and any_change:
         await radio_engine.on_catalog_changed(
-            f"catalog sync import (+{res['tracksCreated']} tracks, ytm={res['ytmChanged']}, mood={res['moodChanged']})"
+            f"catalog sync import (+{res['tracksCreated']} tracks, ytm={res['ytmChanged']}, mood={res['moodChanged']}, ver={res.get('verificationChanged', 0)})"
         )
     return {"ok": True, **res}
 
@@ -2343,6 +2359,7 @@ async def admin_remote_sync_pull(
             apply_ytm=bool(payload.get("applyYtm", True)),
             apply_mood=bool(payload.get("applyMood", True)),
             apply_verified=bool(payload.get("applyVerified", True)),
+            apply_verification=bool(payload.get("applyVerification", True)),
             create_missing=bool(payload.get("createMissing", False)),
         )
     except ValueError as exc:
@@ -2353,6 +2370,7 @@ async def admin_remote_sync_pull(
     any_change = (
         res["ytmChanged"]
         or res["moodChanged"]
+        or res.get("verificationChanged", 0)
         or res["animesCreated"]
         or res["artistsCreated"]
         or res["releasesCreated"]
@@ -2360,7 +2378,7 @@ async def admin_remote_sync_pull(
     )
     if not dry_run and any_change:
         await radio_engine.on_catalog_changed(
-            f"remote sync pull (+{res['tracksCreated']} tracks, ytm={res['ytmChanged']}, mood={res['moodChanged']})"
+            f"remote sync pull (+{res['tracksCreated']} tracks, ytm={res['ytmChanged']}, mood={res['moodChanged']}, ver={res.get('verificationChanged', 0)})"
         )
     return {"ok": True, **res}
 
@@ -2382,6 +2400,7 @@ async def admin_remote_sync_push(
             apply_ytm=bool(payload.get("applyYtm", True)),
             apply_mood=bool(payload.get("applyMood", True)),
             apply_verified=bool(payload.get("applyVerified", True)),
+            apply_verification=bool(payload.get("applyVerification", True)),
             create_missing=bool(payload.get("createMissing", False)),
         )
     except ValueError as exc:
@@ -2389,6 +2408,120 @@ async def admin_remote_sync_push(
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"ok": True, **res}
+
+
+@router.post("/admin/sync/remote/start", status_code=202)
+async def admin_remote_sync_start(
+    body: dict[str, Any] | None = None,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    from backend.services.backups import (
+        _resolve_remote_credentials,
+        create_remote_sync_job,
+        pull_catalog_from_remote,
+        push_catalog_to_remote,
+        update_remote_sync_job,
+    )
+
+    payload = body or {}
+    direction = str(payload.get("direction") or "").strip().lower()
+    if direction not in {"pull", "push"}:
+        raise HTTPException(status_code=400, detail="Невідомий напрямок синхронізації")
+
+    remote_url = str(payload.get("remoteUrl") or "").strip() or None
+    admin_token = str(payload.get("adminToken") or "").strip() or None
+    try:
+        _resolve_remote_credentials(remote_url, admin_token)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    dry_run = bool(payload.get("dryRun", True))
+    apply_ytm = bool(payload.get("applyYtm", True))
+    apply_mood = bool(payload.get("applyMood", True))
+    apply_verified = bool(payload.get("applyVerified", True))
+    apply_verification = bool(payload.get("applyVerification", True))
+    create_missing = bool(payload.get("createMissing", False))
+
+    job = create_remote_sync_job(direction, dry_run)
+    job_id = job["id"]
+    session_factory = async_sessionmaker(bind=session.bind, expire_on_commit=False, class_=AsyncSession)
+
+    async def _runner() -> None:
+        def _on_prog(stage: str, message: str, percent: int | None) -> None:
+            update_remote_sync_job(job_id, stage=stage, message=message, percent=percent)
+
+        try:
+            async with session_factory() as bg_session:
+                if direction == "pull":
+                    res = await pull_catalog_from_remote(
+                        bg_session,
+                        remote_url=remote_url,
+                        admin_token=admin_token,
+                        dry_run=dry_run,
+                        apply_ytm=apply_ytm,
+                        apply_mood=apply_mood,
+                        apply_verified=apply_verified,
+                        apply_verification=apply_verification,
+                        create_missing=create_missing,
+                        on_progress=_on_prog,
+                    )
+                    any_change = (
+                        res["ytmChanged"]
+                        or res["moodChanged"]
+                        or res.get("verificationChanged", 0)
+                        or res["animesCreated"]
+                        or res["artistsCreated"]
+                        or res["releasesCreated"]
+                        or res["tracksCreated"]
+                    )
+                    if not dry_run and any_change:
+                        await radio_engine.on_catalog_changed(
+                            f"remote sync pull (+{res['tracksCreated']} tracks, ytm={res['ytmChanged']}, mood={res['moodChanged']}, ver={res.get('verificationChanged', 0)})"
+                        )
+                else:
+                    res = await push_catalog_to_remote(
+                        bg_session,
+                        remote_url=remote_url,
+                        admin_token=admin_token,
+                        dry_run=dry_run,
+                        apply_ytm=apply_ytm,
+                        apply_mood=apply_mood,
+                        apply_verified=apply_verified,
+                        apply_verification=apply_verification,
+                        create_missing=create_missing,
+                        on_progress=_on_prog,
+                    )
+            update_remote_sync_job(
+                job_id,
+                state="done",
+                stage="done",
+                message="Синхронізацію завершено",
+                percent=100,
+                result={"ok": True, **res},
+            )
+        except Exception as exc:
+            logger.warning("Remote sync job %s failed: %s", job_id, exc)
+            update_remote_sync_job(
+                job_id,
+                state="error",
+                stage="error",
+                message=str(exc),
+                percent=None,
+                error=str(exc),
+            )
+
+    asyncio.create_task(_runner())
+    return {"ok": True, **job}
+
+
+@router.get("/admin/sync/remote/status/{job_id}")
+async def admin_remote_sync_status(job_id: str) -> dict:
+    from backend.services.backups import get_remote_sync_job
+
+    job = get_remote_sync_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Завдання синхронізації не знайдено")
+    return job
 
 
 @router.get("/tracks/{track_id}/alternatives")

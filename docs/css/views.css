@@ -15012,6 +15012,101 @@ html.is-mnav-dragging * {
 }
 
 /* ── Admin Catalog Sync Diff Preview ── */
+.sync-progress-box {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in oklch, var(--accent) 35%, var(--card-stroke));
+  border-radius: var(--r-card);
+  background: var(--card-secondary);
+}
+.sync-progress-box.is-done {
+  border-color: color-mix(in oklch, var(--success) 40%, var(--card-stroke));
+}
+.sync-progress-box.is-err {
+  border-color: color-mix(in oklch, var(--danger) 45%, var(--card-stroke));
+}
+.sync-progress-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font: var(--t-caption);
+  color: var(--text-1);
+}
+.sync-progress-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sync-progress-time {
+  flex: none;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+}
+.sync-progress-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--accent);
+}
+.sync-progress-dot.is-running {
+  animation: ost-index-pulse 1.2s ease-in-out infinite;
+}
+.sync-progress-dot.is-done {
+  background: var(--success);
+}
+.sync-progress-dot.is-err {
+  background: var(--danger);
+}
+.sync-progress-bar {
+  width: 100%;
+  height: 6px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--divider);
+  accent-color: var(--accent);
+  overflow: hidden;
+  appearance: none;
+}
+.sync-progress-bar::-webkit-progress-bar {
+  background: var(--divider);
+  border-radius: 999px;
+}
+.sync-progress-bar::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 220ms ease;
+}
+.sync-progress-box.is-done .sync-progress-bar::-webkit-progress-value {
+  background: var(--success);
+}
+.sync-progress-box.is-err .sync-progress-bar::-webkit-progress-value {
+  background: var(--danger);
+}
+.sync-progress-bar::-moz-progress-bar {
+  background: var(--accent);
+  border-radius: 999px;
+}
+.sync-progress-bar:indeterminate {
+  background: linear-gradient(90deg, var(--divider) 25%, color-mix(in oklch, var(--accent) 65%, var(--divider)) 50%, var(--divider) 75%);
+  background-size: 200% 100%;
+  animation: sync-bar-shimmer 1.3s linear infinite;
+}
+@keyframes sync-bar-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sync-progress-dot.is-running,
+  .sync-progress-bar:indeterminate {
+    animation: none;
+  }
+}
 .sync-remote-bar {
   display: flex;
   align-items: center;

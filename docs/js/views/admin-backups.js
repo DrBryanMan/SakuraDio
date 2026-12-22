@@ -106,6 +106,16 @@ export function createAdminBackupsController() {
   const remotePullBtn = h("button", { type: "button", class: "btn accent sm" }, "Тягнути з сервера ←");
   const remotePreviewPushBtn = h("button", { type: "button", class: "btn sm" }, "Перевірити →");
   const remotePushBtn = h("button", { type: "button", class: "btn accent sm" }, "Відправити на сервер →");
+  const remoteProgressDotEl = h("span", { class: "sync-progress-dot", "aria-hidden": "true" });
+  const remoteProgressTextEl = h("span", { class: "sync-progress-text" }, "");
+  const remoteProgressTimeEl = h("span", { class: "sync-progress-time num" }, "");
+  const remoteProgressBarEl = h("progress", { class: "sync-progress-bar", max: "100", "aria-label": "Прогрес синхронізації" });
+  const remoteProgressEl = h(
+    "div",
+    { class: "sync-progress-box", hidden: true, role: "status", "aria-live": "polite" },
+    h("div", { class: "sync-progress-head" }, remoteProgressDotEl, remoteProgressTextEl, remoteProgressTimeEl),
+    remoteProgressBarEl,
+  );
   const remoteSummaryEl = h("div", { class: "admin-logs-kpis", hidden: true });
   const remoteResultHost = h("div", { class: "admin-logs-list", hidden: true });
   const remoteSyncSection = h("section", { class: "card admin-logs-card", hidden: !isLocalHostEnv() });
@@ -118,6 +128,7 @@ export function createAdminBackupsController() {
   const applyYtmCheck = h("input", { type: "checkbox", checked: true });
   const applyMoodCheck = h("input", { type: "checkbox", checked: true });
   const applyVerifiedCheck = h("input", { type: "checkbox", checked: true });
+  const applyVerificationCheck = h("input", { type: "checkbox", checked: true });
   const createMissingCheck = h("input", { type: "checkbox", checked: true });
   const previewBtn = h("button", { type: "button", class: "btn sm", disabled: true }, "Перевірити зміни");
   const applySyncBtn = h("button", { type: "button", class: "btn accent sm", disabled: true }, "Застосувати на сервері");
@@ -265,6 +276,31 @@ export function createAdminBackupsController() {
     }
   };
 
+  let remotePollTimer = null;
+  let remoteClockTimer = null;
+
+  const fmtElapsed = (ms) => `${(Math.max(0, Number(ms) || 0) / 1000).toFixed(1)} с`;
+
+  const stopRemoteTimers = () => {
+    clearTimeout(remotePollTimer);
+    clearInterval(remoteClockTimer);
+    remotePollTimer = null;
+    remoteClockTimer = null;
+  };
+
+  const updateRemoteProgress = ({ state = "running", message = "", percent = null, elapsedMs = 0 }) => {
+    remoteProgressEl.hidden = false;
+    remoteProgressEl.className = `sync-progress-box${state === "done" ? " is-done" : state === "error" ? " is-err" : ""}`;
+    remoteProgressDotEl.className = `sync-progress-dot${state === "running" ? " is-running" : state === "done" ? " is-done" : " is-err"}`;
+    remoteProgressTextEl.textContent = message;
+    remoteProgressTimeEl.textContent = fmtElapsed(elapsedMs);
+    if (percent === null || percent === undefined) {
+      remoteProgressBarEl.removeAttribute("value");
+    } else {
+      remoteProgressBarEl.value = Math.max(0, Math.min(100, Number(percent)));
+    }
+  };
+
   const renderSyncDiff = (summaryEl, hostEl, res, labelPrefix) => {
     const matched = Number(res.matched || 0);
     const unmatched = Number(res.unmatched || 0);
@@ -274,10 +310,11 @@ export function createAdminBackupsController() {
     const tracksCreated = Number(res.tracksCreated || 0);
     const ytmChanged = Number(res.ytmChanged || 0);
     const moodChanged = Number(res.moodChanged || 0);
+    const verificationChanged = Number(res.verificationChanged || 0);
     const verifiedMerged = Number(res.verifiedMerged || 0);
     const preview = Array.isArray(res.preview) ? res.preview : [];
     const totalCreated = animesCreated + artistsCreated + releasesCreated + tracksCreated;
-    const totalDiffItems = totalCreated + ytmChanged + moodChanged;
+    const totalDiffItems = totalCreated + ytmChanged + moodChanged + verificationChanged;
 
     summaryEl.hidden = false;
     summaryEl.replaceChildren(
@@ -325,6 +362,12 @@ export function createAdminBackupsController() {
         { class: "ach-forge-kpi" },
         h("span", { class: "ach-forge-kpi-lbl" }, "Настрій / BPM"),
         h("strong", { class: `ach-forge-kpi-val${moodChanged ? " admin-logs-kpi-val is-warn" : ""}` }, String(moodChanged)),
+      ),
+      h(
+        "div",
+        { class: "ach-forge-kpi" },
+        h("span", { class: "ach-forge-kpi-lbl" }, "Верифікація"),
+        h("strong", { class: `ach-forge-kpi-val num${verificationChanged ? " admin-logs-kpi-val is-ok" : ""}` }, String(verificationChanged)),
       ),
       h(
         "div",
@@ -382,9 +425,10 @@ export function createAdminBackupsController() {
               const raw = String(chg);
               const isCreate = raw.startsWith("create:");
               const isMood = raw.startsWith("mood:");
-              const badgeCls = isCreate ? "badge success" : isMood ? "badge accent" : "badge caution";
-              const badgeLbl = isCreate ? "Нове" : isMood ? "Настрій" : "YTM";
-              const clean = raw.replace(/^(?:create|mood|YTM):\s*/i, "").trim();
+              const isVerified = raw.startsWith("verified:");
+              const badgeCls = isCreate || isVerified ? "badge success" : isMood ? "badge accent" : "badge caution";
+              const badgeLbl = isCreate ? "Нове" : isVerified ? "Верифікація" : isMood ? "Настрій" : "YTM";
+              const clean = raw.replace(/^(?:create|mood|verified|YTM):\s*/i, "").trim();
               return h(
                 "div",
                 { class: "sync-diff-change" },
@@ -405,6 +449,13 @@ export function createAdminBackupsController() {
     remotePushBtn.disabled = flag;
   };
 
+  const restoreRemoteBtnLabels = () => {
+    remotePreviewPullBtn.textContent = "Перевірити ←";
+    remotePullBtn.textContent = "Тягнути з сервера ←";
+    remotePreviewPushBtn.textContent = "Перевірити →";
+    remotePushBtn.textContent = "Відправити на сервер →";
+  };
+
   const runRemoteSync = async (direction, dryRun) => {
     const remoteUrl = remoteUrlInput.value.trim();
     const adminToken = remoteTokenInput.value.trim();
@@ -413,28 +464,86 @@ export function createAdminBackupsController() {
         title: direction === "pull" ? "Затягнути дані з віддаленого сервера?" : "Відправити зміни на віддалений сервер?",
         message:
           direction === "pull"
-            ? "Вибрані поля каталогу (YTM / настрій / кеш) будуть оновлені у ЛОКАЛЬНІЙ БД."
-            : "Вибрані поля каталогу (YTM / настрій / кеш) будуть оновлені на ВІДДАЛЕНОМУ сервері. Користувачі, чат, плейлісти та пелюстки НЕ змінюються.",
+            ? "Вибрані поля каталогу (YTM / настрій / верифікація / кеш) будуть оновлені у ЛОКАЛЬНІЙ БД."
+            : "Вибрані поля каталогу (YTM / настрій / верифікація / кеш) будуть оновлені на ВІДДАЛЕНОМУ сервері. Користувачі, чат, плейлісти та пелюстки НЕ змінюються.",
         confirmLabel: direction === "pull" ? "Тягнути ←" : "Відправити →",
         danger: false,
       });
       if (!ok) return;
     }
+
+    stopRemoteTimers();
     setRemoteButtonsDisabled(true);
+    const activeBtn =
+      direction === "pull"
+        ? (dryRun ? remotePreviewPullBtn : remotePullBtn)
+        : (dryRun ? remotePreviewPushBtn : remotePushBtn);
+    activeBtn.textContent = dryRun
+      ? "Перевірка…"
+      : (direction === "pull" ? "Завантаження…" : "Відправка…");
+
+    const startedAt = performance.now();
+    updateRemoteProgress({
+      state: "running",
+      message: direction === "pull" ? "Підключення до віддаленого сервера…" : "Підготовка та експорт каталогу…",
+      percent: 5,
+      elapsedMs: 0,
+    });
+    remoteClockTimer = setInterval(() => {
+      if (destroyed) return;
+      remoteProgressTimeEl.textContent = fmtElapsed(performance.now() - startedAt);
+    }, 250);
+
     try {
-      const endpoint = direction === "pull" ? "/api/admin/sync/remote/pull" : "/api/admin/sync/remote/push";
-      const res = await apiRequest(endpoint, {
+      const started = await apiRequest("/api/admin/sync/remote/start", {
         method: "POST",
         body: {
+          direction,
           remoteUrl: remoteUrl || undefined,
           adminToken: adminToken || undefined,
           dryRun,
           applyYtm: applyYtmCheck.checked,
           applyMood: applyMoodCheck.checked,
           applyVerified: applyVerifiedCheck.checked,
+          applyVerification: applyVerificationCheck.checked,
           createMissing: createMissingCheck.checked,
         },
       });
+      const jobId = started?.id;
+      if (!jobId) throw new Error("Сервер не повернув ідентифікатор завдання синхронізації");
+
+      let finalJob = started;
+      while (!destroyed) {
+        await new Promise((resolve) => {
+          remotePollTimer = setTimeout(resolve, 350);
+        });
+        if (destroyed) return;
+        const st = await apiRequest(`/api/admin/sync/remote/status/${encodeURIComponent(jobId)}`);
+        updateRemoteProgress({
+          state: st.state,
+          message: st.message || "Обробка…",
+          percent: st.percent,
+          elapsedMs: st.elapsedMs ?? (performance.now() - startedAt),
+        });
+        if (st.state === "done" || st.state === "error") {
+          finalJob = st;
+          break;
+        }
+      }
+
+      if (finalJob.state === "error") {
+        throw new Error(finalJob.error || finalJob.message || "Помилка прямої синхронізації");
+      }
+
+      const res = finalJob.result || {};
+      const elapsedStr = fmtElapsed(finalJob.elapsedMs ?? (performance.now() - startedAt));
+      updateRemoteProgress({
+        state: "done",
+        message: `${dryRun ? "Перевірку" : "Синхронізацію"} завершено за ${elapsedStr}`,
+        percent: 100,
+        elapsedMs: finalJob.elapsedMs ?? (performance.now() - startedAt),
+      });
+
       const prefix = `${dryRun ? "Перевірка" : "Застосовано"} (${direction === "pull" ? "← pull" : "→ push"})`;
       if (direction === "pull" && res.remoteAnimeCount == null) {
         remoteWarnEl.hidden = false;
@@ -477,15 +586,23 @@ export function createAdminBackupsController() {
       renderSyncDiff(remoteSummaryEl, remoteResultHost, res, prefix);
       if (!dryRun) {
         showToast(
-          `${prefix}: +${res.animesCreated || 0} аніме, +${res.artistsCreated || 0} артистів, +${res.tracksCreated || 0} треків, YTM ${res.ytmChanged}`,
+          `${prefix} (${elapsedStr}): +${res.animesCreated || 0} аніме, +${res.artistsCreated || 0} артистів, +${res.tracksCreated || 0} треків, YTM ${res.ytmChanged}, вериф. ${res.verificationChanged || 0}`,
           "ok",
           4500,
         );
         if (direction === "pull") await fetchCatalog();
       }
     } catch (err) {
+      updateRemoteProgress({
+        state: "error",
+        message: err.message || "Помилка прямої синхронізації",
+        percent: 0,
+        elapsedMs: performance.now() - startedAt,
+      });
       showToast(err.message || "Помилка прямої синхронізації", "err");
     } finally {
+      stopRemoteTimers();
+      restoreRemoteBtnLabels();
       setRemoteButtonsDisabled(false);
     }
   };
@@ -508,6 +625,9 @@ export function createAdminBackupsController() {
     }
     previewBtn.disabled = true;
     applySyncBtn.disabled = true;
+    const activeJsonBtn = dryRun ? previewBtn : applySyncBtn;
+    activeJsonBtn.textContent = dryRun ? "Перевірка…" : "Застосування…";
+    const startedAt = performance.now();
     try {
       const res = await apiRequest("/api/admin/sync/import-catalog", {
         method: "POST",
@@ -517,13 +637,15 @@ export function createAdminBackupsController() {
           applyYtm: applyYtmCheck.checked,
           applyMood: applyMoodCheck.checked,
           applyVerified: applyVerifiedCheck.checked,
+          applyVerification: applyVerificationCheck.checked,
           createMissing: createMissingCheck.checked,
         },
       });
       renderSyncDiff(syncSummaryEl, syncResultHost, res, dryRun ? "Попередній перегляд" : "Застосовано");
       if (!dryRun) {
+        const elapsedStr = fmtElapsed(performance.now() - startedAt);
         showToast(
-          `Синхронізацію виконано (+${res.animesCreated || 0} аніме, +${res.artistsCreated || 0} артистів, +${res.tracksCreated || 0} треків, YTM ${res.ytmChanged})`,
+          `Синхронізацію виконано (${elapsedStr}): +${res.animesCreated || 0} аніме, +${res.artistsCreated || 0} артистів, +${res.tracksCreated || 0} треків, YTM ${res.ytmChanged}, вериф. ${res.verificationChanged || 0}`,
           "ok",
           4500,
         );
@@ -532,6 +654,8 @@ export function createAdminBackupsController() {
     } catch (err) {
       showToast(err.message || "Помилка синхронізації каталогу", "err");
     } finally {
+      previewBtn.textContent = "Перевірити зміни";
+      applySyncBtn.textContent = "Застосувати на сервері";
       previewBtn.disabled = false;
       applySyncBtn.disabled = false;
     }
@@ -557,6 +681,7 @@ export function createAdminBackupsController() {
       { class: "admin-logs-toolbar" },
       h("label", { class: "check-row" }, applyYtmCheck, "YTM-посилання"),
       h("label", { class: "check-row" }, applyMoodCheck, "Настрій / BPM"),
+      h("label", { class: "check-row" }, applyVerificationCheck, "Верифікація треків"),
       h("label", { class: "check-row" }, applyVerifiedCheck, "Кеш перевірених"),
       h("label", { class: "check-row" }, createMissingCheck, "Створювати відсутні тайтли/артистів/треки"),
     ),
@@ -568,6 +693,7 @@ export function createAdminBackupsController() {
       remotePreviewPushBtn,
       remotePushBtn,
     ),
+    remoteProgressEl,
     remoteWarnEl,
     remoteSummaryEl,
     remoteResultHost,
@@ -638,6 +764,7 @@ export function createAdminBackupsController() {
     refresh,
     destroy: () => {
       destroyed = true;
+      stopRemoteTimers();
     },
   };
 }
