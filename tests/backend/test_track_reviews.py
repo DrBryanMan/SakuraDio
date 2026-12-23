@@ -403,3 +403,36 @@ async def test_admin_can_verify_and_unverify_track_mood(test_env):
     assert res2.json()["moodLocked"] is False
     data = (await client.get(path + "/review", headers=GUEST)).json()["track"]
     assert data["mood"] == "energetic" and data["moodLocked"] is False
+
+
+async def test_mood_report_is_separate_from_track_report_and_applies_verified_mood(test_env):
+    client = test_env["client"]
+    path, track = await seed(test_env)
+    uid, member = await reporter(test_env)
+    version = track["reviewVersion"]
+    async with test_env["session_factory"]() as session:
+        tr = await session.get(Track, track["id"])
+        tr.mood, tr.mood_locked = "calm", False
+        await session.commit()
+
+    bad = {"version": version, "kind": "mood", "mood": "nonsense"}
+    assert (await client.post(path + "/reports", headers=member, json=bad)).status_code == 400
+    assert (await client.post(path + "/reports", headers=member, json={"version": version, "kind": "mood"})).status_code == 400
+
+    body = {"version": version, "kind": "mood", "mood": "intense", "note": "Звучить жорстко"}
+    assert (await client.post(path + "/reports", headers=member, json=body)).status_code == 201
+    assert (await client.post(path + "/reports", headers=member, json=body)).status_code == 409
+    # A regular report on the same version does not collide with the mood report.
+    plain = {"version": version, "note": "Wrong title"}
+    assert (await client.post(path + "/reports", headers=member, json=plain)).status_code == 201
+
+    item, = await queue(client)
+    kinds = {row["kind"]: row for row in item["reports"]}
+    assert set(kinds) == {"mood", "track"}
+    assert kinds["mood"]["changes"] == {"mood": "intense"} and not kinds["mood"]["stale"]
+
+    assert (await client.post(f"/api/track-reports/{kinds['mood']['id']}/approve", headers=ADMIN)).status_code == 200
+    data = (await client.get(path + "/review", headers=GUEST)).json()["track"]
+    assert data["mood"] == "intense" and data["moodLocked"] is True
+    async with test_env["session_factory"]() as session:
+        assert (await session.get(User, uid)).blossom_balance == 4

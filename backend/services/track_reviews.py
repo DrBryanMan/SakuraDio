@@ -65,7 +65,26 @@ async def vote(session, track_id, voter, body):
     await session.commit()
 
 
+def proposed_mood_changes(track: Track, body: TrackReportRequest) -> dict:
+    from backend.services.mood import normalize_mood
+
+    changes = {}
+    if body.mood and body.mood.strip():
+        mood = normalize_mood(body.mood)
+        if mood is None:
+            raise HTTPException(400, "Непідтримуване значення настрою")
+        if mood == track.mood and track.mood_locked:
+            raise HTTPException(400, "Цей настрій уже верифіковано")
+        if mood != track.mood:
+            changes["mood"] = mood
+    if not changes and not body.note.strip():
+        raise HTTPException(400, "Оберіть інший настрій або опишіть проблему")
+    return changes
+
+
 def proposed_changes(track: Track, body: TrackReportRequest) -> dict:
+    if body.kind == "mood":
+        return proposed_mood_changes(track, body)
     changes = {}
     if body.youtubeMusic.strip():
         raw = body.youtubeMusic.strip()
@@ -125,7 +144,8 @@ async def submit_report(session, track_id, reporter, body):
     changes = proposed_changes(track, body)
     stmt = insert(TrackReport).values(
         track_id=track.id, reporter=reporter, version=body.version, changes=json.dumps(changes),
-        note=body.note.strip(), played_video_id=body.playedVideoId,
+        note=body.note.strip(), played_video_id=None if body.kind == "mood" else body.playedVideoId,
+        kind=body.kind,
     ).on_conflict_do_nothing()
     if not (await session.execute(stmt)).rowcount:
         raise HTTPException(409, "Ваша скарга на цю версію вже на розгляді")
@@ -302,8 +322,9 @@ async def _review_items(session: AsyncSession, reports, *, include_votes=False, 
         if not rows and (data["verified"] or not negative):
             continue
         item = {"track": data, "reports": [
-            {"id": row.id, "changes": json.loads(row.changes), "note": row.note,
-             "status": row.status, "stale": row.version != version, "playedVideoId": row.played_video_id,
+            {"id": row.id, "kind": row.kind or "track", "changes": json.loads(row.changes), "note": row.note,
+             "status": row.status, "stale": row.kind != "mood" and row.version != version,
+             "playedVideoId": row.played_video_id,
              "createdAt": row.created_at.replace(tzinfo=timezone.utc).isoformat(),
              "author": author, "rewarded": rewarded}
             for row, rewarded, author in rows
@@ -317,23 +338,39 @@ async def _review_items(session: AsyncSession, reports, *, include_votes=False, 
 
 
 async def _reward_correction(session, report: TrackReport, track: Track, moderator_id: str | None):
-    if not report.reporter.startswith("user:") or track.verified_version == report.version:
+    if not report.reporter.startswith("user:"):
+        return None
+    if report.kind != "mood" and track.verified_version == report.version:
         return None
     author_id = report.reporter.removeprefix("user:")
     if author_id == moderator_id:
         return None
     author = await session.get(User, author_id)
+    what = "настрою треку" if report.kind == "mood" else "треку"
     if not author or not await add_ledger(
         session, author, "track_correction", blossom_delta=1,
-        note=f"Виправлення треку «{track.title}»", operation=CORRECTION_OPERATION + report.id,
+        note=f"Виправлення {what} «{track.title}»", operation=CORRECTION_OPERATION + report.id,
     ):
         return None
     notification = await create_notification(
         session, user_id=author.id, kind="system", title="Ви отримали 1 пелюстку",
-        body=f"Адміністратор схвалив ваше виправлення треку «{track.title}».",
+        body=f"Адміністратор схвалив ваше виправлення {what} «{track.title}».",
         link="/requests?tab=reports",
     )
     return author.id, notification
+
+
+async def _apply_mood_report(session, report: TrackReport, moderator_id: str | None):
+    changes = json.loads(report.changes)
+    track = await review_track(session, report.track_id)
+    if "mood" in changes:
+        track.mood = changes["mood"]
+        track.mood_locked = True
+    reward = await _reward_correction(session, report, track, moderator_id) if changes else None
+    await session.commit()
+    if not changes:
+        return None
+    return track, False, set(), reward
 
 
 async def moderate_report(session, report_id, approve, ytm, *, moderator_id=None):
@@ -359,6 +396,8 @@ async def moderate_report(session, report_id, approve, ytm, *, moderator_id=None
     if not report or report.status != "pending":
         raise HTTPException(409, "Скаргу вже розглянуто або видалено")
     report.status = "approved" if approve else "rejected"
+    if approve and report.kind == "mood":
+        return await _apply_mood_report(session, report, moderator_id)
     affected = set()
     if changes:
         track = await review_track(session, report.track_id, report.version)

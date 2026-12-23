@@ -8,7 +8,6 @@ import {
   getActualBlossomTier,
   getAllTracksFlat,
   getCurrentPersonalTrack,
-  getDisplayNick,
   hasPersonalStreamAccess,
   hasPremiumAccess,
   isPersonalStreamActive,
@@ -43,11 +42,11 @@ import {
   togglePersonalShuffle,
 } from "../core/audio.js";
 import { STREAM_CHANNELS } from "../core/personal-player-logic.js";
-import { wsRequestTrack, wsUnvote } from "../core/ws.js";
+import { wsUnvote } from "../core/ws.js";
+import { chooseQueueVote } from "./order-dialog.js";
 import { createFavoriteButton, openAuthDialog } from "./auth-dialog.js";
 import { createPlaylistAddButton } from "./playlist-picker.js";
 import { createTrackReviewButtons, unverifyTrackMood, verifyTrackMood } from "./track-review.js";
-import { openOrderDialog } from "./order-dialog.js";
 import { openSearchModal } from "./search-modal.js";
 import { openChatModal } from "./chat-modal.js";
 import { openYtmVersionModal } from "./ytm-version-modal.js";
@@ -987,15 +986,6 @@ function syncFloatingQueueDeck(queue, { wasQueueOpen, promotedTrackId = "" }) {
   return false;
 }
 
-function handleQueueSupportVote(item) {
-  const nick = getDisplayNick().trim();
-  if (!nick || nick === t.common.anonymous) {
-    openOrderDialog(item);
-    return;
-  }
-  wsRequestTrack({ trackId: item.id, nick });
-}
-
 function setFloatingQueueOpen(nextOpen, { restoreFocus = false } = {}) {
   const hasQueue = isPersonalStreamActive()
     ? (store.personal.tracks?.length || 0) > 0
@@ -1271,7 +1261,7 @@ function updateFloatingPlayerQueue() {
             class: "btn sm",
             title: "Підтримати в черзі",
             "aria-label": "Підтримати в черзі",
-            onclick: () => handleQueueSupportVote(item),
+            onclick: () => chooseQueueVote(item, { support: true, regularOnly: true }),
           },
           icon("add", "sm"),
         );

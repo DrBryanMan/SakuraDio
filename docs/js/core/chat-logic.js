@@ -4,6 +4,10 @@ const PRE_MENTION_RE = /[\s([{"«',;:]/;
 const POST_MENTION_RE = /[\s.,!?:;)\]}"»']/;
 const ANON_NAMES = new Set(["анонім", "anonymous", ""]);
 
+export function isAnonymousNick(nick) {
+  return ANON_NAMES.has(String(nick || "").trim().toLowerCase());
+}
+
 /**
  * Detect whether cursor is positioned inside an active @mention token.
  * Supports multi-word nicknames (up to 30 chars, no newlines).

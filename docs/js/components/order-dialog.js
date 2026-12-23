@@ -3,7 +3,7 @@
 import { h, icon, tierIcon } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
 import { fetchSession, updateGuestNick } from "../core/api.js";
-import { formatGuestCooldownRemaining } from "../core/chat-logic.js";
+import { formatGuestCooldownRemaining, isAnonymousNick } from "../core/chat-logic.js";
 import { getDisplayNick, getServerNowMs, store } from "../core/store.js";
 import { getTrackAvailability } from "../core/catalog-logic.js";
 import { wsPrepareOrder, wsRequestTrack } from "../core/ws.js";
@@ -19,6 +19,14 @@ export function isOrderConfirmGuarded(openedAtMs, nowMs = performance.now(), gua
   return Number.isFinite(openedAtMs) && nowMs - openedAtMs < guardMs;
 }
 
+function needsVoteNick() {
+  return !store.session.user && isAnonymousNick(store.nick);
+}
+
+export function queuedTrackHint() {
+  return needsVoteNick() ? t.availability.errQueuedGuest : t.availability.errQueued;
+}
+
 export function checkCanOrderOrToast(track) {
   const avail = getTrackAvailability(track, store.radio, getServerNowMs());
   if (avail.canOrder) return true;
@@ -28,7 +36,7 @@ export function checkCanOrderOrToast(track) {
   }
   const errMap = {
     playing: t.availability.errPlaying,
-    queued: t.availability.errQueued,
+    queued: queuedTrackHint(),
     cooldown: t.availability.errCooldown,
     animeCooldown: t.availability.errAnimeCooldown,
     busy: t.availability.errBusy,
@@ -38,16 +46,23 @@ export function checkCanOrderOrToast(track) {
   return false;
 }
 
-export async function chooseQueueVote(track, { support = false } = {}) {
+export async function chooseQueueVote(track, { support = false, regularOnly = false } = {}) {
   if (orderDialogBusy) return;
   orderDialogBusy = true;
   try {
     if (!support && store.session.user) wsPrepareOrder(track.id);
-    if (store.session.user) await fetchSession();
+    if (!regularOnly && store.session.user) await fetchSession();
+    if (support && needsVoteNick()) {
+      orderDialogBusy = false;
+      openNickDialog({ supportTrack: track });
+      return;
+    }
     const nick = getDisplayNick().trim() || t.common.anonymous;
     const balance = Number(store.session.user?.blossomBalance || 0);
-    const send = (blossom) => wsRequestTrack({ trackId: track.id, nick, blossom });
-    const automaticVote = resolveBlossomVote(store.session.user);
+    const send = (blossom) => wsRequestTrack({
+      trackId: track.id, queueItemId: support ? track.queueItemId : undefined, nick, blossom,
+    });
+    const automaticVote = regularOnly ? false : resolveBlossomVote(store.session.user);
     if (automaticVote !== null) {
       send(automaticVote);
       orderDialogBusy = false;
@@ -276,17 +291,18 @@ export async function openOrderDialog(track) {
   }
 }
 
-export function openNickDialog() {
+export function openNickDialog({ supportTrack = null } = {}) {
   const nickInput = h("input", {
     type: "text",
     class: "textbox",
-    value: store.nick || "",
-    placeholder: "Анонім",
+    value: supportTrack ? "" : store.nick || "",
+    placeholder: supportTrack ? "Наприклад, SakuraFan" : "Анонім",
+    "aria-label": "Ваш нікнейм у етері",
     maxlength: 30,
     autofocus: true,
   });
 
-  const errorBox = h("div", { class: "infobar err", hidden: true });
+  const errorBox = h("div", { class: "infobar err", role: "alert", hidden: true });
   const cooldownText = formatGuestCooldownRemaining(store.guest?.nextNickChangeAt, getServerNowMs());
   const cooldownNote = cooldownText
     ? h(
@@ -303,14 +319,33 @@ export function openNickDialog() {
   const submit = async (e) => {
     if (e) e.preventDefault();
     if (saving) return;
+    const nick = nickInput.value.trim();
+    if (supportTrack && isAnonymousNick(nick)) {
+      const message = nick ? "Оберіть інший нік. Цей означає анонімного гостя." : "Вкажіть нік, щоб проголосувати.";
+      errorBox.replaceChildren(h("div", { class: "infobar-text" }, message));
+      errorBox.hidden = false;
+      nickInput.focus();
+      return;
+    }
     errorBox.hidden = true;
     errorBox.replaceChildren();
     saving = true;
     if (saveBtn) saveBtn.disabled = true;
     try {
-      const res = await updateGuestNick(nickInput.value.trim());
+      const res = await updateGuestNick(nick);
+      if (!dlg.dialog.open) return;
       const finalNick = res?.guest?.nick || store.nick || t.common.anonymous;
-      showToast(`Нік оновлено: ${finalNick}`, "ok");
+      if (supportTrack) {
+        if (isAnonymousNick(finalNick)) throw new Error("Не вдалося зберегти нік");
+        const { id, queueItemId } = supportTrack;
+        if (!store.radio.queue.some(item => item.id === id && item.queueItemId === queueItemId)) {
+          showToast("Нік збережено. Цього замовлення вже немає в черзі.", "info");
+        } else if (!wsRequestTrack({ trackId: id, queueItemId, nick: finalNick })) {
+          return;
+        }
+      } else {
+        showToast(`Нік оновлено: ${finalNick}`, "ok");
+      }
       dlg.close("saved");
     } catch (err) {
       const msg = err?.message || "Не вдалося змінити нікнейм";
@@ -331,21 +366,26 @@ export function openNickDialog() {
     h(
       "div",
       { class: "field" },
-      h("label", null, "Ваш нікнейм у етері (до 30 символів)"),
+      h("label", null, supportTrack ? "Нік гостя (2–30 символів)" : "Ваш нікнейм у етері (до 30 символів)"),
       nickInput,
       h(
         "span",
         { class: "field-hint" },
-        "Якщо залишити порожнім — відображатиметься «Анонім». Зміна ніку доступна раз на 4 год (відмінність > 50%, повторний нік — раз на добу).",
+        supportTrack
+          ? "Нік буде видно в черзі та чаті. Змінити його можна раз на 4 години."
+          : "Якщо залишити порожнім — відображатиметься «Анонім». Зміна ніку доступна раз на 4 год (відмінність > 50%, повторний нік — раз на добу).",
       ),
     ),
   );
 
-  saveBtn = h("button", { type: "button", class: "btn accent", onclick: submit }, t.common.save);
+  saveBtn = h("button", { type: "button", class: "btn accent", onclick: submit },
+    supportTrack ? "Зберегти й проголосувати" : t.common.save);
 
   dlg = openFluentDialog({
-    title: "Нікнейм гостя",
-    subtitle: "Відображається у чаті, біля ваших замовлень у черзі та етері",
+    title: supportTrack ? "Підтримати трек" : "Нікнейм гостя",
+    subtitle: supportTrack
+      ? `Щоб проголосувати за «${supportTrack.title}», увійдіть або вкажіть нік гостя.`
+      : "Відображається у чаті, біля ваших замовлень у черзі та етері",
     body: [form],
     footer: [
       h(
@@ -356,12 +396,15 @@ export function openNickDialog() {
           style: { marginRight: "auto" },
           onclick: () => {
             dlg.close();
-            openAuthDialog({ initialTab: "login" });
+            openAuthDialog({
+              initialTab: "login",
+              reason: supportTrack ? "Після входу натисніть «+» біля треку в черзі, щоб проголосувати." : "",
+            });
           },
         },
-        "Увійти / Реєстрація",
+        supportTrack ? "Увійти" : "Увійти / Реєстрація",
       ),
-      h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, t.common.cancel),
+      !supportTrack && h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, t.common.cancel),
       saveBtn,
     ],
   });

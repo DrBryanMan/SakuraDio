@@ -53,15 +53,24 @@ async def test_queue_voting_sorting_cooldown_and_ytm_autoresolve(test_env):
     # Configure missing song to return None from YTM
     ytm.resolve_map["missing song"] = None
 
+    for nick in ("", "   ", "Анонім", " ANONYMOUS "):
+        with pytest.raises(RadioError, match="замовити трек, увійдіть або вкажіть нік"):
+            await radio.request_track(client_id="cli_unnamed", client_ip="10.0.0.9", track_id=t1.id, nick=nick)
+    assert not ytm.resolve_calls
+    assert not (await radio.build_state_payload())["queue"]
+
     # First order auto-resolves YTM and saves link to DB!
     await radio.request_track(
         client_id="cli_user_aaaa1111",
         client_ip="10.0.0.1",
         track_id=t1.id,
         nick="Alice",
-        target="Bob",
+        target="  ДЛЯ  для Bob  ",
         message="Happy day!",
     )
+    first_order = (await radio.build_state_payload())["queue"][0]
+    assert first_order["target"] == "Bob"
+    assert first_order["message"] == "Happy day!"
     async with sf() as s:
         db_t1 = (await s.execute(select(Track).where(Track.id == t1.id))).scalar_one()
         assert db_t1.ytm_video_id is not None
@@ -86,13 +95,22 @@ async def test_queue_voting_sorting_cooldown_and_ytm_autoresolve(test_env):
             nick="Bob",
         )
 
-    # Two users vote for t2 so it overtakes t1 (2 votes > 1 vote)
+    # Only a named guest can support Bob's order, including on legacy requests without queueItemId.
     await radio.request_track(client_id="cli_user_bbbb2222", client_ip="10.0.0.2", track_id=t2.id, nick="Bob", target="Carol")
-    await radio.request_track(client_id="cli_user_cccc3333", client_ip="10.0.0.3", track_id=t2.id, nick="Dave", target="Ignored")
+    supporter = dict(client_id="cli_user_cccc3333", client_ip="10.0.0.3", track_id=t2.id)
+    for nick in ("", "  АНОНІМ ", "Anonymous"):
+        with pytest.raises(RadioError, match="увійдіть або вкажіть нік"):
+            await radio.request_track(**supporter, nick=nick)
+    queued = next(q for q in (await radio.build_state_payload())["queue"] if q["id"] == t2.id)
+    assert queued["votesCount"] == 1
+    with pytest.raises(RadioError, match="вже немає в черзі"):
+        await radio.request_track(**supporter, nick="Dave", queue_item_id="expired")
+    await radio.request_track(**supporter, nick="Dave", queue_item_id=queued["queueItemId"], target="Ignored")
 
     state = await radio.build_state_payload(client_id="cli_user_bbbb2222")
     assert [q["id"] for q in state["queue"]] == [t2.id, t1.id]
     assert state["queue"][0]["votesCount"] == 2
+    assert any(v["nick"] == "Dave" and not v["isMine"] for v in state["queue"][0]["votes"])
     assert state["queue"][0]["target"] == "Carol"  # First requester's dedication preserved!
     # Verify foreign clientIds/IPs are never leaked
     for vote in state["queue"][0]["votes"]:

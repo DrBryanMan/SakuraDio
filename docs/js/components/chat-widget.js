@@ -21,7 +21,6 @@ import { emit, getBlossomTierMeta, getDisplayNick, markChatActive, store, subscr
 import {
   wsDeleteChatMessage,
   wsPinChatMessage,
-  wsRequestTrack,
   wsSendChatMessage,
   wsToggleChatReaction,
   wsUnvote,
@@ -603,12 +602,6 @@ export function mountChatWidget(
     renderMentionPopover();
   };
 
-  const handleBoostVote = (queueItem, orderMeta) => {
-    const trackId = queueItem?.id || orderMeta?.trackId;
-    if (!trackId) return;
-    chooseQueueVote({ id: trackId, title: queueItem?.title || orderMeta?.title || "" }, { support: true });
-  };
-
   const renderOrderFooterContent = (msg, footerEl) => {
     const live = resolveOrderMessageLiveState(msg, store.radio);
     const voterNames = (live.votes || []).map((v) => `@${v.nick}`).join(", ");
@@ -638,7 +631,7 @@ export function mountChatWidget(
           {
             type: "button",
             class: "btn accent sm chat-boost-btn",
-            onclick: () => handleBoostVote(live.queueItem, msg.order),
+            onclick: () => chooseQueueVote(live.queueItem, { support: true }),
           },
           icon("arrowUp", "sm"),
           t.chat.boostQueue,

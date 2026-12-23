@@ -79,6 +79,8 @@ class TrackReportRequest(TrackReviewRequest):
     partLabel: str = Field(default="", max_length=200)
     note: str = Field(default="", max_length=500)
     playedVideoId: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{11}$")
+    kind: str = Field(default="track", pattern="^(track|mood)$")
+    mood: str | None = Field(default=None, max_length=20)
 
 
 class ProposalVoteRequest(BaseModel):

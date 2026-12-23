@@ -429,7 +429,7 @@ export function wsPrepareOrder(trackId) {
   }
 }
 
-export function wsRequestTrack({ trackId, nick, target = "", message = "", blossom = false }) {
+export function wsRequestTrack({ trackId, queueItemId, nick, target = "", message = "", blossom = false }) {
   const now = Date.now();
   const key = `${trackId}::${Boolean(blossom)}`;
   if (key === lastTrackRequestKey && now - lastTrackRequestAt < WS_REQUEST_DEDUPE_MS) {
@@ -438,6 +438,7 @@ export function wsRequestTrack({ trackId, nick, target = "", message = "", bloss
   const sent = sendWsMessage({
     type: "request",
     trackId,
+    queueItemId,
     nick: nick || "Анонім",
     target: target || null,
     message: message || null,

@@ -3,9 +3,10 @@
 import { createPosterEl, h, icon } from "../core/dom.js";
 import { t } from "../i18n/uk.js";
 import { mediaUrl } from "../core/config.js";
-import { getDisplayNick, store, subscribe } from "../core/store.js";
+import { store, subscribe } from "../core/store.js";
 import { navigate, profileRoute } from "../core/router.js";
-import { wsRequestTrack, wsUnvote } from "../core/ws.js";
+import { wsUnvote } from "../core/ws.js";
+import { chooseQueueVote } from "../components/order-dialog.js";
 import { mountChatWidget } from "../components/chat-widget.js";
 import { closeChatModal } from "../components/chat-modal.js";
 import { openSearchModal } from "../components/search-modal.js";
@@ -128,11 +129,6 @@ export function mountChatView(container) {
     const queue = store.radio.queue || [];
     const clientHasVote = queue.some((item) => (item.votes || []).some((v) => v.isMine));
 
-    const handleSupport = (item) => {
-      const nick = getDisplayNick().trim() || t.common.anonymous;
-      wsRequestTrack({ trackId: item.id, nick });
-    };
-
     const curBlock = cur
       ? h(
           "div",
@@ -179,7 +175,7 @@ export function mountChatView(container) {
                   class: "btn icon-only sm chat-air-vote-btn",
                   title: t.chat.boostQueue,
                   "aria-label": t.chat.boostQueue,
-                  onclick: () => handleSupport(item),
+                  onclick: () => chooseQueueVote(item, { support: true, regularOnly: true }),
                 },
                 icon("arrowUp", "sm"),
               );

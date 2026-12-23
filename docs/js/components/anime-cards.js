@@ -22,7 +22,7 @@ import { createPlaylistAddButton } from "./playlist-picker.js";
 import { createVerifiedTrackBadge } from "./track-review.js";
 import { createTvVideoButton } from "./tv-video-modal.js";
 import { createPreviewButton } from "../core/preview.js";
-import { openOrderDialog, quickOrderTrack } from "./order-dialog.js";
+import { openOrderDialog, queuedTrackHint, quickOrderTrack } from "./order-dialog.js";
 
 export function typeChipClass(type, { muted = false } = {}) {
   if (muted) return "type-chip is-muted";
@@ -147,7 +147,7 @@ export function availabilityReason(status) {
     case "playing":
       return t.availability.errPlaying;
     case "queued":
-      return t.availability.errQueued;
+      return queuedTrackHint();
     case "cooldown":
       return t.availability.errCooldown;
     case "animeCooldown":

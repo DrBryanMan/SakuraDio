@@ -7,7 +7,6 @@ import { createPosterEl, fmtDuration, fmtRelativeTime, h, icon, syncSliderFill }
 import { t } from "../i18n/uk.js";
 import {
   getActivePlaybackTrack,
-  getDisplayNick,
   isPersonalStreamActive,
   store,
   subscribe,
@@ -29,7 +28,7 @@ import {
   toggleMute,
   togglePersonalShuffle,
 } from "../core/audio.js";
-import { wsRequestTrack, wsToggleVoteSkip, wsUnvote } from "../core/ws.js";
+import { wsToggleVoteSkip, wsUnvote } from "../core/ws.js";
 import { navigate, playlistRoute, profileRoute, routeHref } from "../core/router.js";
 import { PARTNERS_LIST, TELEGRAM_CHANNEL_URL } from "../core/partners-data.js";
 import { hikkaIcon } from "../components/hikka-icon.js";
@@ -46,7 +45,7 @@ import {
 import { createRandomFavoriteButton } from "../components/random-favorite.js";
 import { openSearchModal } from "../components/search-modal.js";
 import { openChatModal } from "../components/chat-modal.js";
-import { chooseQueueVote, openOrderDialog } from "../components/order-dialog.js";
+import { chooseQueueVote } from "../components/order-dialog.js";
 import { openYtmVersionModal } from "../components/ytm-version-modal.js";
 import { renderAnimeLink, renderArtistLinks, renderMetaLinks } from "../components/anime-cards.js";
 import {
@@ -644,15 +643,6 @@ export function mountRadioView(container) {
         lbl.textContent = `${m}:${s}`;
       }
     }
-  };
-
-  const handleSupportVote = (item) => {
-    const nick = getDisplayNick().trim();
-    if (!nick || nick === t.common.anonymous) {
-      openOrderDialog(item);
-      return;
-    }
-    chooseQueueVote(item, { support: true });
   };
 
   const toggleBroadcast = async (currentlyPaused) => {
@@ -2090,7 +2080,7 @@ export function mountRadioView(container) {
                   class: "btn sm",
                   title: "Підтримати в черзі",
                   "aria-label": "Підтримати в черзі",
-                  onclick: () => handleSupportVote(item),
+                  onclick: () => chooseQueueVote(item, { support: true }),
                 },
                 icon("add", "sm"),
               );

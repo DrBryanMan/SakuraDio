@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import random
+import re
 import time
 from collections import deque
 from collections.abc import Callable
@@ -2330,11 +2331,12 @@ class RadioEngine:
         target: str | None = None,
         message: str | None = None,
         blossom: bool = False,
+        queue_item_id: str | None = None,
     ) -> dict[str, Any]:
         """Add a track request or vote to the queue following PROMPT.md section 3.1."""
         started = time.monotonic()
         clean_nick = (nick or "").strip()[:30] or "Анонім"
-        clean_target = (target or "").strip()[:30] or None
+        clean_target = re.sub(r"^(?:для(?:\s+|$))+", "", (target or "").strip(), flags=re.IGNORECASE)[:30].strip() or None
         clean_message = (message or "").strip()[:80] or None
 
         event_text = ""
@@ -2348,7 +2350,14 @@ class RadioEngine:
             if self.current and self.current["id"] == track_id:
                 raise RadioError("Ця пісня зараз грає")
             queued = await session.scalar(select(QueueItem.id).where(QueueItem.track_id == track_id))
+            if queue_item_id is not None and queued != queue_item_id:
+                raise RadioError("Цього замовлення вже немає в черзі")
             if not queued:
+                if not user_id and is_anonymous_nick(nick):
+                    guest_id = await get_guest_id_for_client(session, client_id)
+                    guest = await session.get(GuestProfile, guest_id) if guest_id else None
+                    if guest is None or is_anonymous_nick(guest.current_nick):
+                        raise RadioError("Щоб замовити трек, увійдіть або вкажіть нік")
                 already = QueueVote.client_id == client_id
                 if user_id:
                     already = or_(already, QueueVote.user_id == user_id)
@@ -2435,6 +2444,13 @@ class RadioEngine:
                         .options(selectinload(QueueItem.votes))
                     )
                 ).scalar_one_or_none()
+
+                # A vote must still refer to the same order after acquiring the lock.
+                if queue_item_id is not None and (existing_item is None or existing_item.id != queue_item_id):
+                    raise RadioError("Цього замовлення вже немає в черзі")
+                if acting_user is None and is_anonymous_nick(clean_nick):
+                    action = "підтримати" if existing_item is not None else "замовити"
+                    raise RadioError(f"Щоб {action} трек, увійдіть або вкажіть нік")
 
                 if existing_item is None:
                     rem_anime = self.get_anime_cooldown_remaining(track.anime_id)
@@ -3867,6 +3883,7 @@ class RadioEngine:
                     target=raw.get("target"),
                     message=raw.get("message"),
                     blossom=bool(raw.get("blossom")),
+                    queue_item_id=str(raw["queueItemId"]) if raw.get("queueItemId") is not None else None,
                 )
                 if user_id:
                     await self._send_ws(ws, {"type": "rewards_changed"})

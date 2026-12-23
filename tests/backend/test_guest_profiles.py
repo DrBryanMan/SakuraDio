@@ -120,14 +120,6 @@ async def test_guest_nick_updates_all_guest_messages_preserves_color_and_enforce
     assert m1["avatarHue"] == hue_g1
     assert m2["avatarHue"] == hue_g2
 
-    # Guest 1 also orders a track anonymously (creates an order chat card)
-    await radio.request_track(
-        client_id="cli_guest_one",
-        client_ip="198.51.100.10",
-        track_id=track.id,
-        nick="Анонім",
-    )
-
     # Guest 1 cannot take registered user's nick via REST API
     r_taken = await client.put(
         "/api/guest/nick",
@@ -137,7 +129,7 @@ async def test_guest_nick_updates_all_guest_messages_preserves_color_and_enforce
     assert r_taken.status_code == 409
     assert "зареєстрованому учаснику" in r_taken.json()["detail"]
 
-    # Guest 1 sets first nick 'SakuraFan' at T0 -> all their messages (text + order) update live!
+    # Guest 1 sets a first nick and their chat message updates live.
     t0 = datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc)
     ws_g1.sent.clear()
     ws_g2.sent.clear()
@@ -153,7 +145,7 @@ async def test_guest_nick_updates_all_guest_messages_preserves_color_and_enforce
     assert res1["guest"]["nick"] == "SakuraFan"
     assert res1["guest"]["avatarHue"] == hue_g1
     assert m1["id"] in res1["updatedMessageIds"]
-    assert len(res1["updatedMessageIds"]) == 2  # text + order card
+    assert len(res1["updatedMessageIds"]) == 1
 
     # Both WS clients receive room_users BEFORE chat_nick_update
     evts_g2 = [m["type"] for m in ws_g2.sent if m.get("type") in {"room_users", "chat_nick_update"}]
@@ -170,6 +162,12 @@ async def test_guest_nick_updates_all_guest_messages_preserves_color_and_enforce
     assert by_id[m1["id"]]["avatarHue"] == hue_g1
     assert by_id[m2["id"]]["nick"] == "Анонім"
     assert by_id[m2["id"]]["avatarHue"] == hue_g2
+
+    # The stored guest nick is authoritative even when the request omits it.
+    await radio.request_track(
+        client_id="cli_guest_one", client_ip="198.51.100.10", track_id=track.id, nick="",
+    )
+    assert (await radio.build_state_payload())["queue"][0]["requestedBy"] == "SakuraFan"
 
     # 2 hours later -> blocked by 4-hour cooldown
     with pytest.raises(GuestNickError) as exc_4h:
@@ -206,6 +204,7 @@ async def test_guest_nick_updates_all_guest_messages_preserves_color_and_enforce
     assert res2["guest"]["nick"] == "NarutoFan"
     assert res2["guest"]["avatarHue"] == hue_g1
     assert m1["id"] in res2["updatedMessageIds"]
+    assert len(res2["updatedMessageIds"]) == 2  # text + order card
 
     hist_after_b = (await client.get("/api/chat/messages")).json()["messages"]
     assert {r["id"]: r["nick"] for r in hist_after_b}[m1["id"]] == "NarutoFan"

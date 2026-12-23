@@ -1,5 +1,6 @@
 import { apiRequest, fetchCatalog } from "../core/api.js";
 import { createPosterEl, debounce, fmtDuration, h, icon, tierIcon } from "../core/dom.js";
+import { formatMoodMeta } from "../core/catalog-logic.js";
 import { getAllTracksFlat, store } from "../core/store.js";
 import { createPreviewButton } from "../core/preview.js";
 import { createAutocomplete } from "../components/autocomplete.js";
@@ -22,6 +23,7 @@ const fields = {
   partLabel: ["Назва частини", 200],
 };
 const statusLabels = { pending: "На розгляді", approved: "Опрацьовано", rejected: "Відхилено" };
+const MOOD_KEYS = ["calm", "balanced", "energetic", "intense"];
 const reviewFilters = [
   ["pending", "На перевірці", "Немає треків на перевірку"],
   ["votes", "Голоси", "Ще немає голосів слухачів на верифікацію"],
@@ -188,21 +190,64 @@ export function createTrackReports(onCount) {
       syncType();
       const note = h("textarea", { class: "textbox", id: "report-note", rows: 3, maxlength: 500,
         placeholder: "Наприклад, грає кавер замість оригіналу" });
+      let kind = "track";
+      const moodSelect = h("select", { class: "textbox", id: "report-mood", name: "mood" },
+        h("option", { value: "" }, "Обрати правильний настрій…"),
+        ...MOOD_KEYS.map((key) => h("option", { value: key, selected: false }, formatMoodMeta(key)?.label || key)));
+      const currentMood = formatMoodMeta(track.mood);
+      const moodFields = h("div", { class: "field", hidden: true },
+        h("label", { for: moodSelect.id }, "Який настрій у цього треку насправді?"),
+        moodSelect,
+        h("small", { class: "field-hint" }, currentMood
+          ? `Зараз: ${currentMood.label}${track.moodLocked ? " (верифіковано)" : " (визначено автоматично)"}`
+          : "Настрій ще не визначено."));
+      const trackFields = h("div", { class: "review-track-fields" }, controls[0],
+        h("details", { class: "review-details" }, h("summary", null, "Виправити дані треку"),
+          ...controls.slice(1)));
+      const noteLabel = h("label", { for: note.id }, "Що не так із треком?");
+      const kindDefs = [["track", "Трек"], ["mood", "Настрій"]];
+      const kindButtons = kindDefs.map(([key, label]) => h("button", {
+        type: "button", role: "radio", "aria-checked": String(key === kind),
+        onclick: () => setKind(key),
+      }, label));
+      const setKind = (next) => {
+        kind = next;
+        kindButtons.forEach((b, i) => b.setAttribute("aria-checked", String(kindDefs[i][0] === kind)));
+        trackFields.hidden = kind === "mood";
+        moodFields.hidden = kind !== "mood";
+        noteLabel.textContent = kind === "mood" ? "Коментар (необов'язково)" : "Що не так із треком?";
+        note.placeholder = kind === "mood"
+          ? "Наприклад, трек спокійний, а позначений як хардкор"
+          : "Наприклад, грає кавер замість оригіналу";
+      };
+      const kindBar = h("div", { class: "segmented", role: "radiogroup", "aria-label": "Тип скарги" }, ...kindButtons);
       const send = h("button", { class: "btn accent", type: "submit" }, icon("send", "sm"), "Надіслати скаргу");
       const submit = async (event) => {
         event.preventDefault();
         if (send.disabled) return;
-        const values = Object.fromEntries(Object.entries(inputs).map(([name, el]) => [name, el.disabled ? "" : el.value]));
-        const changes = reportChanges(track, values);
-        if (!note.value.trim() && !Object.keys(changes).length) {
-          showToast("Опишіть проблему або запропонуйте зміни", "err");
-          note.focus();
-          return;
+        let body;
+        if (kind === "mood") {
+          const mood = moodSelect.value;
+          if (!mood && !note.value.trim()) {
+            showToast("Оберіть правильний настрій або залиште коментар", "err");
+            moodSelect.focus();
+            return;
+          }
+          body = { version: track.reviewVersion, kind: "mood", mood: mood || null, note: note.value.trim() };
+        } else {
+          const values = Object.fromEntries(Object.entries(inputs).map(([name, el]) => [name, el.disabled ? "" : el.value]));
+          const changes = reportChanges(track, values);
+          if (!note.value.trim() && !Object.keys(changes).length) {
+            showToast("Опишіть проблему або запропонуйте зміни", "err");
+            note.focus();
+            return;
+          }
+          body = { version: track.reviewVersion, ...changes, note: note.value.trim(), playedVideoId };
         }
         send.disabled = true;
         try {
           await apiRequest(`/api/tracks/${encodeURIComponent(track.id)}/reports`, {
-            method: "POST", body: { version: track.reviewVersion, ...changes, note: note.value.trim(), playedVideoId },
+            method: "POST", body,
           });
           showToast("Скаргу надіслано на перевірку", "ok");
           if (seq === selectionSeq) {
@@ -217,11 +262,11 @@ export function createTrackReports(onCount) {
       };
       formHost.replaceChildren(h("form", { class: "proposal-form", onsubmit: submit },
         trackSummary(track),
+        h("div", { class: "field" }, h("label", null, "Тип скарги"), kindBar),
         playedVideoId ? externalLink(videoUrl(playedVideoId), "Резервна версія в етері") : null,
-        h("div", { class: "field" }, h("label", { for: note.id }, "Що не так із треком?"), note),
-        controls[0],
-        h("details", { class: "review-details" }, h("summary", null, "Виправити дані треку"),
-          ...controls.slice(1)),
+        moodFields,
+        h("div", { class: "field" }, noteLabel, note),
+        trackFields,
         h("small", { class: "field-hint" }, "Достатньо опису проблеми або однієї зміни. Виправлення перевірить адміністратор."),
         send));
     } catch (err) {
@@ -278,8 +323,10 @@ export function createTrackReports(onCount) {
       showToast(decision === "approve" ? "Скаргу опрацьовано" : "Скаргу відхилено", "ok");
       await refresh();
     };
+    const isMood = report.kind === "mood";
     return h("div", { class: "review-report" },
       h("div", { class: "req-links" },
+        isMood ? h("span", { class: "badge accent" }, "Настрій") : null,
         h("span", { class: "review-author" }, h("small", { class: "text-2" }, "Автор скарги"), " ", author),
         Number.isFinite(submitted.getTime()) ? h("time", {
           class: "t-caption text-2", datetime: submitted.toISOString(), title: "Місцевий час подання скарги",
@@ -290,7 +337,10 @@ export function createTrackReports(onCount) {
         pending && report.stale ? h("span", { class: "badge" }, "Трек уже змінився") : null),
       report.note ? h("span", null, report.note) : null,
       report.playedVideoId ? externalLink(videoUrl(report.playedVideoId), "Слухач чув резервну версію") : null,
-      patch.map(([name, value]) => ["youtubeMusic", "spotify"].includes(name)
+      patch.map(([name, value]) => name === "mood"
+        ? h("div", null, h("span", { class: "text-2" }, "Настрій → "),
+            h("strong", null, formatMoodMeta(value)?.label || value))
+        : ["youtubeMusic", "spotify"].includes(name)
         ? h("div", { class: "req-links" },
             admin && name === "youtubeMusic" ? createPreviewButton({
               id: "report-" + report.id, title: track.title,
@@ -301,7 +351,9 @@ export function createTrackReports(onCount) {
       admin && pending && track.audioFileId && report.changes.youtubeMusic
         ? h("small", { class: "text-2" }, "Посилання зміниться, але локальний файл залишиться основним джерелом.") : null,
       admin && pending ? h("div", { class: "req-admin-actions" },
-        !report.stale || !patch.length ? action(patch.length ? "Застосувати й верифікувати" : "Опрацьовано",
+        !report.stale || !patch.length ? action(isMood
+          ? (patch.length ? "Застосувати настрій" : "Опрацьовано")
+          : (patch.length ? "Застосувати й верифікувати" : "Опрацьовано"),
           () => moderate("approve"), "accent") : null,
         action("Відхилити", () => moderate("reject"), "danger")) : null);
   }

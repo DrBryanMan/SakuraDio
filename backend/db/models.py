@@ -216,10 +216,11 @@ class TrackReport(Base):
     changes: Mapped[str] = mapped_column(Text)
     note: Mapped[str] = mapped_column(String(500))
     played_video_id: Mapped[str | None] = mapped_column(String(11))
+    kind: Mapped[str] = mapped_column(String(8), default="track", server_default="track")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     __table_args__ = (
-        Index("uq_pending_track_report", track_id, reporter, version, unique=True,
+        Index("uq_pending_track_report", track_id, reporter, version, kind, unique=True,
               sqlite_where=status == "pending"),
     )
 
