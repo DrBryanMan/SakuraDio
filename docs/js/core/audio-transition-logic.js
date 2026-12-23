@@ -7,6 +7,18 @@ export const FADE_IN_SEC = 1.0;
 export const QUICK_FADE_SEC = 0.25;
 export const MIN_TRACK_DURATION_FOR_FADE_SEC = 8.0;
 
+// The same catalog track can air as a TV cut, a full recording or an alternate upload.
+export function recordingKey(track) {
+  if (track?.audioSource === "ytm" && track.ytmVideoId) return "ytm:" + track.ytmVideoId;
+  if (track?.audioSource === "local" && track.audioFileId) return "local:" + track.audioFileId;
+  if (track?.audioSource === "anisongdb") return "anisongdb";
+  return "";
+}
+
+export function matchesPreload(deck, track) {
+  return Boolean(track && deck.trackId === track.id && deck.recording && deck.recording === recordingKey(track));
+}
+
 function clamp01(val) {
   if (!Number.isFinite(val)) return 0;
   return Math.min(1, Math.max(0, val));

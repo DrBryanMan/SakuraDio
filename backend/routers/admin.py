@@ -207,6 +207,32 @@ async def unverify_track(track_id: str, session: AsyncSession = Depends(get_sess
     return {"ok": True, "catalogVersion": radio_engine.catalog_version}
 
 
+@router.post("/tracks/{track_id}/verify-mood")
+async def verify_track_mood(track_id: str, session: AsyncSession = Depends(get_session)) -> dict:
+    await session.execute(text("BEGIN IMMEDIATE"))
+    track = await track_reviews.review_track(session, track_id)
+    if not track.mood:
+        raise HTTPException(status_code=400, detail="Спочатку визначте або задайте настрій треку")
+    changed = not bool(track.mood_locked)
+    track.mood_locked = True
+    await session.commit()
+    if changed:
+        await radio_engine.on_track_mood_verified(track_id, True)
+    return {"ok": True, "mood": track.mood, "moodLocked": True, "catalogVersion": radio_engine.catalog_version}
+
+
+@router.delete("/tracks/{track_id}/verify-mood")
+async def unverify_track_mood(track_id: str, session: AsyncSession = Depends(get_session)) -> dict:
+    await session.execute(text("BEGIN IMMEDIATE"))
+    track = await track_reviews.review_track(session, track_id)
+    changed = bool(track.mood_locked)
+    track.mood_locked = False
+    await session.commit()
+    if changed:
+        await radio_engine.on_track_mood_verified(track_id, False)
+    return {"ok": True, "mood": track.mood, "moodLocked": False, "catalogVersion": radio_engine.catalog_version}
+
+
 @router.get("/admin/track-reports")
 async def track_report_history(
     status: Literal["approved", "rejected"],

@@ -3156,6 +3156,27 @@
   border-color: rgba(251, 191, 36, 0.35);
   background: rgba(251, 191, 36, 0.12);
 }
+.mood-chip.is-unverified {
+  border-color: var(--card-stroke);
+  background: var(--neutral-bg);
+  color: var(--text-3);
+}
+.mood-chip.is-unverified > .icon,
+.mood-chip.is-unverified > .tier-icon {
+  filter: grayscale(1);
+  opacity: 0.72;
+}
+button.mood-chip {
+  cursor: pointer;
+  transition: background var(--dur-fast) linear, border-color var(--dur-fast) linear, color var(--dur-fast) linear, opacity var(--dur-fast) linear;
+}
+button.mood-chip:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+button.mood-chip:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
 .fav-track-row.is-night-warn,
 .catalog-track-row.is-night-warn {
   border-color: rgba(251, 191, 36, 0.32);
@@ -14851,15 +14872,15 @@ html.is-mnav-dragging * {
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   color: color-mix(in oklch, var(--success) 86%, var(--text-1));
   opacity: 0.9;
-  transition: opacity var(--dur-fast) linear, transform var(--dur-fast) var(--ease-out);
+  transition: opacity var(--dur-fast) linear;
 }
 .track-verified-mark > .icon {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
 }
 :where(.catalog-track-row:hover, .fav-track-row:hover) .track-verified-mark {
   opacity: 1;

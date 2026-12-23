@@ -904,8 +904,8 @@ export function mountCatalogView(container) {
             ? h(
                 "span",
                 {
-                  class: `badge mood-chip ${moodMeta.cls}`,
-                  title: `Настрій: ${moodMeta.label}${track.energy != null ? ` (енергія ${Math.round(track.energy * 100)}%)` : ""}${track.bpm ? ` · ~${Math.round(track.bpm)} BPM` : ""}`,
+                  class: `badge mood-chip ${moodMeta.cls}${track.moodLocked ? "" : " is-unverified"}`,
+                  title: `Настрій: ${moodMeta.label}${track.energy != null ? ` (енергія ${Math.round(track.energy * 100)}%)` : ""}${track.bpm ? ` · ~${Math.round(track.bpm)} BPM` : ""}${track.moodLocked ? " · верифіковано" : " · автовизначення"}`,
                 },
                 uiIcon(moodMeta.iconName, "sm"),
                 moodMeta.shortLabel,

@@ -372,3 +372,34 @@ async def test_admin_can_unverify_and_browse_votes_and_verified_tracks(test_env)
     assert (await client.get(path + "/review", headers=GUEST)).json()["track"]["verified"] is False
     after_res = await client.get("/api/admin/track-verifications?kind=verified", headers=ADMIN)
     assert after_res.json()["total"] == 0
+
+
+async def test_admin_can_verify_and_unverify_track_mood(test_env):
+    client = test_env["client"]
+    path, track = await seed(test_env)
+
+    # Cannot verify mood when track has no mood yet
+    assert (await client.post(path + "/verify-mood", headers=ADMIN)).status_code == 400
+
+    # Set auto-detected mood (mood_locked=False)
+    async with test_env["session_factory"]() as session:
+        tr = await session.get(Track, track["id"])
+        tr.mood = "energetic"
+        tr.mood_locked = False
+        await session.commit()
+
+    # Non-admin cannot verify mood
+    assert (await client.post(path + "/verify-mood", headers=GUEST)).status_code in (401, 403)
+
+    # Admin verifies mood -> moodLocked becomes True
+    res = await client.post(path + "/verify-mood", headers=ADMIN)
+    assert res.status_code == 200
+    assert res.json()["moodLocked"] is True
+    assert (await client.get(path + "/review", headers=GUEST)).json()["track"]["moodLocked"] is True
+
+    # Admin unverifies mood -> moodLocked becomes False, mood value stays
+    res2 = await client.delete(path + "/verify-mood", headers=ADMIN)
+    assert res2.status_code == 200
+    assert res2.json()["moodLocked"] is False
+    data = (await client.get(path + "/review", headers=GUEST)).json()["track"]
+    assert data["mood"] == "energetic" and data["moodLocked"] is False

@@ -251,7 +251,8 @@ async def stream_track_audio(
     video_id = track.ytm_video_id or extract_video_id(track.link_youtube_music) or track.alternate_video_id
     ytm_status = "resolved" if video_id and video_id == track.alternate_video_id else track.ytm_status
     from backend.services.radio import radio_engine
-    chosen = radio_engine.source_for(track_id) if request.query_params.get("rev") else None
+    live = bool(request.query_params.get("rev")) and request.query_params.get("personal") != "1"
+    chosen = radio_engine.source_for(track_id) if live else None
     if chosen:
         if chosen.get("audioSource") == "anisongdb":
             local_path = video_id = None
@@ -260,6 +261,18 @@ async def stream_track_audio(
             video_id = chosen["ytmVideoId"]
             ytm_status = "resolved"
     tv_audio = track.tv_audio
+    # A live preload may precede the final source selection. Never serve different
+    # bytes under its recording key, including on a later Range request.
+    expected = request.query_params.get("recording")
+    if expected:
+        if local_path is not None:
+            actual = f"local:{track.audio_file_id}"
+        elif video_id and ytm_status != "not_found":
+            actual = f"ytm:{video_id}"
+        else:
+            actual = "anisongdb" if tv_audio else ""
+        if expected != actual:
+            raise HTTPException(status_code=409, detail="Джерело аудіо змінилося")
     # Release DB connection back to pool BEFORE yt-dlp extraction or streaming begins.
     await session.close()
 
@@ -270,19 +283,20 @@ async def stream_track_audio(
         try:
             return await _proxy_ytm_stream(request, video_id, kind="audio")
         except HTTPException:
-            if chosen and chosen.get("audioSource") == "ytm":
+            if chosen is not None and chosen is radio_engine.current and chosen.get("audioSource") == "ytm":
                 await radio_engine.failover(chosen, video_id)
-                replacement = radio_engine.current
-                if replacement and replacement["id"] == track_id and replacement is not chosen:
-                    backup = replacement.get("ytmVideoId")
-                    if backup and backup != video_id:
-                        return await _proxy_ytm_stream(request, backup, kind="audio")
+            if expected or live:
+                # A successful broadcast failover publishes a new streamRevision.
+                # Clients must reload that revision rather than cache a TV cut as YTM.
+                raise
             if tv_audio:
                 return await _proxy_amq_media(request, tv_audio, kind="audio")
             raise
 
     if tv_audio:
-        return await _proxy_amq_media(request, tv_audio, kind="audio")
+        response = await _proxy_amq_media(request, tv_audio, kind="audio")
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     if video_id:
         return await _proxy_ytm_stream(request, video_id, kind="audio")

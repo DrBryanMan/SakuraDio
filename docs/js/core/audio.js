@@ -15,6 +15,8 @@ import {
   FADE_IN_SEC,
   QUICK_FADE_SEC,
   evaluateTransitionTick,
+  recordingKey,
+  matchesPreload,
   resolveUpcomingTrack,
 } from "./audio-transition-logic.js";
 import {
@@ -44,6 +46,7 @@ function createDeck(name) {
     gainNode: null,
     fadeGain: 1,
     trackId: "",
+    recording: "",
     ready: false,
     crossfading: false,
     fadeOutTimer: null,
@@ -199,6 +202,7 @@ function resetDeck(deck) {
   deck.fadeOutTimer = null;
   clearDeckPreload(deck);
   deck.trackId = "";
+  deck.recording = "";
   deck.ready = false;
   deck.crossfading = false;
   setDeckFade(deck, 0, 0);
@@ -289,14 +293,16 @@ export function computeLiveElapsedSec() {
 
 function buildStreamKey(cur) {
   if (!cur) return "";
-  return `${cur.id}:${cur.streamRevision || cur.startedAt || 0}`;
+  return `${cur.id}:${cur.streamRevision || cur.startedAt || 0}:${recordingKey(cur)}`;
 }
 
-function buildTrackAudioUrl(track, { isRetry = false, retryNum = 0 } = {}) {
+function buildTrackAudioUrl(track, { isRetry = false, retryNum = 0, personal = false } = {}) {
   const sep = track.audioUrl.includes("?") ? "&" : "?";
-  const rev = encodeURIComponent(track.streamRevision || track.startedAt || track.id || 1);
+  const rev = encodeURIComponent(track.streamRevision || track.startedAt || (!personal && store.radio.current?.startedAt) || track.id || 1);
+  const recording = personal ? "" : recordingKey(track);
+  const sourceTag = personal ? "&personal=1" : recording ? `&recording=${encodeURIComponent(recording)}` : "";
   const retryTag = isRetry ? `&r=${retryNum}` : "";
-  return mediaUrl(`${track.audioUrl}${sep}rev=${rev}${retryTag}`);
+  return mediaUrl(`${track.audioUrl}${sep}rev=${rev}${sourceTag}${retryTag}`);
 }
 
 function scheduleStreamRetry(key) {
@@ -325,12 +331,13 @@ function scheduleStreamRetry(key) {
 
 function preloadStandbyTrack(track) {
   if (!track || !track.id || !track.audioUrl) return;
-  if (standbyDeck.trackId === track.id && (standbyDeck.ready || standbyDeck.preloadCleanup)) return;
+  if (!recordingKey(track) || matchesPreload(standbyDeck, track)) return;
 
   resetDeck(standbyDeck);
   const targetDeck = standbyDeck;
   const trackId = track.id;
   targetDeck.trackId = trackId;
+  targetDeck.recording = recordingKey(track);
   targetDeck.ready = false;
   targetDeck.crossfading = false;
   setDeckFade(targetDeck, 0, 0);
@@ -342,7 +349,8 @@ function preloadStandbyTrack(track) {
   };
   const onError = () => {
     if (targetDeck !== standbyDeck || targetDeck.trackId !== trackId) return;
-    resetDeck(targetDeck);
+    // Keep the failed identity until transition so each tick doesn't retry the preload.
+    clearDeckPreload(targetDeck);
   };
 
   targetDeck.el.addEventListener("canplay", onReady, { once: true });
@@ -398,6 +406,7 @@ async function promoteStandbyToActive(cur) {
   nextDeck.fadeOutTimer = null;
 
   activeDeck = nextDeck;
+  activeDeck.recording = "";
   standbyDeck = prevDeck;
   activeStreamKey = key;
   retryCount = 0;
@@ -483,6 +492,7 @@ async function loadAndSyncCurrentTrack({ isRetry = false, fadeInSec = 0 } = {}) 
   deck.fadeOutTimer = null;
   clearDeckPreload(deck);
   deck.trackId = cur.id;
+  deck.recording = "";
   deck.ready = false;
   deck.crossfading = false;
 
@@ -576,6 +586,7 @@ function handleTransitionTick() {
   if (activeDeck.el.paused) return;
 
   const upcoming = resolveUpcomingTrack(store.radio);
+  if (standbyDeck.recording && !matchesPreload(standbyDeck, upcoming)) resetDeck(standbyDeck);
   const step = evaluateTransitionTick({
     current: store.radio.current,
     upcoming,
@@ -684,10 +695,11 @@ async function loadAndPlayPersonalTrack(track, { startAt = 0, autoplay = true, f
   deck.fadeOutTimer = null;
   clearDeckPreload(deck);
   deck.trackId = track.id;
+  deck.recording = "";
   deck.ready = false;
   deck.crossfading = false;
 
-  const srcUrl = buildTrackAudioUrl(track);
+  const srcUrl = buildTrackAudioUrl(track, { personal: true });
   let started = false;
 
   const onReady = async () => {
@@ -1366,7 +1378,7 @@ export function initAudioPlayer() {
 
     const newKey = buildStreamKey(cur);
     if (store.audio.listening && newKey !== activeStreamKey) {
-      if (standbyDeck.trackId === cur.id && (standbyDeck.crossfading || standbyDeck.ready)) {
+      if (matchesPreload(standbyDeck, cur) && (standbyDeck.crossfading || standbyDeck.ready)) {
         promoteStandbyToActive(cur);
       } else {
         loadAndSyncCurrentTrack({ fadeInSec: QUICK_FADE_SEC });

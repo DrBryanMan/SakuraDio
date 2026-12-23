@@ -386,6 +386,41 @@ async def test_no_discovery_for_inactive_player_or_self(test_env):
         assert not await s.scalar(select(Discovery.listener_id))
 
 
+async def test_tv_preload_cannot_replace_live_ytm_or_poison_retry(test_env, monkeypatch):
+    from backend.routers import media
+    from fastapi import Response
+
+    _, tid = await seed(test_env)
+    r, c = test_env["radio"], test_env["client"]
+    async with test_env["session_factory"]() as s:
+        tr = await s.get(Track, tid)
+        tr.tv_audio, tr.tv_video_duration = "short.mp3", 90
+        await s.commit()
+
+    async def tv(*args, **kwargs):
+        return Response(b"short")
+
+    async def unavailable(*args, **kwargs):
+        raise HTTPException(502, "temporary error")
+
+    monkeypatch.setattr(media, "_proxy_amq_media", tv)
+    monkeypatch.setattr(media, "_proxy_ytm_stream", unavailable)
+    url = f"/audio/track/{tid}?rev=1&recording="
+    full = url + "ytm:TestVideo01"
+    assert (await c.get(full)).status_code == 502  # queue preload without a chosen source
+    r._upcoming_preview = {"id": tid, "audioSource": "ytm", "ytmVideoId": "TestVideo01"}
+    assert (await c.get(full)).status_code == 502
+    r._upcoming_preview = {"id": tid, "audioSource": "anisongdb"}
+    short = await c.get(url + "anisongdb")
+    assert short.content == b"short" and short.headers["cache-control"] == "no-store"
+    await r.play_next()
+    assert r.current["audioSource"] == "ytm"
+    assert (await c.get(url + "anisongdb")).status_code == 409
+    assert (await c.get(full)).status_code == 502
+    assert r.current["audioSource"] == "anisongdb" and r.current["duration"] == 90
+    assert (await c.get(url + "anisongdb")).content == b"short"
+
+
 async def test_concurrent_stream_failover_keeps_play_and_start(test_env):
     uid, tid = await seed(test_env)
     r = test_env["radio"]

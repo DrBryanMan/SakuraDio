@@ -1571,6 +1571,7 @@ class RadioEngine:
             "audioUrl": serialized.get("audioUrl") or "",
             "duration": normalize_playable_duration(serialized.get("duration")),
             "fromQueue": bool(from_queue),
+            "audioFileId": serialized.get("audioFileId"),
             "audioSource": serialized.get("audioSource"),
             "ytmVideoId": serialized.get("ytmVideoId"),
         }
@@ -2092,6 +2093,15 @@ class RadioEngine:
                     current["verified"] = False
                 elif current.get("reviewVersion") == version:
                     current["verified"] = True
+        await self.broadcast_state()
+
+    async def on_track_mood_verified(self, track_id: str, verified: bool) -> None:
+        """Refresh moodLocked state without reloading the playable pool or restarting audio."""
+        async with self._lock:
+            self.invalidate_catalog(rebuild_pool=False, track_ids=[track_id])
+            current = self.current
+            if current and current["id"] == track_id:
+                current["moodLocked"] = bool(verified)
         await self.broadcast_state()
 
     async def on_catalog_changed(self, reason: str = "", *, track_ids=(), artist_ids=()) -> None:

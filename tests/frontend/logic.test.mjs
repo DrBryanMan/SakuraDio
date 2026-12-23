@@ -27,6 +27,8 @@ import {
   computeFadeInGain,
   computeFadeOutGain,
   evaluateTransitionTick,
+  matchesPreload,
+  recordingKey,
   resolveUpcomingTrack,
 } from "../../docs/js/core/audio-transition-logic.js";
 
@@ -1599,6 +1601,18 @@ test("applyGuestNickUpdateToMessages updates only targeted guest messages and fo
   assert.equal(formatGuestCooldownRemaining(nowMs + 4 * 3600 * 1000, nowMs), "4 год");
 });
 
+test("radio only promotes a preload of the actual broadcast recording", () => {
+  const full = { id: "same", audioSource: "ytm", ytmVideoId: "full" };
+  const tv = { id: full.id, audioSource: "anisongdb" };
+  const deck = { trackId: full.id, recording: recordingKey(tv) };
+  assert.equal(matchesPreload(deck, full), false);
+  deck.recording = recordingKey(full);
+  assert.equal(matchesPreload(deck, tv), false);
+  assert.equal(matchesPreload(deck, { ...full, ytmVideoId: "backup" }), false);
+  assert.equal(matchesPreload(deck, { ...full, streamRevision: 42 }), true);
+  assert.equal(matchesPreload(deck, { ...full, id: "other" }), false);
+});
+
 test("audio crossfade transition logic preloads ahead, fades out in last 3s, and overlaps on last 1s", () => {
   // Equal-power fade curves
   assert.equal(computeFadeOutGain(FADE_OUT_SEC), 1);
@@ -3018,6 +3032,39 @@ test("ui-prefs: player actions and mobile nav normalization, defaults, and reord
   assert.deepEqual(reorderListItems(["a", "b"], 1, 1), ["a", "b"]);
   assert.deepEqual(reorderListItems(["a", "b"], -1, 0), ["a", "b"]);
   assert.deepEqual(reorderListItems(["a", "b"], 0, 5), ["a", "b"]);
+});
+
+test("catalog-logic: matchesAdminVerificationFilter and filterAdminAnimes filter by track and mood verification", async () => {
+  const { filterAdminAnimes, matchesAdminVerificationFilter } = await import("../../docs/js/core/catalog-logic.js");
+  const tAuto = { id: "t1", title: "A", verified: false, mood: "calm", moodLocked: false };
+  const tVerifiedBoth = { id: "t2", title: "B", verified: true, mood: "energetic", moodLocked: true };
+  const tMissingMood = { id: "t3", title: "C", verified: true, mood: null, moodLocked: false };
+  const tBanned = { id: "t4", title: "D", verified: false, mood: null, moodLocked: false, isBanned: true };
+
+  assert.equal(matchesAdminVerificationFilter(tBanned, { trackVerified: "unverified" }), false);
+  assert.equal(matchesAdminVerificationFilter(tAuto, { trackVerified: "unverified", moodVerified: "auto" }), true);
+  assert.equal(matchesAdminVerificationFilter(tAuto, { moodVerified: "verified" }), false);
+  assert.equal(matchesAdminVerificationFilter(tVerifiedBoth, { trackVerified: "verified", moodVerified: "verified" }), true);
+  assert.equal(matchesAdminVerificationFilter(tMissingMood, { moodVerified: "missing" }), true);
+  assert.equal(matchesAdminVerificationFilter(tMissingMood, { moodVerified: "unverified" }), true);
+
+  const animes = [
+    { id: "a1", title: "Alpha", tracks: [tAuto] },
+    { id: "a2", title: "Beta", tracks: [tVerifiedBoth] },
+    { id: "a3", title: "Gamma", tracks: [tMissingMood, tBanned] },
+  ];
+  assert.deepEqual(
+    filterAdminAnimes(animes, "", { trackVerified: "unverified" }).map((x) => x.anime.id),
+    ["a1"],
+  );
+  assert.deepEqual(
+    filterAdminAnimes(animes, "", { moodVerified: "unverified" }).map((x) => x.anime.id),
+    ["a1", "a3"],
+  );
+  assert.deepEqual(
+    filterAdminAnimes(animes, "", { trackVerified: "verified", moodVerified: "verified" }).map((x) => x.anime.id),
+    ["a2"],
+  );
 });
 
 test("profile-logic: formatPetalTransaction formats all ledger kinds cleanly", async () => {

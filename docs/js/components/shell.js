@@ -46,7 +46,7 @@ import { STREAM_CHANNELS } from "../core/personal-player-logic.js";
 import { wsRequestTrack, wsUnvote } from "../core/ws.js";
 import { createFavoriteButton, openAuthDialog } from "./auth-dialog.js";
 import { createPlaylistAddButton } from "./playlist-picker.js";
-import { createTrackReviewButtons } from "./track-review.js";
+import { createTrackReviewButtons, unverifyTrackMood, verifyTrackMood } from "./track-review.js";
 import { openOrderDialog } from "./order-dialog.js";
 import { openSearchModal } from "./search-modal.js";
 import { openChatModal } from "./chat-modal.js";
@@ -1906,6 +1906,29 @@ function renderPlayerMorePopover() {
         ),
       );
     } else if (cur) {
+      if (cur.mood) {
+        const moodVerified = Boolean(cur.moodLocked);
+        adminItems.push(
+          h(
+            "button",
+            {
+              type: "button",
+              class: `btn subtle sm fp-more-item${moodVerified ? " is-active" : ""}`,
+              onclick: async () => {
+                closePlayerMorePopover();
+                try {
+                  if (moodVerified) await unverifyTrackMood(cur);
+                  else await verifyTrackMood(cur);
+                } catch (err) {
+                  showToast(err.message, "err");
+                }
+              },
+            },
+            icon("verified", "sm"),
+            h("span", { class: "fp-more-item-label" }, moodVerified ? "Зняти верифікацію настрою" : "Верифікувати настрій"),
+          ),
+        );
+      }
       adminItems.push(
         h(
           "button",

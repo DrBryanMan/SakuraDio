@@ -1162,12 +1162,34 @@ export function buildPaginationSequence(page, totalPages) {
 /**
  * Live-search & sort filter for Admin -> Animes list. Matches anime titles (UA/EN/JA), MAL ID, or any nested track metadata.
  */
+export function matchesAdminVerificationFilter(
+  track,
+  { trackVerified = "all", moodVerified = "all" } = {},
+) {
+  if (!track || track.isBanned) return false;
+  if (trackVerified === "verified" && !track.verified) return false;
+  if (trackVerified === "unverified" && track.verified) return false;
+
+  const hasMood = Boolean(track.mood);
+  const isMoodVerified = Boolean(hasMood && track.moodLocked);
+  if (moodVerified === "verified" && !isMoodVerified) return false;
+  if (moodVerified === "unverified" && isMoodVerified) return false;
+  if (moodVerified === "auto" && (!hasMood || isMoodVerified)) return false;
+  if (moodVerified === "missing" && hasMood) return false;
+
+  return true;
+}
+
+/**
+ * Filter and sort admin anime cards by title, MAL ID, track title/artist, and verification state.
+ */
 export function filterAdminAnimes(
   animes,
   query = "",
-  { sortBy = "created", sortDir = null, titleLang = "en" } = {},
+  { sortBy = "created", sortDir = null, titleLang = "en", trackVerified = "all", moodVerified = "all" } = {},
 ) {
   const q = normalizeQuery(query);
+  const hasVerifyFilter = trackVerified !== "all" || moodVerified !== "all";
   const { field, dir } = resolveSortSpec(sortBy, sortDir, ADMIN_ANIME_SORT_OPTIONS);
   const sign = dir === "desc" ? -1 : 1;
   const labelOf = (a) => a.displayTitle || a.title || "";
@@ -1176,10 +1198,21 @@ export function filterAdminAnimes(
   const matched = [];
   for (const anime of animes || []) {
     if (!anime) continue;
+    let matchedVerificationCount = 0;
+    if (hasVerifyFilter) {
+      for (const tr of anime.tracks || []) {
+        if (matchesAdminVerificationFilter(tr, { trackVerified, moodVerified })) {
+          matchedVerificationCount += 1;
+        }
+      }
+      if (matchedVerificationCount === 0) continue;
+    }
+
     if (!q) {
       matched.push({
         anime,
         matchedTrackCount: 0,
+        matchedVerificationCount,
         titleMatched: true,
         createdAtMs: parseTimestampMs(anime.createdAt),
       });
@@ -1195,6 +1228,9 @@ export function filterAdminAnimes(
 
     let matchedTrackCount = 0;
     for (const tr of anime.tracks || []) {
+      if (hasVerifyFilter && !matchesAdminVerificationFilter(tr, { trackVerified, moodVerified })) {
+        continue;
+      }
       const hit =
         normalizeQuery(tr.title).includes(q) ||
         normalizeQuery(tr.artistDisplay).includes(q) ||
@@ -1209,6 +1245,7 @@ export function filterAdminAnimes(
       matched.push({
         anime,
         matchedTrackCount,
+        matchedVerificationCount,
         titleMatched,
         createdAtMs: parseTimestampMs(anime.createdAt),
       });
@@ -1239,9 +1276,10 @@ export function filterAdminAnimes(
     }
   });
 
-  return matched.map(({ anime, matchedTrackCount, titleMatched }) => ({
+  return matched.map(({ anime, matchedTrackCount, matchedVerificationCount, titleMatched }) => ({
     anime,
     matchedTrackCount,
+    matchedVerificationCount,
     titleMatched,
   }));
 }

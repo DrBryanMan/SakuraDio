@@ -50,6 +50,32 @@ export async function unverifyTrack(track) {
   showToast("Верифікацію знято", "info");
 }
 
+export async function verifyTrackMood(track) {
+  const path = `/api/tracks/${encodeURIComponent(track.id)}/verify-mood`;
+  const result = await apiRequest(path, { method: "POST" });
+  for (const current of [store.radio.current, ...store.personal.tracks]) {
+    if (current?.id === track.id) {
+      current.moodLocked = true;
+    }
+  }
+  emit("trackReview");
+  fetchCatalog(result.catalogVersion).catch(() => {});
+  showToast("Настрій треку верифіковано", "ok");
+}
+
+export async function unverifyTrackMood(track) {
+  const path = `/api/tracks/${encodeURIComponent(track.id)}/verify-mood`;
+  const result = await apiRequest(path, { method: "DELETE" });
+  for (const current of [store.radio.current, ...store.personal.tracks]) {
+    if (current?.id === track.id) {
+      current.moodLocked = false;
+    }
+  }
+  emit("trackReview");
+  fetchCatalog(result.catalogVersion).catch(() => {});
+  showToast("Верифікацію настрою знято", "info");
+}
+
 async function askListener(playing) {
   const path = `/api/tracks/${encodeURIComponent(playing.id)}`;
   const { track, myVote } = await loadReview(playing);

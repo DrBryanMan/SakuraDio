@@ -17,6 +17,7 @@ import {
   getAnimeCooldownRemainingSec,
   getAnimeOriginalTitle,
   groupAnimeTracksForAdmin,
+  matchesAdminVerificationFilter,
   paginateItems,
   resolveSortSpec,
 } from "../core/catalog-logic.js";
@@ -27,6 +28,7 @@ import { openYtmVersionModal } from "../components/ytm-version-modal.js";
 import { openYtmArtistModal } from "../components/ytm-artist-modal.js";
 import { createAdminCooldownsCard } from "../components/cooldown-manager.js";
 import { getTrackYtmUrl, renderAnimeLink, renderMetaLinks, tickCooldownBadges, typeChipClass, typeDividerClass } from "../components/anime-cards.js";
+import { unverifyTrack, unverifyTrackMood, verifyTrack, verifyTrackMood } from "../components/track-review.js";
 import { showToast } from "../components/toast.js";
 import { createPager } from "../components/pager.js";
 import { hikkaIcon } from "../components/hikka-icon.js";
@@ -146,6 +148,8 @@ export function mountAdminView(container) {
   let animePage = 1;
   let animePageSize = 12;
   let animeNoOstOnly = false;
+  let animeTrackVerifiedFilter = "all"; // all | unverified | verified
+  let animeMoodVerifiedFilter = "all"; // all | unverified | auto | missing | verified
   let artistSearchQuery = "";
   let artistPage = 1;
   let artistPageSize = 16;
@@ -166,18 +170,61 @@ export function mountAdminView(container) {
     }
   };
 
-  const renderTrackMoodBadge = (tr) => {
+  const renderTrackMoodBadge = (tr, onDone) => {
     const mm = formatMoodMeta(tr?.mood);
     if (!mm) return null;
-    return h(
-      "span",
+    const verified = Boolean(tr.moodLocked);
+    const btn = h(
+      "button",
       {
-        class: `badge mood-chip ${mm.cls}`,
-        title: `Настрій: ${mm.label}${tr.energy != null ? ` (енергія ${Math.round(tr.energy * 100)}%)` : ""}${tr.bpm ? ` · ~${Math.round(tr.bpm)} BPM` : ""}${tr.moodLocked ? " · вручну" : ""}`,
+        type: "button",
+        class: `badge mood-chip ${mm.cls}${verified ? "" : " is-unverified"}`,
+        "aria-pressed": String(verified),
+        title: `Настрій: ${mm.label}${tr.energy != null ? ` (енергія ${Math.round(tr.energy * 100)}%)` : ""}${tr.bpm ? ` · ~${Math.round(tr.bpm)} BPM` : ""}${verified ? " · верифіковано (натисніть, щоб зняти)" : " · автовизначення (натисніть, щоб верифікувати)"}`,
+        onclick: async () => {
+          btn.disabled = true;
+          try {
+            if (tr.moodLocked) await unverifyTrackMood(tr);
+            else await verifyTrackMood(tr);
+            if (typeof onDone === "function") onDone();
+          } catch (err) {
+            showToast(err.message || "Не вдалося оновити верифікацію настрою", "err");
+            btn.disabled = false;
+          }
+        },
       },
       uiIcon(mm.iconName, "sm"),
       mm.shortLabel,
     );
+    return btn;
+  };
+
+  const createVerifyTrackToggleButton = (tr, onDone) => {
+    if (!tr || tr.isBanned) return null;
+    const verified = Boolean(tr.verified);
+    const btn = h(
+      "button",
+      {
+        type: "button",
+        class: `btn subtle sm icon-only${verified ? " track-verified" : ""}`,
+        "aria-pressed": String(verified),
+        title: verified ? "Трек верифіковано (натисніть, щоб зняти)" : "Верифікувати трек",
+        "aria-label": verified ? "Зняти верифікацію треку" : "Верифікувати трек",
+        onclick: async () => {
+          btn.disabled = true;
+          try {
+            if (tr.verified) await unverifyTrack(tr);
+            else await verifyTrack(tr);
+            if (typeof onDone === "function") onDone();
+          } catch (err) {
+            showToast(err.message || "Не вдалося оновити верифікацію треку", "err");
+            btn.disabled = false;
+          }
+        },
+      },
+      icon("verified", "sm"),
+    );
+    return btn;
   };
 
   const createAnalyzeMoodButton = (tr, onDone) => {
@@ -1520,6 +1567,27 @@ export function mountAdminView(container) {
       "Видалити",
     );
 
+    const trackVerifySelect = h("select", {
+      class: "select sm admin-verify-select",
+      "aria-label": "Фільтр за верифікацією треку",
+      title: "Фільтр за верифікацією треку",
+      onchange: (e) => {
+        animeTrackVerifiedFilter = e.target.value;
+        animePage = 1;
+        renderAnimesList();
+      },
+    });
+    const moodVerifySelect = h("select", {
+      class: "select sm admin-verify-select",
+      "aria-label": "Фільтр за верифікацією настрою",
+      title: "Фільтр за верифікацією настрою",
+      onchange: (e) => {
+        animeMoodVerifiedFilter = e.target.value;
+        animePage = 1;
+        renderAnimesList();
+      },
+    });
+
     const toolbar = createAdminSearchToolbar({
       id: "admin-animes-search",
       label: "Пошук доданих аніме та треків",
@@ -1534,7 +1602,14 @@ export function mountAdminView(container) {
         expandedAdminAnimes.clear();
         renderAnimesList();
       },
-      extraActions: [noOstOnlyBtn, deleteNoOstBtn, animeSortControl.el, syncAllMissingAnimeMetaBtn],
+      extraActions: [
+        trackVerifySelect,
+        moodVerifySelect,
+        noOstOnlyBtn,
+        deleteNoOstBtn,
+        animeSortControl.el,
+        syncAllMissingAnimeMetaBtn,
+      ],
     });
 
     const listEl = h("div", { class: "admin-list" });
@@ -1559,7 +1634,19 @@ export function mountAdminView(container) {
     );
 
     const root = h("div", { class: "admin-stack" }, importerSlot, formsGrid, toolbar.el, listEl, paginationEl);
-    animesView = { root, importerSlot, renderHikkaPreview, toolbar, noOstOnlyBtn, deleteNoOstBtn, animeSortControl, listEl, paginationEl };
+    animesView = {
+      root,
+      importerSlot,
+      renderHikkaPreview,
+      toolbar,
+      trackVerifySelect,
+      moodVerifySelect,
+      noOstOnlyBtn,
+      deleteNoOstBtn,
+      animeSortControl,
+      listEl,
+      paginationEl,
+    };
     return animesView;
   };
 
@@ -1572,16 +1659,52 @@ export function mountAdminView(container) {
     }
     const totalAll = allAnimes.length;
     const noOstCount = allAnimes.filter((a) => !(a.tracks || []).length).length;
+
+    let trVerifiedCnt = 0;
+    let trUnverifiedCnt = 0;
+    let moodVerifiedCnt = 0;
+    let moodAutoCnt = 0;
+    let moodMissingCnt = 0;
+    for (const a of allAnimes) {
+      for (const tr of a.tracks || []) {
+        if (tr.isBanned) continue;
+        if (tr.verified) trVerifiedCnt += 1;
+        else trUnverifiedCnt += 1;
+        if (!tr.mood) moodMissingCnt += 1;
+        else if (tr.moodLocked) moodVerifiedCnt += 1;
+        else moodAutoCnt += 1;
+      }
+    }
+    if (view.trackVerifySelect) {
+      view.trackVerifySelect.replaceChildren(
+        h("option", { value: "all", selected: animeTrackVerifiedFilter === "all" }, "Трек: усі"),
+        h("option", { value: "unverified", selected: animeTrackVerifiedFilter === "unverified" }, `Трек: до перевірки (${trUnverifiedCnt})`),
+        h("option", { value: "verified", selected: animeTrackVerifiedFilter === "verified" }, `Трек: верифіковано (${trVerifiedCnt})`),
+      );
+    }
+    if (view.moodVerifySelect) {
+      view.moodVerifySelect.replaceChildren(
+        h("option", { value: "all", selected: animeMoodVerifiedFilter === "all" }, "Настрій: усі"),
+        h("option", { value: "unverified", selected: animeMoodVerifiedFilter === "unverified" }, `Настрій: до опрацювання (${moodAutoCnt + moodMissingCnt})`),
+        h("option", { value: "auto", selected: animeMoodVerifiedFilter === "auto" }, `Настрій: авто (${moodAutoCnt})`),
+        h("option", { value: "missing", selected: animeMoodVerifiedFilter === "missing" }, `Настрій: без аналізу (${moodMissingCnt})`),
+        h("option", { value: "verified", selected: animeMoodVerifiedFilter === "verified" }, `Настрій: верифіковано (${moodVerifiedCnt})`),
+      );
+    }
+
     if (view.noOstOnlyBtn) {
       view.noOstOnlyBtn.textContent = `Без OST (${noOstCount})`;
       view.noOstOnlyBtn.classList.toggle("accent", animeNoOstOnly);
       view.noOstOnlyBtn.setAttribute("aria-pressed", String(animeNoOstOnly));
     }
     const titleLang = getAnimeTitleLang();
+    const hasVerifyFilter = animeTrackVerifiedFilter !== "all" || animeMoodVerifiedFilter !== "all";
     let filtered = filterAdminAnimes(allAnimes, animeSearchQuery, {
       sortBy: animeSort,
       sortDir: animeSortDir,
       titleLang,
+      trackVerified: animeTrackVerifiedFilter,
+      moodVerified: animeMoodVerifiedFilter,
     });
     if (animeNoOstOnly) {
       filtered = filtered.filter(({ anime }) => !(anime.tracks || []).length);
@@ -1596,7 +1719,7 @@ export function mountAdminView(container) {
     const paged = paginateItems(filtered, animePage, animePageSize);
     animePage = paged.page;
 
-    const queryActive = Boolean(animeSearchQuery.trim() || animeNoOstOnly);
+    const queryActive = Boolean(animeSearchQuery.trim() || animeNoOstOnly || hasVerifyFilter);
     const countLabel = queryActive
       ? `Знайдено: ${filtered.length} з ${totalAll}`
       : `Усього тайтлів: ${totalAll}`;
@@ -1604,9 +1727,17 @@ export function mountAdminView(container) {
 
     const nowMs = getServerNowMs();
     const animeCards = paged.items.length
-      ? paged.items.map(({ anime, matchedTrackCount }) => {
+      ? paged.items.map(({ anime, matchedTrackCount, matchedVerificationCount }) => {
           const isOpen = expandedAdminAnimes.has(anime.id);
-          const groups = isOpen ? groupAnimeTracksForAdmin(anime.tracks || []) : [];
+          const visibleTracks = hasVerifyFilter
+            ? (anime.tracks || []).filter((tr) =>
+                matchesAdminVerificationFilter(tr, {
+                  trackVerified: animeTrackVerifiedFilter,
+                  moodVerified: animeMoodVerifiedFilter,
+                }),
+              )
+            : anime.tracks || [];
+          const groups = isOpen ? groupAnimeTracksForAdmin(visibleTracks) : [];
           const animeCdRem = getAnimeCooldownRemainingSec(anime.id, store.radio, nowMs);
           const toggleAnime = () => {
             if (expandedAdminAnimes.has(anime.id)) expandedAdminAnimes.delete(anime.id);
@@ -1647,6 +1778,9 @@ export function mountAdminView(container) {
                     { class: "anime-card-badges" },
                     h("span", { class: "badge" }, `Треків: ${(anime.tracks || []).length}`),
                     anime.malId ? h("span", { class: "badge" }, `MAL #${anime.malId}`) : null,
+                    hasVerifyFilter && matchedVerificationCount > 0
+                      ? h("span", { class: "badge caution num" }, `За фільтром: ${matchedVerificationCount}`)
+                      : null,
                     queryActive && matchedTrackCount > 0
                       ? h("span", { class: "badge accent" }, `Збігів у треках: ${matchedTrackCount}`)
                       : null,
@@ -1855,7 +1989,8 @@ export function mountAdminView(container) {
                                           "Заблоковано",
                                         )
                                       : renderAudioSourceBadge(tr),
-                                    renderTrackMoodBadge(tr),
+                                    createVerifyTrackToggleButton(tr, renderAnimesList),
+                                    renderTrackMoodBadge(tr, renderAnimesList),
                                     tr.links?.spotify
                                       ? h(
                                           "a",
@@ -2337,7 +2472,8 @@ export function mountAdminView(container) {
                         "div",
                         { class: "row-side admin-track-side" },
                         renderAudioSourceBadge(tr),
-                        renderTrackMoodBadge(tr),
+                        createVerifyTrackToggleButton(tr, renderArtistsList),
+                        renderTrackMoodBadge(tr, renderArtistsList),
                         h(
                           "div",
                           { class: "row-actions" },

@@ -1161,7 +1161,11 @@ export function mountRadioView(container) {
         : listening
         ? cur.audioSource === "local"
           ? "Прямий етер · Локальний файл"
-          : "Прямий етер · YouTube Music"
+          : cur.audioSource === "anisongdb"
+          ? "Прямий етер · TV-size (AniSongDB)"
+          : cur.audioSource === "ytm"
+          ? "Прямий етер · YouTube Music"
+          : "Прямий етер"
         : effectiveMode === "video"
         ? t.radio.videoMutedHint
         : "Натисніть Play, щоб слухати етер";
@@ -1255,6 +1259,8 @@ export function mountRadioView(container) {
       }
       if (cur.audioSource === "local") {
         topBadges.push(h("span", { class: "hero-glass-chip" }, icon("fileMusic", "sm"), "Локальний"));
+      } else if (cur.audioSource === "anisongdb") {
+        topBadges.push(h("span", { class: "hero-glass-chip" }, "TV-size"));
       }
       if (cur.links?.spotify) {
         topBadges.push(

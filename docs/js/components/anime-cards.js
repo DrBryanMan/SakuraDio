@@ -604,8 +604,8 @@ export function renderAnimeTrackCards(
                     ? h(
                         "span",
                         {
-                          class: `badge mood-chip ${moodMeta.cls}`,
-                          title: `Настрій: ${moodMeta.label}${tr.energy != null ? ` (енергія ${Math.round(tr.energy * 100)}%)` : ""}${tr.bpm ? ` · ~${Math.round(tr.bpm)} BPM` : ""}`,
+                          class: `badge mood-chip ${moodMeta.cls}${tr.moodLocked ? "" : " is-unverified"}`,
+                          title: `Настрій: ${moodMeta.label}${tr.energy != null ? ` (енергія ${Math.round(tr.energy * 100)}%)` : ""}${tr.bpm ? ` · ~${Math.round(tr.bpm)} BPM` : ""}${tr.moodLocked ? " · верифіковано" : " · автовизначення"}`,
                         },
                         uiIcon(moodMeta.iconName, "sm"),
                         moodMeta.shortLabel,
