@@ -100,6 +100,37 @@ async def get_my_petal_transactions(
     )
 
 
+@router.get("/users/{username}/petals/transactions")
+async def get_user_petal_transactions(
+    username: str,
+    request: Request,
+    direction: str = Query(default="all", max_length=16),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=100),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    viewer_payload, _ = extract_session(request)
+    if not viewer_payload:
+        raise HTTPException(status_code=401, detail="Необхідна авторизація")
+    target = await get_user_by_username(session, username)
+    if not target:
+        raise HTTPException(status_code=404, detail="Профіль користувача не знайдено")
+    is_owner = bool(viewer_payload.get("uid") and str(viewer_payload["uid"]) == target.id)
+    is_admin = bool(viewer_payload.get("role") == "admin")
+    if not (is_owner or is_admin):
+        raise HTTPException(
+            status_code=403,
+            detail="Історія транзакцій пелюсток доступна лише власнику профілю або адміністратору",
+        )
+    return await list_petal_transactions(
+        session,
+        target.id,
+        direction=direction,
+        offset=offset,
+        limit=limit,
+    )
+
+
 @router.get("/me/referrals")
 async def list_my_referrals(
     offset: int = Query(default=0, ge=0),

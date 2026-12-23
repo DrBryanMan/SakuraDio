@@ -26,12 +26,20 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
   let lastStatus = null;
   let checking = null;
   let renderedItems = "";
+  const PAGE_SIZE = 100;
+  let filterQuery = "";
+  let filterReason = "";
+  let filterSug = "";
+  let visibleLimit = PAGE_SIZE;
+  let filterDebounce = null;
   const draftKey = "sakuradio.ytmAudit.options";
 
   const animeFilterInput = h("input", {
     type: "search",
     class: "textbox admin-search-input",
-    placeholder: "Назва аніме або треку…",
+    placeholder: "Обмежити запуск: назва аніме або треку…",
+    title: "Обмежує, які треки перевіряти при натисканні «Запустити аудит» (порожньо = весь каталог)",
+    "aria-label": "Обмежити запуск аудиту за назвою аніме або треку",
     autocomplete: "off",
     spellcheck: "false",
   });
@@ -87,6 +95,28 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
   progressWrap.append(h("div", { class: "ytm-audit-bar" }, progressFill), progressText);
   const hintEl = h("p", { class: "field-hint" }, "Прогрес зберігається після кожного треку. Звірка аудіо через ffmpeg навантажує процесор.");
   const queueTitle = h("h3", { class: "t-body-strong" });
+  const resultsSearchInput = h("input", {
+    type: "search",
+    class: "textbox admin-search-input",
+    placeholder: "Фільтр результатів: трек, виконавець, аніме, ID відео…",
+    "aria-label": "Фільтр результатів аудиту",
+    autocomplete: "off",
+    spellcheck: "false",
+  });
+  const resultsReasonSelect = h(
+    "select",
+    { class: "select", "aria-label": "Фільтр за причиною", style: { flex: "none" } },
+    h("option", { value: "" }, "Усі причини"),
+    ...Object.entries(REASON_LABELS).map(([val, meta]) => h("option", { value: val }, meta.text)),
+  );
+  const resultsSugSelect = h(
+    "select",
+    { class: "select", "aria-label": "Фільтр за наявністю заміни", style: { flex: "none" } },
+    h("option", { value: "" }, "Усі заміни"),
+    h("option", { value: "with" }, "Є заміна"),
+    h("option", { value: "without" }, "Без заміни"),
+  );
+  const clearFilterBtn = h("button", { type: "button", class: "btn subtle sm", hidden: true }, "Скинути");
   const listHost = h("div", { class: "ytm-audit-list" });
   let selectedTrack = null;
   const singleTrack = createAutocomplete({
@@ -147,6 +177,69 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
     audioThresholdInput.value = saved.audioThreshold ?? 0.58;
   };
 
+  const hasActiveFilter = () => Boolean(filterQuery || filterReason || filterSug);
+  const applyFilterChange = () => {
+    visibleLimit = PAGE_SIZE;
+    if (lastStatus) renderItems(Array.isArray(lastStatus.items) ? lastStatus.items : []);
+  };
+  const resetResultsFilter = () => {
+    clearTimeout(filterDebounce);
+    filterQuery = "";
+    filterReason = "";
+    filterSug = "";
+    resultsSearchInput.value = "";
+    resultsReasonSelect.value = "";
+    resultsSugSelect.value = "";
+    applyFilterChange();
+  };
+  resultsSearchInput.addEventListener("input", () => {
+    clearTimeout(filterDebounce);
+    const next = resultsSearchInput.value.trim();
+    if (!next) {
+      filterQuery = "";
+      applyFilterChange();
+      return;
+    }
+    filterDebounce = setTimeout(() => {
+      filterQuery = next;
+      applyFilterChange();
+    }, 120);
+  });
+  resultsReasonSelect.addEventListener("change", () => {
+    filterReason = resultsReasonSelect.value;
+    applyFilterChange();
+  });
+  resultsSugSelect.addEventListener("change", () => {
+    filterSug = resultsSugSelect.value;
+    applyFilterChange();
+  });
+  clearFilterBtn.onclick = resetResultsFilter;
+
+  const filterItems = (items) => {
+    const terms = filterQuery ? filterQuery.toLowerCase().split(/\s+/).filter(Boolean) : [];
+    if (!terms.length && !filterReason && !filterSug) return items;
+    return items.filter((item) => {
+      if (filterReason && !(item.reasons || []).includes(filterReason)) return false;
+      if (filterSug === "with" && !item.suggestedVideoId) return false;
+      if (filterSug === "without" && item.suggestedVideoId) return false;
+      if (terms.length) {
+        const hay = [
+          item.title,
+          item.artist,
+          item.anime,
+          item.currentVideoId,
+          item.currentYtmTitle,
+          item.currentYtmArtist,
+          item.suggestedVideoId,
+          item.suggestedTitle,
+          item.suggestedArtist,
+        ].filter(Boolean).join(" ").toLowerCase();
+        if (!terms.every((t) => hay.includes(t))) return false;
+      }
+      return true;
+    });
+  };
+
   const renderStatus = (st) => {
     if (!lastStatus || lastStatus.startedAt !== st.startedAt || (!lastStatus.running && st.running)) restore(st);
     lastStatus = st;
@@ -201,7 +294,6 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
       metric("Чекають рішення", items.length, items.length ? "is-err" : ""),
       metric("Є заміна", withSug),
     );
-    queueTitle.textContent = `Чекають рішення · ${items.length}`;
     progressWrap.hidden = !st.startedAt;
     progressFill.style.width = `${total ? processed / total * 100 : 100}%`;
     const mode = st.audio ? `Аудіо · поріг ${Number(st.audioThreshold).toLocaleString("uk-UA")}` : "Метадані";
@@ -247,6 +339,13 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
   };
 
   const renderItems = (items) => {
+    const filtered = filterItems(items);
+    const active = hasActiveFilter();
+    clearFilterBtn.hidden = !active;
+    queueTitle.textContent = active
+      ? `Чекають рішення · ${filtered.length} з ${items.length}`
+      : `Чекають рішення · ${items.length}`;
+
     if (!items.length) {
       const emptyMsg = lastStatus?.total > 0
         ? "Підозрілих треків не залишилось."
@@ -257,8 +356,54 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
       return;
     }
 
+    if (!filtered.length) {
+      listHost.replaceChildren(
+        h(
+          "div",
+          { class: "admin-logs-empty" },
+          icon("search", "md"),
+          h("p", null, "За цим фільтром нічого не знайдено."),
+          h("button", { type: "button", class: "btn sm", onclick: resetResultsFilter }, "Скинути фільтр"),
+        ),
+      );
+      return;
+    }
+
+    const visible = filtered.slice(0, visibleLimit);
+    const remaining = filtered.length - visible.length;
+    const moreFooter = remaining > 0
+      ? h(
+          "div",
+          { class: "row-actions ytm-audit-actions", style: { justifyContent: "center", paddingTop: "6px" } },
+          h(
+            "button",
+            {
+              type: "button",
+              class: "btn sm",
+              onclick: () => {
+                visibleLimit += PAGE_SIZE;
+                renderItems(items);
+              },
+            },
+            `Показати ще (${Math.min(PAGE_SIZE, remaining)} із ${remaining})`,
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "btn subtle sm",
+              onclick: () => {
+                visibleLimit = filtered.length;
+                renderItems(items);
+              },
+            },
+            `Показати всі (${filtered.length})`,
+          ),
+        )
+      : null;
+
     listHost.replaceChildren(
-      ...items.map((item) => {
+      ...visible.map((item) => {
         const hasSug = Boolean(item.suggestedVideoId);
         const curMeta = item.currentYtmTitle
           ? `${item.currentYtmTitle}${item.currentYtmArtist ? ` — ${item.currentYtmArtist}` : ""}`
@@ -441,6 +586,7 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
           h("div", { class: "row-actions ytm-audit-actions" }, replaceBtn, manualBtn, retryBtn, notFoundBtn, dismissBtn),
         );
       }),
+      ...(moreFooter ? [moreFooter] : []),
     );
   };
 
@@ -568,6 +714,14 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
       h("div", { class: "admin-logs-toolbar" }, singleTrack.wrap, singleBtn)),
     h("div", null, queueTitle,
       h("p", { class: "field-hint" }, "Тут зібрані результати всіх запусків. Для повторної перевірки одного треку виберіть параметри вище.")),
+    h(
+      "div",
+      { class: "admin-logs-toolbar" },
+      resultsSearchInput,
+      resultsReasonSelect,
+      resultsSugSelect,
+      clearFilterBtn,
+    ),
     listHost,
   );
 
@@ -578,6 +732,7 @@ export function createAdminYtmAuditController({ onSuspiciousCountChanged } = {})
     refresh,
     destroy: () => {
       destroyed = true;
+      clearTimeout(filterDebounce);
       if (pollTimer) {
         clearInterval(pollTimer);
         pollTimer = null;

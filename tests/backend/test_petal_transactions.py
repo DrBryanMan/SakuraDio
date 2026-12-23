@@ -135,6 +135,47 @@ async def test_admin_blossom_rejects_zero_delta(test_env):
     assert res.status_code == 400
 
 
+@pytest.mark.asyncio
+async def test_user_petal_transactions_visible_to_owner_and_admin_only(test_env):
+    client = test_env["client"]
+    sf = test_env["session_factory"]
+
+    async with sf() as session:
+        target = await upsert_hikka_user(
+            session,
+            {"reference": "hikka-vis-001", "username": "TargetPetalUser"},
+        )
+        other = User(username="OtherViewer", username_normalized="otherviewer", role="user")
+        session.add(other)
+        await session.commit()
+        target_id, other_id = target.id, other.id
+
+    # 1. Guest -> 401
+    assert (await client.get("/api/users/TargetPetalUser/petals/transactions")).status_code == 401
+
+    # 2. Another non-admin user -> 403
+    other_token, _ = create_session_token(role="user", user_id=other_id)
+    client.cookies.set("sakuradio_session", other_token)
+    assert (await client.get("/api/users/TargetPetalUser/petals/transactions")).status_code == 403
+
+    # 3. Profile owner -> 200
+    owner_token, _ = create_session_token(role="user", user_id=target_id)
+    client.cookies.set("sakuradio_session", owner_token)
+    own_res = await client.get("/api/users/TargetPetalUser/petals/transactions")
+    assert own_res.status_code == 200
+    assert own_res.json()["balance"] == 10
+    assert own_res.json()["items"][0]["kind"] == "hikka_bonus"
+
+    # 4. Admin (password login without uid) -> 200
+    client.cookies.clear()
+    login = await client.post("/api/auth/login", json={"password": "secret123"})
+    assert login.status_code == 200
+    adm_res = await client.get("/api/users/TargetPetalUser/petals/transactions")
+    assert adm_res.status_code == 200
+    assert adm_res.json()["balance"] == 10
+    assert adm_res.json()["items"][0]["kind"] == "hikka_bonus"
+
+
 def test_migration_0032_backfills_missing_hikka_bonus_idempotently(tmp_path):
     from alembic.migration import MigrationContext
     from alembic.operations import Operations

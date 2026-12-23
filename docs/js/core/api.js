@@ -224,6 +224,21 @@ export async function fetchMyPetalTransactions({
   return apiRequest(`/api/me/petals/transactions?${params.toString()}`, { signal });
 }
 
+export async function fetchUserPetalTransactions(
+  username,
+  { direction = "all", offset = 0, limit = 20, signal } = {},
+) {
+  const params = new URLSearchParams({
+    direction: String(direction || "all"),
+    offset: String(Math.max(0, Number(offset) || 0)),
+    limit: String(Math.max(1, Math.min(100, Number(limit) || 20))),
+  });
+  return apiRequest(
+    `/api/users/${encodeURIComponent(username)}/petals/transactions?${params.toString()}`,
+    { signal },
+  );
+}
+
 export async function adminLogin({ username = "", password = "", token = "" }) {
   const data = await apiRequest("/api/auth/login", {
     method: "POST",

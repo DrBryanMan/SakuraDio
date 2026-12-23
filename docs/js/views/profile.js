@@ -10,7 +10,7 @@ import { createPosterEl, fmtRelativeTime, h, icon, tierIcon } from "../core/dom.
 import { noteAction } from "../core/diagnostics.js";
 import { mediaUrl } from "../core/config.js";
 import { getBlossomTierMeta, getServerNowMs, store, subscribe } from "../core/store.js";
-import { apiRequest, fetchMyPetalTransactions, logoutAccount } from "../core/api.js";
+import { apiRequest, fetchUserPetalTransactions, logoutAccount } from "../core/api.js";
 import {
   getTrackAnimeOriginalTitle,
   getTrackAvailability,
@@ -261,6 +261,25 @@ export function mountProfileView(container, routeUsername = null) {
   let txOwnerId = null;
   let txLastBalance = null;
 
+  const isViewerAdmin = () =>
+    Boolean(store.session.isAdmin || store.session.user?.isAdmin || store.session.user?.role === "admin");
+  const canViewProfilePetals = (targetUser = profileData?.user) =>
+    Boolean(targetUser?.id && (store.session.user?.id === targetUser.id || isViewerAdmin()));
+  const resetPetalTransactions = () => {
+    txRequest?.abort();
+    txRequest = null;
+    txDirection = "all";
+    txItems = [];
+    txCounts = { all: 0, earned: 0, spent: 0 };
+    txSummary = { balance: 0, totalEarned: 0, totalSpent: 0 };
+    txHasMore = false;
+    txLoaded = false;
+    txLoading = false;
+    txError = "";
+    txOwnerId = null;
+    txLastBalance = null;
+  };
+
   let profileData = null;
   let loadError = "";
   let loading = true;
@@ -305,19 +324,22 @@ export function mountProfileView(container, routeUsername = null) {
     try {
       const data = await apiRequest(`/api/users/${encodeURIComponent(uname)}`, { signal: request.signal });
       if (disposed || request.signal.aborted) return;
-      if (profileData?.user?.id !== data?.user?.id && (activeTab === "wall" || activeTab === "petals")) {
-        wallRequest?.abort();
-        wallItems = [];
-        txRequest?.abort();
-        activeTab = "overview";
+      const switchedUser = profileData?.user?.id !== data?.user?.id;
+      if (switchedUser) {
+        if (activeTab === "wall") {
+          wallRequest?.abort();
+          wallItems = [];
+          activeTab = "overview";
+        }
+        resetPetalTransactions();
+        if (activeTab === "petals") activeTab = "overview";
       }
       profileData = data;
       loadError = "";
-      const signed = store.session.user;
-      const viewingOwn = Boolean(signed && data?.user?.id === signed.id);
-      if (!viewingOwn && activeTab === "petals") {
+      const canView = canViewProfilePetals(data?.user);
+      if (!canView && activeTab === "petals") {
         activeTab = "overview";
-      } else if (viewingOwn && activeTab === "petals" && (!txLoaded || txOwnerId !== signed.id) && !txRequest) {
+      } else if (canView && activeTab === "petals" && (!txLoaded || txOwnerId !== data.user.id) && !txRequest) {
         fetchPetalTransactions({ silent: false });
       }
     } catch (err) {
@@ -335,18 +357,19 @@ export function mountProfileView(container, routeUsername = null) {
   };
 
   const fetchPetalTransactions = async ({ append = false, silent = false } = {}) => {
-    const signed = store.session.user;
-    if (!signed?.id || disposed) return;
+    const targetUser = profileData?.user;
+    if (!targetUser?.username || !canViewProfilePetals(targetUser) || disposed) return;
+    const isOwnTarget = Boolean(store.session.user && store.session.user.id === targetUser.id);
     txRequest?.abort();
     const request = txRequest = new AbortController();
-    txOwnerId = signed.id;
-    txLastBalance = Number(signed.blossomBalance ?? 0);
+    txOwnerId = targetUser.id;
+    txLastBalance = isOwnTarget ? Number(store.session.user?.blossomBalance ?? 0) : null;
     txError = "";
     txLoading = true;
     if (!append && !silent) render();
     try {
       const offset = append ? txItems.length : 0;
-      const res = await fetchMyPetalTransactions({
+      const res = await fetchUserPetalTransactions(targetUser.username, {
         direction: txDirection,
         offset,
         limit: 15,
@@ -355,7 +378,7 @@ export function mountProfileView(container, routeUsername = null) {
       if (disposed || request.signal.aborted) return;
       txCounts = res.counts || txCounts;
       txSummary = {
-        balance: Number(res.balance ?? signed.blossomBalance ?? 0),
+        balance: Number(res.balance ?? (isOwnTarget ? store.session.user?.blossomBalance : 0) ?? 0),
         totalEarned: Number(res.totalEarned ?? 0),
         totalSpent: Number(res.totalSpent ?? 0),
       };
@@ -1040,10 +1063,11 @@ export function mountProfileView(container, routeUsername = null) {
   };
 
   const renderPetalsTab = () => {
-    const signedUser = store.session.user;
-    if (!signedUser || profileData?.user?.id !== signedUser.id) {
+    const targetUser = profileData?.user;
+    if (!canViewProfilePetals(targetUser)) {
       return renderOverviewTab();
     }
+    const isOwnTarget = Boolean(store.session.user && store.session.user.id === targetUser.id);
 
     const filterDefs = [
       { id: "all", label: "Усі", count: txCounts.all },
@@ -1169,7 +1193,11 @@ export function mountProfileView(container, routeUsername = null) {
       );
     }
 
-    const currentBalance = Number(signedUser.blossomBalance ?? txSummary.balance ?? 0);
+    const currentBalance = isOwnTarget
+      ? Number(store.session.user?.blossomBalance ?? txSummary.balance ?? 0)
+      : txLoaded
+      ? txSummary.balance
+      : "—";
     const spentLabel = txSummary.totalSpent > 0 ? `−${txSummary.totalSpent}` : "0";
     const earnedLabel = txSummary.totalEarned > 0 ? `+${txSummary.totalEarned}` : "0";
 
@@ -1186,20 +1214,22 @@ export function mountProfileView(container, routeUsername = null) {
             "div",
             { class: "petal-tx-heading" },
             h("h2", null, tierIcon("petal", "sm"), "Історія транзакцій пелюсток"),
-            h("small", { class: "muted" }, "Видно тільки тобі"),
+            h("small", { class: "muted" }, isOwnTarget ? "Видно тобі та адміністраторам" : "Перегляд адміністратора"),
           ),
           h(
             "div",
             { class: "petal-tx-summary" },
-            h(
-              "button",
-              {
-                type: "button",
-                class: "btn subtle sm",
-                onclick: () => navigate("/premium"),
-              },
-              "Обміняти / Запросити",
-            ),
+            isOwnTarget
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn subtle sm",
+                    onclick: () => navigate("/premium"),
+                  },
+                  "Обміняти / Запросити",
+                )
+              : null,
             h(
               "button",
               {
@@ -2391,18 +2421,19 @@ export function mountProfileView(container, routeUsername = null) {
 
     const achievementsCount = Number(stats.achievementsCount ?? 0);
     const wallCnt = Number(stats.wallItemsCount ?? 0);
+    const canViewPetals = canViewProfilePetals(user);
     const tabs = [
       { id: "overview", label: "Огляд", count: null },
       { id: "favorites", label: "Обране", count: profileData.favoritesHidden ? null : ((stats.favoritesCount ?? 0) + (stats.favoriteArtistsCount ?? 0)) },
       { id: "playlists", label: "Плейлисти", count: (profileData.playlists || []).length + (profileData.likedPlaylists || []).length },
       { id: "wall", label: "Стіна", count: wallCnt > 0 ? wallCnt : null },
       { id: "achievements", label: "Досягнення", count: achievementsCount > 0 ? achievementsCount : null },
-      ...(isOwn
+      ...(canViewPetals
         ? [{ id: "petals", label: "Пелюстки", count: txLoaded && txCounts.all > 0 ? txCounts.all : null }]
         : []),
     ];
 
-    if (!isOwn && activeTab === "petals") activeTab = "overview";
+    if (!canViewPetals && activeTab === "petals") activeTab = "overview";
 
     const bodyContent =
       activeTab === "overview"
@@ -2520,16 +2551,14 @@ export function mountProfileView(container, routeUsername = null) {
       if (profileData) scheduleRefresh();
     }),
     subscribe("session", () => {
-      const signed = store.session.user;
-      if (!signed) {
-        txRequest?.abort();
-        txItems = [];
-        txLoaded = false;
-        txOwnerId = null;
-        txLastBalance = null;
-      } else if (profileData?.user?.id === signed.id && (txLoaded || activeTab === "petals")) {
-        const curBal = Number(signed.blossomBalance ?? 0);
-        if (!txLoaded || txOwnerId !== signed.id || txLastBalance !== curBal) {
+      const targetUser = profileData?.user;
+      if (!canViewProfilePetals(targetUser)) {
+        resetPetalTransactions();
+        if (activeTab === "petals") activeTab = "overview";
+      } else if (txLoaded || activeTab === "petals") {
+        const isOwnTarget = Boolean(store.session.user && store.session.user.id === targetUser.id);
+        const curBal = isOwnTarget ? Number(store.session.user?.blossomBalance ?? 0) : null;
+        if (!txLoaded || txOwnerId !== targetUser.id || (isOwnTarget && txLastBalance !== curBal)) {
           fetchPetalTransactions({ append: false, silent: txLoaded });
         }
       }
