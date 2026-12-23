@@ -44,6 +44,7 @@ import {
 import { STREAM_CHANNELS } from "../core/personal-player-logic.js";
 import { wsUnvote } from "../core/ws.js";
 import { chooseQueueVote } from "./order-dialog.js";
+import { createQueueCredit } from "./queue-credit.js";
 import { createFavoriteButton, openAuthDialog } from "./auth-dialog.js";
 import { createPlaylistAddButton } from "./playlist-picker.js";
 import { createTrackReviewButtons, unverifyTrackMood, verifyTrackMood } from "./track-review.js";
@@ -1236,9 +1237,6 @@ function updateFloatingPlayerQueue() {
       .map(({ item, idx }) => {
       const isMine = (item.votes || []).some((v) => v.isMine);
       const voterNames = (item.votes || []).map((v) => `@${v.nick}`).join(", ");
-      const dedParts = [];
-      if (item.target) dedParts.push(`Для ${item.target}`);
-      if (item.message) dedParts.push(item.message);
 
       let voteBtn = null;
       if (isMine) {
@@ -1288,9 +1286,7 @@ function updateFloatingPlayerQueue() {
             { title: `${item.artistDisplay} · ${item.animeTitle}` },
             renderMetaLinks(item, { onNavigate: () => setFloatingQueueOpen(false) }),
           ),
-          dedParts.length
-            ? h("div", { class: "queue-note", title: dedParts.join(" — ") }, dedParts.join(" — "))
-            : h("small", { title: `Голосували: ${voterNames}` }, `@${item.requestedBy}`),
+          createQueueCredit(item),
         ),
         h(
           "div",

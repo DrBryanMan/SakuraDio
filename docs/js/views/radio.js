@@ -46,6 +46,8 @@ import { createRandomFavoriteButton } from "../components/random-favorite.js";
 import { openSearchModal } from "../components/search-modal.js";
 import { openChatModal } from "../components/chat-modal.js";
 import { chooseQueueVote } from "../components/order-dialog.js";
+import { createQueueCredit } from "../components/queue-credit.js";
+import { formatDedication } from "../core/order-logic.js";
 import { openYtmVersionModal } from "../components/ytm-version-modal.js";
 import { renderAnimeLink, renderArtistLinks, renderMetaLinks } from "../components/anime-cards.js";
 import {
@@ -1303,9 +1305,7 @@ export function mountRadioView(container) {
       heroRefs.videoCaptionTitleEl.textContent = cur.title || "";
       heroRefs.videoCaptionSubEl.textContent = [cur.artistDisplay, cur.animeTitle].filter(Boolean).join(" · ");
 
-      const dedicationParts = [];
-      if (cur.target) dedicationParts.push(`Для ${cur.target}`);
-      if (cur.message) dedicationParts.push(cur.message);
+      const dedication = formatDedication(cur);
       if (isPersonal) {
         const src = store.personal.source;
         heroRefs.dedicationHostEl.hidden = false;
@@ -1338,8 +1338,8 @@ export function mountRadioView(container) {
             icon("mail", "sm"),
             h("span", null, "Замовив "),
             createUserMentionEl(cur.requestedBy, cur.requestedByUsername),
-            dedicationParts.length
-              ? h("span", { class: "hero-dedication-note" }, ` — ${dedicationParts.join(" — ")}`)
+            dedication
+              ? h("span", { class: "hero-dedication-note" }, ` — ${dedication}`)
               : null,
           ),
         );
@@ -2055,9 +2055,6 @@ export function mountRadioView(container) {
           ...queue.slice(0, 5).map((item) => {
             const isMine = (item.votes || []).some((v) => v.isMine);
             const voterNames = (item.votes || []).map((v) => `@${v.nick}`).join(", ");
-            const dedParts = [];
-            if (item.target) dedParts.push(`Для ${item.target}`);
-            if (item.message) dedParts.push(item.message);
 
             let voteBtn = null;
             if (isMine) {
@@ -2095,13 +2092,7 @@ export function mountRadioView(container) {
                 { class: "row-main" },
                 h("strong", { title: item.title }, item.title),
                 h("small", null, renderMetaLinks(item)),
-                dedParts.length
-                  ? h("div", { class: "queue-note" }, dedParts.join(" — "))
-                  : h(
-                      "small",
-                      { title: `Голосували: ${voterNames}` },
-                      createUserMentionEl(item.requestedBy, item.requestedByUsername),
-                    ),
+                createQueueCredit(item),
               ),
               h(
                 "div",
@@ -2121,9 +2112,7 @@ export function mountRadioView(container) {
           "div",
           { class: "queue-list" },
           ...recentReqs.map((r) => {
-            const dedParts = [];
-            if (r.target) dedParts.push(`Для ${r.target}`);
-            if (r.message) dedParts.push(r.message);
+            const dedication = formatDedication(r);
             return h(
               "div",
               { class: "list-row" },
@@ -2132,7 +2121,7 @@ export function mountRadioView(container) {
                 { class: "row-main" },
                 h("strong", { title: r.title }, r.title),
                 h("small", null, renderMetaLinks(r)),
-                dedParts.length ? h("div", { class: "queue-note" }, dedParts.join(" — ")) : null,
+                dedication ? h("div", { class: "queue-note", title: dedication }, dedication) : null,
               ),
               h(
                 "div",

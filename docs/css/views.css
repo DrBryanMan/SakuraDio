@@ -1641,6 +1641,29 @@
   font: var(--t-caption); font-weight: 450; color: var(--accent-text);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.queue-credit, .queue-credit-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.queue-credit > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.queue-credit > :first-child:not(:only-child) {
+  flex: none;
+  max-width: 40%;
+}
+.queue-credit-note {
+  gap: 5px;
+  color: var(--accent-text);
+}
+.queue-credit-note .icon { flex: none; }
+.queue-credit-note .queue-note {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .side-meta {
   display: grid; justify-items: end; gap: 2px; flex: none;
   font: var(--t-caption); color: var(--text-2);
