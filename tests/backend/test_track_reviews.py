@@ -84,6 +84,10 @@ async def test_approved_correction_credits_author_once_and_updates_history(test_
     assert (await client.post(url, headers=ADMIN)).status_code == 200
     assert (await client.post(url, headers=ADMIN)).status_code == 409
     assert (await queue(client, headers))[0]["reports"][0]["rewarded"]
+    history = await client.get("/api/admin/track-reports?status=approved", headers=ADMIN)
+    archived, = history.json()["items"][0]["reports"]
+    assert archived["rewarded"] and archived["author"]["username"] == "Listener"
+    assert archived["changes"] == {"title": "Correct", "artist": "New Artist"}
     assert [(recipient, msg["type"]) for recipient, msg in messages] == [
         (uid, "rewards_changed"), (uid, "notification"),
     ]
@@ -95,6 +99,55 @@ async def test_approved_correction_credits_author_once_and_updates_history(test_
         notification, = await session.scalars(select(UserNotification))
         assert notification.user_id == uid and "Correct" in notification.body
         assert notification.link == "/requests?tab=reports"
+
+
+async def test_admin_history_separates_decisions_from_queue_and_private_reports(test_env):
+    path, track = await seed(test_env)
+    client = test_env["client"]
+    _, member = await reporter(test_env)
+    for headers, note in [(GUEST, "handled"), (member, "declined"), (OTHER, "waiting")]:
+        body = {"version": track["reviewVersion"], "note": note}
+        assert (await client.post(path + "/reports", json=body, headers=headers)).status_code == 201
+    reports = {row["note"]: row["id"] for row in (await queue(client))[0]["reports"]}
+    for note, decision in [("handled", "approve"), ("declined", "reject")]:
+        url = f"/api/track-reports/{reports[note]}/{decision}"
+        assert (await client.post(url, headers=ADMIN)).status_code == 200
+    await client.put(path + "/vote", headers=GUEST, json={"version": track["reviewVersion"], "correct": False})
+    item, = await queue(client)
+    assert item["negative"] == 1 and [r["note"] for r in item["reports"]] == ["waiting"]
+
+    url = "/api/admin/track-reports"
+    for status, note in [("approved", "handled"), ("rejected", "declined")]:
+        resp = await client.get(url, headers=ADMIN, params={"status": status})
+        assert resp.status_code == 200 and resp.headers["cache-control"] == "private, no-store"
+        data = resp.json()
+        assert data["total"] == 1 and data["pages"] == data["page"] == 1
+        item, = data["items"]
+        row, = item["reports"]
+        assert row["id"] == reports[note] and row["status"] == status
+        assert "negative" not in item and "positive" not in item
+    for headers in [GUEST, member]:
+        assert (await client.get(url + "?status=approved", headers=headers)).status_code in (401, 403)
+    assert (await client.get(url + "?status=pending", headers=ADMIN)).status_code == 422
+    assert (await client.get(url + "?status=approved&page=0", headers=ADMIN)).status_code == 422
+
+
+async def test_history_pages_count_individual_reports_even_on_the_same_track(test_env):
+    _, track = await seed(test_env)
+    async with test_env["session_factory"]() as session:
+        session.add_all(TrackReport(
+            id=f"report-{n:02}", track_id=track["id"], version=track["reviewVersion"], status="approved",
+            reporter="guest:guest_0001", changes="{}", note=str(n), created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        ) for n in range(27))
+        await session.commit()
+    notes = []
+    for page in (1, 2):
+        resp = await test_env["client"].get(f"/api/admin/track-reports?status=approved&page={page}", headers=ADMIN)
+        data = resp.json()
+        assert data["page"] == page and data["pages"] == 2 and data["total"] == 27
+        notes.extend(int(row["note"]) for item in data["items"] for row in item["reports"])
+    assert notes == list(reversed(range(27)))
+    assert not await queue(test_env["client"])
 
 
 async def test_correction_and_reward_roll_back_together(test_env, monkeypatch):
@@ -284,3 +337,38 @@ async def test_second_moderator_cannot_overwrite_changes_during_lookup(test_env,
     assert (await client.post(f"/api/track-reports/{row['id']}/approve", headers=ADMIN)).status_code == 409
     item, = await queue(client)
     assert item["track"]["ytmVideoId"] == "OldVideo001" and item["reports"][0]["stale"]
+
+
+async def test_admin_can_unverify_and_browse_votes_and_verified_tracks(test_env):
+    client = test_env["client"]
+    path, track = await seed(test_env)
+    ver = track["reviewVersion"]
+
+    assert (await client.put(path + "/vote", headers=GUEST, json={"version": ver, "correct": True})).status_code == 200
+    assert (await client.put(path + "/vote", headers=OTHER, json={"version": ver, "correct": False})).status_code == 200
+
+    votes_res = await client.get("/api/admin/track-verifications?kind=votes", headers=ADMIN)
+    assert votes_res.status_code == 200
+    votes_data = votes_res.json()
+    assert votes_data["total"] == 1
+    assert votes_data["items"][0]["positive"] == 1
+    assert votes_data["items"][0]["negative"] == 1
+    assert votes_data["items"][0]["track"]["verified"] is False
+
+    # Verify track -> appears in verified list
+    assert (await client.post(path + "/verify", headers=ADMIN, json={"version": ver})).status_code == 200
+    verified_res = await client.get("/api/admin/track-verifications?kind=verified&q=Song", headers=ADMIN)
+    assert verified_res.status_code == 200
+    verified_data = verified_res.json()
+    assert verified_data["total"] == 1
+    assert verified_data["items"][0]["track"]["verified"] is True
+
+    # Non-admin cannot unverify
+    assert (await client.delete(path + "/verify", headers=GUEST)).status_code in (401, 403)
+
+    # Admin unverifies -> disappears from verified list and review shows verified=False
+    unverify_res = await client.delete(path + "/verify", headers=ADMIN)
+    assert unverify_res.status_code == 200
+    assert (await client.get(path + "/review", headers=GUEST)).json()["track"]["verified"] is False
+    after_res = await client.get("/api/admin/track-verifications?kind=verified", headers=ADMIN)
+    assert after_res.json()["total"] == 0

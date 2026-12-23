@@ -37,6 +37,19 @@ export async function verifyTrack(track) {
   showToast("Трек верифіковано", "ok");
 }
 
+export async function unverifyTrack(track) {
+  const path = `/api/tracks/${encodeURIComponent(track.id)}`;
+  const result = await apiRequest(path + "/verify", { method: "DELETE" });
+  for (const current of [store.radio.current, ...store.personal.tracks]) {
+    if (current?.id === track.id && !current.alternatePlayback) {
+      current.verified = false;
+    }
+  }
+  emit("trackReview");
+  fetchCatalog(result.catalogVersion).catch(() => {});
+  showToast("Верифікацію знято", "info");
+}
+
 async function askListener(playing) {
   const path = `/api/tracks/${encodeURIComponent(playing.id)}`;
   const { track, myVote } = await loadReview(playing);
@@ -87,27 +100,32 @@ export function createVerifiedTrackBadge(track) {
 }
 
 export function createTrackReviewButtons(track, compact = false, { withLabel = false } = {}) {
+  const isAdmin = Boolean(store.session.isAdmin);
   const buttonClass = compact
     ? withLabel ? "btn subtle sm" : "btn subtle icon-only sm"
     : withLabel ? "btn" : "btn icon-only";
   const label = track.alternatePlayback ? "Грає резервна версія. Про помилку можна повідомити у скарзі"
-    : track.verified ? "Верифіковано адміністратором"
-    : store.session.isAdmin ? "Верифікувати трек" : "Перевірити трек";
+    : track.verified ? (isAdmin ? "Зняти верифікацію треку" : "Верифіковано адміністратором")
+    : isAdmin ? "Верифікувати трек" : "Перевірити трек";
   const verifyShortLabel = track.verified
-    ? "Верифіковано"
-    : store.session.isAdmin ? "Верифікувати трек" : "Перевірити трек";
+    ? (isAdmin ? "Зняти верифікацію" : "Верифіковано")
+    : isAdmin ? "Верифікувати трек" : "Перевірити трек";
   const verify = h("button", {
     type: "button", class: buttonClass + (track.verified ? " track-verified" : ""),
-    title: label, "aria-label": label, disabled: track.verified || track.alternatePlayback,
+    title: label, "aria-label": label, disabled: Boolean(track.alternatePlayback || (!isAdmin && track.verified)),
     onclick: async () => {
       verify.disabled = true;
       try {
-        if (store.session.isAdmin) await verifyTrack(track);
-        else await askListener(track);
+        if (store.session.isAdmin) {
+          if (track.verified) await unverifyTrack(track);
+          else await verifyTrack(track);
+        } else {
+          await askListener(track);
+        }
       } catch (err) {
         showToast(err.message, "err");
       } finally {
-        verify.disabled = Boolean(track.verified || track.alternatePlayback);
+        verify.disabled = Boolean(track.alternatePlayback || (!store.session.isAdmin && track.verified));
       }
     },
   }, icon("verified", "sm"), withLabel ? verifyShortLabel : null);

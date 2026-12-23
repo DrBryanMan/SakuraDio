@@ -1707,6 +1707,200 @@
 .catalog-toolbar-right {
   justify-self: end;
   min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.catalog-filter-toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  min-height: 34px;
+  padding: 0;
+  flex: none;
+  border-radius: var(--r-control);
+  border: 1px solid var(--ctl-stroke);
+  border-bottom-color: var(--ctl-stroke-bottom);
+  background: var(--ctl);
+  color: var(--text-2);
+  cursor: pointer;
+  user-select: none;
+  background-clip: padding-box;
+  transition: background var(--dur-fast) linear, border-color var(--dur-fast) linear, color var(--dur-fast) linear, box-shadow var(--dur-fast) linear;
+}
+.catalog-filter-toggle:hover {
+  background: var(--ctl-hover);
+  color: var(--text-1);
+}
+.catalog-filter-toggle:active {
+  background: var(--ctl-pressed);
+}
+.catalog-filter-toggle.is-open,
+.catalog-filter-toggle.has-active {
+  color: var(--accent-text);
+  border-color: color-mix(in oklch, var(--accent) 55%, var(--ctl-stroke));
+  background: color-mix(in oklch, var(--accent) 12%, var(--ctl));
+}
+.catalog-filter-toggle.is-open {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in oklch, var(--accent) 42%, transparent);
+}
+.catalog-filter-toggle[hidden] {
+  display: none;
+}
+.catalog-filter-dot {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--text-on-accent, #140f12);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 17px;
+  text-align: center;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.35);
+  pointer-events: none;
+}
+.catalog-filter-dot[hidden] {
+  display: none;
+}
+
+.catalog-filters-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  margin-top: 0;
+  transition: grid-template-rows var(--dur-normal) var(--ease-out), opacity var(--dur-fast) ease, margin-top var(--dur-normal) var(--ease-out);
+}
+.catalog-filters-panel.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  margin-top: 10px;
+}
+.catalog-filters-panel[hidden] {
+  display: none;
+}
+.catalog-filters-collapse {
+  overflow: hidden;
+  min-height: 0;
+}
+.catalog-filters-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+}
+.catalog-filters-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(156px, 1fr));
+  gap: 10px 12px;
+  align-items: end;
+}
+.catalog-filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.catalog-filter-label {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-3);
+  letter-spacing: 0.01em;
+}
+.catalog-filter-select {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding-block: 4px;
+  font-size: 0.84rem;
+}
+.catalog-filter-years {
+  grid-column: span 1;
+}
+.catalog-filter-year-pair {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.catalog-filter-year-pair .catalog-filter-select {
+  flex: 1 1 0;
+}
+.catalog-filter-dash {
+  color: var(--text-3);
+  flex: none;
+}
+.catalog-filters-genres {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 2px;
+}
+.catalog-filters-genres-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.catalog-genre-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.catalog-genre-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--ctl-stroke);
+  background: var(--ctl);
+  color: var(--text-2);
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--dur-fast) linear, border-color var(--dur-fast) linear, color var(--dur-fast) linear;
+}
+.catalog-genre-chip:hover {
+  background: var(--ctl-hover);
+  color: var(--text-1);
+}
+.catalog-genre-chip.is-active {
+  background: color-mix(in oklch, var(--accent) 18%, var(--ctl));
+  border-color: color-mix(in oklch, var(--accent) 65%, var(--ctl-stroke));
+  color: var(--accent-text);
+}
+.catalog-genre-chip.is-more {
+  border-style: dashed;
+  color: var(--text-3);
+}
+.catalog-genre-count {
+  font-size: 0.7rem;
+  opacity: 0.7;
+}
+.catalog-filters-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--card-stroke);
+}
+.catalog-filters-count {
+  margin: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .catalog-filters-panel {
+    transition: none;
+  }
 }
 .catalog-search-wrap {
   width: 100%;
@@ -1735,8 +1929,13 @@
     flex: 1 1 0;
     justify-content: center;
   }
-  .catalog-toolbar-right .sort-split {
+  .catalog-toolbar-right {
+    display: flex;
     width: 100%;
+  }
+  .catalog-toolbar-right .sort-split {
+    flex: 1 1 auto;
+    min-width: 0;
   }
   .catalog-toolbar-right .sort-trigger {
     flex: 1;
@@ -2550,6 +2749,13 @@
 }
 .req-admin-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
 .review-list { padding: 0 14px 14px; }
+.review-filters, .review-pages { margin: 0 14px 12px; }
+.review-filters button[aria-pressed="true"] {
+  background: var(--accent-subtle-strong);
+  color: var(--accent-text);
+}
+.review-pages { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.review-pages small { margin-right: auto; }
 .review-summary { display: flex; gap: 12px; align-items: flex-start; overflow-wrap: anywhere; }
 .review-summary :is(.artist-link, .anime-link), .review-author .user-mention-link {
   color: var(--accent-text);
@@ -14645,22 +14851,18 @@ html.is-mnav-dragging * {
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 18px;
-  height: 18px;
-  border-radius: 999px;
-  color: color-mix(in oklch, var(--success) 84%, var(--text-1));
-  background: color-mix(in oklch, var(--success) 14%, transparent);
-  border: 1px solid color-mix(in oklch, var(--success) 24%, transparent);
-  opacity: 0.88;
-  transition: opacity var(--dur-fast) linear, background var(--dur-fast) linear;
+  width: 16px;
+  height: 16px;
+  color: color-mix(in oklch, var(--success) 86%, var(--text-1));
+  opacity: 0.9;
+  transition: opacity var(--dur-fast) linear, transform var(--dur-fast) var(--ease-out);
 }
 .track-verified-mark > .icon {
-  width: 12px;
-  height: 12px;
+  width: 16px;
+  height: 16px;
 }
 :where(.catalog-track-row:hover, .fav-track-row:hover) .track-verified-mark {
   opacity: 1;
-  background: color-mix(in oklch, var(--success) 18%, transparent);
 }
 @media (width < 600px) {
   .setting-head-row {

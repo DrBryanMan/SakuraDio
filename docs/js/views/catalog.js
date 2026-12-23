@@ -14,7 +14,9 @@ import {
   ANIME_SORT_OPTIONS,
   ARTIST_SORT_OPTIONS,
   buildArtistCatalogItems,
+  collectCatalogAnimeFacets,
   computeAnimeSummaryStats,
+  countActiveAnimeFilters,
   filterAndSortCatalogAnimes,
   formatAnimeSeasonLabel,
   formatAnimeStatusLabel,
@@ -195,11 +197,350 @@ export function mountCatalogView(container) {
   let franchiseReqSeq = 0;
   let lastCardToggleAt = 0;
   const CARD_EXPAND_CLICK_GUARD_MS = 280;
+  let filtersOpen = false;
+  let showAllGenres = false;
+  const animeFilters = {
+    mediaType: "",
+    status: "",
+    season: "",
+    yearFrom: "",
+    yearTo: "",
+    minScore: "",
+    studio: "",
+    genres: new Set(),
+  };
+  let lastFacetsSig = "";
+  let cachedFacets = null;
+  let lastMatchedAnimeCount = 0;
 
   const listWrap = h("div", { class: "catalog-list" });
   const headBadgesEl = h("div", { class: "catalog-head-badges" });
   const franchiseBannerEl = h("div", { class: "catalog-franchise-banner", hidden: true });
   const sortStatusEl = h("p", { class: "visually-hidden", role: "status" });
+  const filterBadgeDot = h("span", { class: "catalog-filter-dot num", hidden: true });
+  const filterToggleBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "catalog-filter-toggle",
+      "aria-expanded": "false",
+      "aria-controls": "catalog-filters-panel",
+      "aria-label": "Фільтри тайтлів",
+      title: "Фільтри тайтлів",
+    },
+    icon("filter", "sm"),
+    filterBadgeDot,
+  );
+  const filtersCardEl = h("div", { class: "card catalog-filters-card" });
+  const filtersPanelEl = h(
+    "div",
+    {
+      id: "catalog-filters-panel",
+      class: "catalog-filters-panel",
+      "aria-hidden": "true",
+    },
+    h("div", { class: "catalog-filters-collapse" }, filtersCardEl),
+  );
+  filtersPanelEl.inert = true;
+  const filtersCountEl = h("span", { class: "field-hint catalog-filters-count" });
+
+  const getAnimeFacets = () => {
+    const animes = store.catalog.animes || [];
+    const sig = `${store.catalog.catalogVersion}:${animes.length}`;
+    if (sig !== lastFacetsSig || !cachedFacets) {
+      cachedFacets = collectCatalogAnimeFacets(animes);
+      lastFacetsSig = sig;
+    }
+    return cachedFacets;
+  };
+
+  const resetAnimeFilters = ({ rerender = true } = {}) => {
+    animeFilters.mediaType = "";
+    animeFilters.status = "";
+    animeFilters.season = "";
+    animeFilters.yearFrom = "";
+    animeFilters.yearTo = "";
+    animeFilters.minScore = "";
+    animeFilters.studio = "";
+    animeFilters.genres.clear();
+    syncFilterControls();
+    if (rerender) renderListOnly();
+  };
+
+  const syncFiltersCountText = () => {
+    const activeCount = countActiveAnimeFilters(animeFilters);
+    filtersCountEl.textContent = activeCount > 0
+      ? `Активних фільтрів: ${activeCount} · Знайдено тайтлів: ${lastMatchedAnimeCount}`
+      : `Знайдено тайтлів: ${lastMatchedAnimeCount}`;
+  };
+
+  const renderFiltersPanel = () => {
+    const activeFilterKey = filtersCardEl.contains(document.activeElement)
+      ? document.activeElement?.dataset?.filterKey || ""
+      : "";
+    const facets = getAnimeFacets();
+    const activeCount = countActiveAnimeFilters(animeFilters);
+
+    const makeSelectField = (key, label, ariaLabel, value, optionsList, onChange) =>
+      h(
+        "label",
+        { class: "catalog-filter-field" },
+        h("span", { class: "catalog-filter-label" }, label),
+        h(
+          "select",
+          {
+            class: "select catalog-filter-select",
+            "aria-label": ariaLabel,
+            dataset: { filterKey: key },
+            value,
+            onchange: (e) => {
+              onChange(e.target.value);
+              syncFilterControls();
+              renderListOnly();
+            },
+          },
+          ...optionsList.map((opt) =>
+            h("option", { value: opt.value, selected: String(opt.value) === String(value) }, opt.label),
+          ),
+        ),
+      );
+
+    const gridFields = [];
+    if (facets.mediaTypes.length) {
+      gridFields.push(
+        makeSelectField(
+          "mediaType",
+          "Формат",
+          "Фільтр за форматом",
+          animeFilters.mediaType,
+          [{ value: "", label: "Усі формати" }, ...facets.mediaTypes.map((x) => ({ value: x.value, label: `${x.label} (${x.count})` }))],
+          (v) => { animeFilters.mediaType = v; },
+        ),
+      );
+    }
+    if (facets.statuses.length) {
+      gridFields.push(
+        makeSelectField(
+          "status",
+          "Статус",
+          "Фільтр за статусом",
+          animeFilters.status,
+          [{ value: "", label: "Усі статуси" }, ...facets.statuses.map((x) => ({ value: x.value, label: `${x.label} (${x.count})` }))],
+          (v) => { animeFilters.status = v; },
+        ),
+      );
+    }
+    if (facets.seasons.length) {
+      gridFields.push(
+        makeSelectField(
+          "season",
+          "Сезон",
+          "Фільтр за сезоном",
+          animeFilters.season,
+          [{ value: "", label: "Усі сезони" }, ...facets.seasons.map((x) => ({ value: x.value, label: `${x.label} (${x.count})` }))],
+          (v) => { animeFilters.season = v; },
+        ),
+      );
+    }
+    if (facets.hasScore) {
+      const scoreOptions = [
+        { value: "", label: "Будь-який" },
+        { value: "9", label: "9.0+" },
+        { value: "8.5", label: "8.5+" },
+        { value: "8", label: "8.0+" },
+        { value: "7.5", label: "7.5+" },
+        { value: "7", label: "7.0+" },
+        { value: "6", label: "6.0+" },
+      ];
+      gridFields.push(
+        makeSelectField(
+          "minScore",
+          "Рейтинг MAL / Hikka",
+          "Мінімальний рейтинг",
+          animeFilters.minScore,
+          scoreOptions,
+          (v) => { animeFilters.minScore = v; },
+        ),
+      );
+    }
+    if (facets.years.length) {
+      const yearFromSelect = h(
+        "select",
+        {
+          class: "select catalog-filter-select",
+          "aria-label": "Рік від",
+          dataset: { filterKey: "yearFrom" },
+          onchange: (e) => {
+            animeFilters.yearFrom = e.target.value;
+            if (animeFilters.yearFrom && animeFilters.yearTo && Number(animeFilters.yearFrom) > Number(animeFilters.yearTo)) {
+              animeFilters.yearTo = animeFilters.yearFrom;
+            }
+            syncFilterControls();
+            renderListOnly();
+          },
+        },
+        h("option", { value: "", selected: !animeFilters.yearFrom }, "Від"),
+        ...facets.years.map((yr) =>
+          h("option", { value: String(yr), selected: String(yr) === String(animeFilters.yearFrom) }, String(yr)),
+        ),
+      );
+      const yearToSelect = h(
+        "select",
+        {
+          class: "select catalog-filter-select",
+          "aria-label": "Рік до",
+          dataset: { filterKey: "yearTo" },
+          onchange: (e) => {
+            animeFilters.yearTo = e.target.value;
+            if (animeFilters.yearFrom && animeFilters.yearTo && Number(animeFilters.yearTo) < Number(animeFilters.yearFrom)) {
+              animeFilters.yearFrom = animeFilters.yearTo;
+            }
+            syncFilterControls();
+            renderListOnly();
+          },
+        },
+        h("option", { value: "", selected: !animeFilters.yearTo }, "До"),
+        ...facets.years.map((yr) =>
+          h("option", { value: String(yr), selected: String(yr) === String(animeFilters.yearTo) }, String(yr)),
+        ),
+      );
+      gridFields.push(
+        h(
+          "div",
+          { class: "catalog-filter-field catalog-filter-years" },
+          h("span", { class: "catalog-filter-label" }, "Рік виходу"),
+          h("div", { class: "catalog-filter-year-pair" }, yearFromSelect, h("span", { class: "catalog-filter-dash", "aria-hidden": "true" }, "—"), yearToSelect),
+        ),
+      );
+    }
+    if (facets.studios.length) {
+      gridFields.push(
+        makeSelectField(
+          "studio",
+          "Студія",
+          "Фільтр за студією",
+          animeFilters.studio,
+          [{ value: "", label: "Усі студії" }, ...facets.studios.map((x) => ({ value: x.value, label: `${x.value} (${x.count})` }))],
+          (v) => { animeFilters.studio = v; },
+        ),
+      );
+    }
+
+    let genresSection = null;
+    if (facets.genres.length) {
+      const GENRE_LIMIT = 16;
+      const visibleGenres = showAllGenres
+        ? facets.genres
+        : facets.genres.filter((g, idx) => idx < GENRE_LIMIT || animeFilters.genres.has(g.value));
+      const hiddenCount = Math.max(0, facets.genres.length - visibleGenres.length);
+      genresSection = h(
+        "div",
+        { class: "catalog-filters-genres" },
+        h(
+          "div",
+          { class: "catalog-filters-genres-head" },
+          h("span", { class: "catalog-filter-label" }, animeFilters.genres.size ? `Жанри (${animeFilters.genres.size})` : "Жанри"),
+        ),
+        h(
+          "div",
+          { class: "catalog-genre-chips", role: "group", "aria-label": "Фільтр за жанрами" },
+          ...visibleGenres.map((g) => {
+            const active = animeFilters.genres.has(g.value);
+            return h(
+              "button",
+              {
+                type: "button",
+                class: `catalog-genre-chip${active ? " is-active" : ""}`,
+                "aria-pressed": String(active),
+                onclick: () => {
+                  if (animeFilters.genres.has(g.value)) animeFilters.genres.delete(g.value);
+                  else animeFilters.genres.add(g.value);
+                  syncFilterControls();
+                  renderListOnly();
+                },
+              },
+              g.value,
+              h("span", { class: "catalog-genre-count num" }, String(g.count)),
+            );
+          }),
+          hiddenCount > 0 || (showAllGenres && facets.genres.length > GENRE_LIMIT)
+            ? h(
+                "button",
+                {
+                  type: "button",
+                  class: "catalog-genre-chip is-more",
+                  onclick: () => {
+                    showAllGenres = !showAllGenres;
+                    renderFiltersPanel();
+                  },
+                },
+                showAllGenres ? "Згорнути" : `+ ще ${hiddenCount}`,
+              )
+            : null,
+        ),
+      );
+    }
+
+    syncFiltersCountText();
+
+    filtersCardEl.replaceChildren(
+      gridFields.length
+        ? h("div", { class: "catalog-filters-grid" }, ...gridFields)
+        : h("p", { class: "field-hint" }, "Метадані тайтлів ще не заповнені — оновіть інформацію в адмінці."),
+      genresSection,
+      h(
+        "div",
+        { class: "catalog-filters-foot" },
+        filtersCountEl,
+        activeCount > 0
+          ? h(
+              "button",
+              {
+                type: "button",
+                class: "btn subtle sm",
+                onclick: () => resetAnimeFilters(),
+              },
+              icon("x", "sm"),
+              "Скинути фільтри",
+            )
+          : null,
+      ),
+    );
+    if (activeFilterKey) {
+      filtersCardEl.querySelector(`[data-filter-key="${activeFilterKey}"]`)?.focus({ preventScroll: true });
+    }
+  };
+
+  const syncFilterControls = () => {
+    const isAnimes = activeTab === "animes";
+    const activeCount = countActiveAnimeFilters(animeFilters);
+    const open = isAnimes && filtersOpen;
+
+    filterToggleBtn.hidden = !isAnimes;
+    filterToggleBtn.classList.toggle("is-open", open);
+    filterToggleBtn.classList.toggle("has-active", activeCount > 0);
+    filterToggleBtn.setAttribute("aria-expanded", String(open));
+    filterToggleBtn.title = activeCount > 0 ? `Фільтри тайтлів (активних: ${activeCount})` : "Фільтри тайтлів";
+    filterToggleBtn.setAttribute(
+      "aria-label",
+      activeCount > 0 ? `Фільтри тайтлів, активних: ${activeCount}` : "Фільтри тайтлів",
+    );
+    filterBadgeDot.hidden = activeCount === 0;
+    filterBadgeDot.textContent = activeCount > 0 ? String(activeCount) : "";
+
+    filtersPanelEl.hidden = !isAnimes;
+    filtersPanelEl.classList.toggle("is-open", open);
+    filtersPanelEl.setAttribute("aria-hidden", String(!open));
+    filtersPanelEl.inert = !open;
+
+    if (open) renderFiltersPanel();
+  };
+
+  filterToggleBtn.onclick = () => {
+    if (activeTab !== "animes") return;
+    filtersOpen = !filtersOpen;
+    syncFilterControls();
+  };
 
   const renderFranchiseBanner = () => {
     if (!activeFranchise || activeTab !== "animes") {
@@ -762,7 +1103,10 @@ export function mountCatalogView(container) {
       trackRequestCounts: store.radio.stats?.trackRequestCounts || {},
       franchiseIds: activeFranchise ? activeFranchise.matchedAnimeIds : null,
       useFranchiseOrder: Boolean(activeFranchise && !activeFranchise.customSort),
+      filters: animeFilters,
     });
+    lastMatchedAnimeCount = items.length;
+    if (filtersOpen) syncFiltersCountText();
 
     const totalTracks = items.reduce((acc, x) => acc + x.filteredTracks.length, 0);
     updateHeadBadges({
@@ -777,29 +1121,49 @@ export function mountCatalogView(container) {
     }
 
     if (!items.length) {
+      const hasMetaFilters = countActiveAnimeFilters(animeFilters) > 0;
       listWrap.replaceChildren(
         h(
           "div",
           { class: "card empty" },
-          icon(activeFranchise ? "layers" : "library"),
+          icon(activeFranchise ? "layers" : hasMetaFilters ? "filter" : "library"),
           h(
             "p",
             null,
             activeFranchise
               ? "У цій франшизі немає тайтлів за обраним фільтром."
+              : hasMetaFilters
+              ? "За обраними фільтрами тайтлів не знайдено."
               : store.catalog.loaded
               ? "Нічого не знайдено. Додайте аніме в адмінці або змініть фільтр."
               : "Завантаження каталогу…",
           ),
-          activeFranchise
+          activeFranchise || hasMetaFilters
             ? h(
-                "button",
-                {
-                  type: "button",
-                  class: "btn sm accent",
-                  onclick: () => clearFranchiseFilter(),
-                },
-                "Показати весь каталог",
+                "div",
+                { class: "row-actions" },
+                hasMetaFilters
+                  ? h(
+                      "button",
+                      {
+                        type: "button",
+                        class: "btn sm accent",
+                        onclick: () => resetAnimeFilters(),
+                      },
+                      "Скинути фільтри",
+                    )
+                  : null,
+                activeFranchise
+                  ? h(
+                      "button",
+                      {
+                        type: "button",
+                        class: "btn sm",
+                        onclick: () => clearFranchiseFilter(),
+                      },
+                      "Показати весь каталог",
+                    )
+                  : null,
               )
             : null,
         ),
@@ -1149,6 +1513,9 @@ export function mountCatalogView(container) {
                       h("span", { class: "badge num" }, `${filteredTracks.length} трек.`),
                       categoriesCount > 1 ? h("span", { class: "badge num" }, `${categoriesCount} кат.`) : null,
                       anime.year ? h("span", { class: "badge num" }, String(anime.year)) : null,
+                      anime.score
+                        ? h("span", { class: "badge anime-score-badge num" }, icon("star", "sm"), String(anime.score))
+                        : null,
                       orderBadge,
                     ),
                   ),
@@ -1461,6 +1828,7 @@ export function mountCatalogView(container) {
           );
           syncSearchMeta();
           syncSortControl();
+          syncFilterControls();
           syncUrl();
           renderListOnly();
         },
@@ -1472,6 +1840,7 @@ export function mountCatalogView(container) {
 
   syncSearchMeta();
   syncSortControl();
+  syncFilterControls();
 
   container.replaceChildren(
     h(
@@ -1505,8 +1874,10 @@ export function mountCatalogView(container) {
           "div",
           { class: "catalog-toolbar-right" },
           sortControl.el,
+          filterToggleBtn,
         ),
       ),
+      filtersPanelEl,
     ),
     sortStatusEl,
     franchiseBannerEl,
@@ -1547,6 +1918,9 @@ export function mountCatalogView(container) {
       store.catalogQuery = filterText;
       if (searchInput.value !== filterText) searchInput.value = filterText;
     }
+    if (countActiveAnimeFilters(animeFilters) > 0) {
+      resetAnimeFilters({ rerender: false });
+    }
     expandedAnimeIds.add(target.id);
     scrollFocusAnimeId = target.id;
     pendingFocusAnimeId = "";
@@ -1572,6 +1946,7 @@ export function mountCatalogView(container) {
         franchiseCacheVersion = store.catalog.catalogVersion;
       }
       const focused = tryFocusPendingAnime();
+      if (filtersOpen && activeTab === "animes") renderFiltersPanel();
       renderListOnly();
       if (focused) flushScrollFocusAnime();
     }),

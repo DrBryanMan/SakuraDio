@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import gzip
 import json
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
@@ -193,6 +193,39 @@ async def verify_track(track_id: str, body: TrackReviewRequest,
     if changed:
         await radio_engine.on_track_verified(track_id, body.version)
     return {"ok": True, "catalogVersion": radio_engine.catalog_version}
+
+
+@router.delete("/tracks/{track_id}/verify")
+async def unverify_track(track_id: str, session: AsyncSession = Depends(get_session)) -> dict:
+    await session.execute(text("BEGIN IMMEDIATE"))
+    track = await track_reviews.review_track(session, track_id)
+    changed = track.verified_version is not None
+    track.verified_version = None
+    await session.commit()
+    if changed:
+        await radio_engine.on_track_verified(track_id, None)
+    return {"ok": True, "catalogVersion": radio_engine.catalog_version}
+
+
+@router.get("/admin/track-reports")
+async def track_report_history(
+    status: Literal["approved", "rejected"],
+    page: int = Query(1, ge=1),
+    session: AsyncSession = Depends(get_session),
+) -> JSONResponse:
+    data = await track_reviews.admin_report_history(session, status, page)
+    return JSONResponse(data, headers={"Cache-Control": "private, no-store"})
+
+
+@router.get("/admin/track-verifications")
+async def track_verifications_list(
+    kind: Literal["votes", "verified"] = Query("votes"),
+    page: int = Query(1, ge=1),
+    q: str = Query("", max_length=120),
+    session: AsyncSession = Depends(get_session),
+) -> JSONResponse:
+    data = await track_reviews.admin_verifications(session, kind, page, q=q)
+    return JSONResponse(data, headers={"Cache-Control": "private, no-store"})
 
 
 @router.post("/track-reports/{report_id}/approve")

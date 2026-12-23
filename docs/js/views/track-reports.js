@@ -1,12 +1,12 @@
 import { apiRequest, fetchCatalog } from "../core/api.js";
-import { createPosterEl, fmtDuration, h, icon, tierIcon } from "../core/dom.js";
+import { createPosterEl, debounce, fmtDuration, h, icon, tierIcon } from "../core/dom.js";
 import { getAllTracksFlat, store } from "../core/store.js";
 import { createPreviewButton } from "../core/preview.js";
 import { createAutocomplete } from "../components/autocomplete.js";
 import { getTrackYtmUrl, renderAnimeLink, renderArtistLinks } from "../components/anime-cards.js";
 import { createUserMentionEl } from "../components/auth-dialog.js";
 import { showToast } from "../components/toast.js";
-import { verifyTrack } from "../components/track-review.js";
+import { unverifyTrack, verifyTrack } from "../components/track-review.js";
 import { openYtmVersionModal } from "../components/ytm-version-modal.js";
 
 const fields = {
@@ -22,6 +22,13 @@ const fields = {
   partLabel: ["Назва частини", 200],
 };
 const statusLabels = { pending: "На розгляді", approved: "Опрацьовано", rejected: "Відхилено" };
+const reviewFilters = [
+  ["pending", "На перевірці", "Немає треків на перевірку"],
+  ["votes", "Голоси", "Ще немає голосів слухачів на верифікацію"],
+  ["verified", "Верифіковані", "Ще немає верифікованих треків"],
+  ["approved", "Опрацьовані", "Ще немає опрацьованих скарг"],
+  ["rejected", "Відхилені", "Ще немає відхилених скарг"],
+];
 const reportTime = new Intl.DateTimeFormat("uk-UA", {
   day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
 });
@@ -87,11 +94,65 @@ function trackSummary(track) {
 
 export function createTrackReports(onCount) {
   const title = h("h2");
+  const filters = h("div", { class: "selector-bar review-filters", role: "group", "aria-label": "Статус скарг", hidden: true });
+  const pageInfo = h("div", { class: "review-pages", hidden: true });
   const list = h("div", { class: "req-list review-list" });
   const formHost = h("div", { class: "review-form-host" });
   const rewardHint = h("small", { class: "field-hint" });
   let listSeq = 0;
   let selectionSeq = 0;
+  const saved = globalThis.history?.state?.trackReviews;
+  let status = reviewFilters.some(([key]) => key === saved?.status) ? saved.status : "pending";
+  let page = saved?.page || 1;
+  let verifyQuery = typeof saved?.q === "string" ? saved.q : "";
+
+  function changeView(nextStatus, nextPage = 1) {
+    status = nextStatus;
+    page = nextPage;
+    const history = globalThis.history;
+    history?.replaceState({ ...history.state, trackReviews: { status, page, q: verifyQuery } }, "");
+    return refresh();
+  }
+
+  const filterButtons = reviewFilters.map(([key, label]) => h("button", {
+    type: "button", onclick: () => changeView(key),
+  }, label));
+  filters.append(...filterButtons);
+
+  const debouncedSearch = debounce(() => changeView(status, 1), 220);
+  const verifySearchInput = h("input", {
+    type: "search",
+    class: "textbox",
+    value: verifyQuery,
+    placeholder: "Пошук за назвою, виконавцем або аніме…",
+    "aria-label": "Пошук серед верифікацій та голосів",
+    oninput: (e) => {
+      verifyQuery = e.target.value;
+      debouncedSearch();
+    },
+  });
+  const verifySearchWrap = h(
+    "div",
+    { class: "textbox-wrap", style: { margin: "0 16px 8px" }, hidden: true },
+    verifySearchInput,
+    icon("search"),
+  );
+
+  function renderPageInfo(data) {
+    page = data.page;
+    pageInfo.hidden = !data.total;
+    const countLabel = status === "votes" || status === "verified" ? "Треків" : "Скарг";
+    pageInfo.replaceChildren(h("small", { class: "text-2" }, `${countLabel} · ${data.total}`));
+    if (data.pages > 1) {
+      pageInfo.append(
+        h("button", { class: "btn sm", type: "button", disabled: page <= 1,
+          onclick: () => changeView(status, page - 1) }, "Назад"),
+        h("span", { class: "t-caption" }, `${page} / ${data.pages}`),
+        h("button", { class: "btn sm", type: "button", disabled: page >= data.pages,
+          onclick: () => changeView(status, page + 1) }, "Далі"),
+      );
+    }
+  }
 
   const selectTrack = async (id, played = "") => {
     const seq = ++selectionSeq;
@@ -237,7 +298,7 @@ export function createTrackReports(onCount) {
             }) : null,
             externalLink(value, name === "spotify" ? "Новий трек у Spotify" : "Запропонована версія на YouTube"))
         : h("div", null, h("span", { class: "text-2" }, fields[name][0] + " → "), h("strong", null, value))),
-      admin && track.audioFileId && report.changes.youtubeMusic
+      admin && pending && track.audioFileId && report.changes.youtubeMusic
         ? h("small", { class: "text-2" }, "Посилання зміниться, але локальний файл залишиться основним джерелом.") : null,
       admin && pending ? h("div", { class: "req-admin-actions" },
         !report.stale || !patch.length ? action(patch.length ? "Застосувати й верифікувати" : "Опрацьовано",
@@ -245,35 +306,60 @@ export function createTrackReports(onCount) {
         action("Відхилити", () => moderate("reject"), "danger")) : null);
   }
 
-  function renderItem({ track, reports, positive, negative }, admin) {
+  function renderItem({ track, reports, positive = 0, negative = 0 }, admin) {
+    const showVerificationBar = admin && (status === "pending" || status === "votes" || status === "verified");
     return h("article", { class: "card review-item" },
       trackSummary(track),
-      admin ? h("div", { class: "req-links" },
+      showVerificationBar ? h("div", { class: "req-links" },
         h("span", { class: "badge success" }, `Так · ${positive}`),
         h("span", { class: "badge critical" }, `Ні · ${negative}`),
-        track.verified ? null : action("Підтвердити поточну версію", () => verifyTrack(track)),
+        track.verified
+          ? action("Зняти верифікацію", async () => { await unverifyTrack(track); await refresh(); })
+          : action("Підтвердити поточну версію", async () => { await verifyTrack(track); await refresh(); }, "accent"),
         h("button", { type: "button", class: "btn sm", onclick: () => openYtmVersionModal(track, { onUpdated: refresh }) },
           icon("swap", "sm"), "Змінити версію")) : null,
-      reports.map((report) => renderReport(report, track, admin)));
+      (reports || []).map((report) => renderReport(report, track, admin)));
   }
 
   async function refresh() {
     const seq = ++listSeq;
     const admin = store.session.isAdmin;
+    if (!admin) {
+      status = "pending";
+      page = 1;
+    }
+    const isVerificationTab = admin && (status === "votes" || status === "verified");
+    const archive = admin && (status === "approved" || status === "rejected");
+    filters.hidden = !admin;
+    verifySearchWrap.hidden = !isVerificationTab;
+    pageInfo.hidden = true;
+    filterButtons.forEach((button, i) => {
+      button.setAttribute("aria-pressed", String(reviewFilters[i][0] === status));
+    });
     rewardHint.hidden = admin;
     rewardHint.textContent = store.session.user
       ? "Отримайте 1 пелюстку, якщо адміністратор застосує запропоноване вами посилання або виправлення даних треку."
       : "Увійдіть перед надсиланням, щоб отримати 1 пелюстку за схвалене виправлення. Скаргу можна подати й без входу.";
-    title.textContent = admin ? "Потребують перевірки" : "Мої скарги";
+    title.textContent = admin ? "Перевірка треків" : "Мої скарги";
     list.replaceChildren(h("p", { class: "field-hint" }, "Завантаження…"));
     try {
-      const { items } = await apiRequest("/api/track-reviews");
+      let url = "/api/track-reviews";
+      if (isVerificationTab) {
+        const params = new URLSearchParams({ kind: status, page: String(page) });
+        if (verifyQuery.trim()) params.set("q", verifyQuery.trim());
+        url = `/api/admin/track-verifications?${params}`;
+      } else if (archive) {
+        url = `/api/admin/track-reports?status=${status}&page=${page}`;
+      }
+      const data = await apiRequest(url);
       if (seq !== listSeq) return;
-      onCount(admin ? items.length : 0);
+      const { items } = data;
+      if (archive || isVerificationTab) renderPageInfo(data);
+      else onCount(admin ? items.length : 0);
       list.replaceChildren(...items.map((item) => renderItem(item, admin)));
       if (!items.length) {
-        list.append(h("div", { class: "empty" }, icon("shield"),
-          h("p", null, admin ? "Немає треків на перевірку" : "Ви ще не надсилали скарг")));
+        list.append(h("div", { class: "empty" }, icon("verified"),
+          h("p", null, admin ? reviewFilters.find(([key]) => key === status)[2] : "Ви ще не надсилали скарг")));
       }
     } catch (err) {
       if (seq === listSeq) list.replaceChildren(h("p", { class: "req-reason" }, err.message));
@@ -288,6 +374,7 @@ export function createTrackReports(onCount) {
         rewardHint),
       formHost),
     h("section", { class: "card" }, h("div", { class: "card-head" }, title,
-      h("button", { class: "btn sm subtle", type: "button", onclick: refresh }, "Оновити")), list));
+      h("button", { class: "btn sm subtle", type: "button", onclick: refresh }, "Оновити")),
+      filters, verifySearchWrap, pageInfo, list));
   return { grid, selectTrack, refresh };
 }

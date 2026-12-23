@@ -100,6 +100,47 @@ test("review cards link the exact anime, artists and author and show local submi
   assert.ok(time.children[0].tag.includes(local));
 });
 
+test("admin can page through past decisions without changing the queue or seeing moderation actions", async (t) => {
+  setupDom(t);
+  store.session.isAdmin = true;
+  const counts = [];
+  const requests = [];
+  globalThis.fetch = async (url) => {
+    requests.push(url);
+    if (url === "/api/track-reviews") {
+      return Response.json({ items: [{ track, reports: [], positive: 0, negative: 1 }] });
+    }
+    const params = new URL(url, "https://example.test").searchParams;
+    const status = params.get("status");
+    const page = Number(params.get("page"));
+    const report = { status, createdAt: "2026-12-23T15:07:00Z", note: status + page,
+      changes: { title: "New title" }, author: { name: "Гість" } };
+    return Response.json({ items: [{ track, reports: [report] }], page, pages: 2, total: 26 });
+  };
+  const { grid, refresh } = createTrackReports(count => counts.push(count));
+  const button = label => grid.find(el => el.tag === "button" && el.children.some(c => c.tag === label));
+  await refresh();
+  assert.ok(button("Змінити версію"));
+  await button("Опрацьовані").listeners.click();
+  assert.ok(grid.find(el => el.tag === "approved1"));
+  assert.ok(grid.find(el => el.tag === "Скарг · 26"));
+  for (const label of ["Змінити версію", "Підтвердити поточну версію", "Застосувати й верифікувати", "Відхилити"]) {
+    assert.equal(button(label), undefined);
+  }
+  await button("Далі").listeners.click();
+  assert.ok(grid.find(el => el.tag === "approved2"));
+  await button("Відхилені").listeners.click();
+  assert.ok(grid.find(el => el.tag === "rejected1"));
+  assert.equal(requests.at(-1), "/api/admin/track-reports?status=rejected&page=1");
+  assert.deepEqual(counts, [1]);
+  await button("На перевірці").listeners.click();
+  assert.ok(button("Змінити версію"));
+  store.session.isAdmin = false;
+  await refresh();
+  assert.equal(grid.find(el => el.className === "selector-bar review-filters").hidden, true);
+  assert.equal(requests.at(-1), "/api/track-reviews");
+});
+
 test("complaint stays attached to the selected song and shows the listener's status", async (t) => {
   setupDom(t);
   let posted;

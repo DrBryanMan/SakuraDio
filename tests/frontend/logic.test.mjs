@@ -36,8 +36,10 @@ import {
   ARTIST_SORT_OPTIONS,
   buildArtistCatalogItems,
   buildPaginationSequence,
+  collectCatalogAnimeFacets,
   computeAnimeSummaryStats,
   computeArtistPageStats,
+  countActiveAnimeFilters,
   filterAdminAnimes,
   filterAdminArtists,
   filterAdminUnbound,
@@ -1089,6 +1091,118 @@ test("filterAndSortCatalogAnimes filters by type/query and sorts by alpha, date,
   assert.deepEqual(
     filterAndSortCatalogAnimes(animes, { query: "zeta" }).map((x) => x.anime.id),
     ["a1"],
+  );
+});
+
+test("filterAndSortCatalogAnimes supports MAL/Hikka score sorting and metadata facets/filters", () => {
+  const animes = [
+    {
+      id: "s1",
+      title: "Frieren",
+      displayTitle: "Фрірен",
+      mediaType: "tv",
+      status: "finished",
+      season: "fall",
+      year: 2023,
+      score: 9.31,
+      studio: "Madhouse",
+      genres: ["Adventure", "Drama", "Fantasy"],
+      tracks: [{ id: "t1", type: "OP", title: "Yuusha" }],
+    },
+    {
+      id: "s2",
+      title: "Your Name",
+      displayTitle: "Твоє ім'я",
+      mediaType: "movie",
+      status: "finished",
+      season: "summer",
+      year: 2016,
+      score: 8.83,
+      studio: "CoMix Wave Films",
+      genres: ["Drama", "Romance"],
+      tracks: [{ id: "t2", type: "OST", title: "Sparkle" }],
+    },
+    {
+      id: "s3",
+      title: "Ongoing Action",
+      displayTitle: "Екшн онгоінг",
+      mediaType: "tv",
+      status: "ongoing",
+      season: "spring",
+      year: 2025,
+      score: 7.45,
+      studio: "MAPPA",
+      genres: ["Action", "Fantasy"],
+      tracks: [{ id: "t3", type: "OP", title: "Go" }],
+    },
+    {
+      id: "s4",
+      title: "Unrated OVA",
+      displayTitle: "Без рейтингу",
+      mediaType: "ova",
+      status: "announced",
+      season: null,
+      year: null,
+      score: null,
+      studio: "Madhouse",
+      genres: ["Action"],
+      tracks: [{ id: "t4", type: "ED", title: "End" }],
+    },
+  ];
+
+  // Score sort option exists and defaults to desc
+  assert.deepEqual(resolveSortSpec("score", null, ANIME_SORT_OPTIONS), { field: "score", dir: "desc" });
+  assert.deepEqual(
+    filterAndSortCatalogAnimes(animes, { sortBy: "score", sortDir: "desc" }).map((x) => x.anime.id),
+    ["s1", "s2", "s3", "s4"],
+  );
+  // Unrated stays last even in ascending order
+  assert.deepEqual(
+    filterAndSortCatalogAnimes(animes, { sortBy: "score", sortDir: "asc" }).map((x) => x.anime.id),
+    ["s3", "s2", "s1", "s4"],
+  );
+
+  // Facets collection
+  const facets = collectCatalogAnimeFacets(animes);
+  assert.equal(facets.hasScore, true);
+  assert.deepEqual(facets.mediaTypes.map((x) => x.value), ["tv", "movie", "ova"]);
+  assert.deepEqual(facets.statuses.map((x) => x.value), ["finished", "ongoing", "announced"]);
+  assert.deepEqual(facets.seasons.map((x) => x.value), ["spring", "summer", "fall"]);
+  assert.deepEqual(facets.years, [2025, 2023, 2016]);
+  assert.deepEqual(facets.studios.map((x) => x.value), ["CoMix Wave Films", "Madhouse", "MAPPA"]);
+  assert.deepEqual(facets.genres.slice(0, 3).map((x) => x.value), ["Action", "Drama", "Fantasy"]);
+
+  // Active filter count
+  assert.equal(countActiveAnimeFilters({}), 0);
+  assert.equal(
+    countActiveAnimeFilters({ mediaType: "tv", minScore: "8", genres: new Set(["Drama", "Fantasy"]) }),
+    4,
+  );
+
+  // Combined metadata filters
+  assert.deepEqual(
+    filterAndSortCatalogAnimes(animes, { filters: { mediaType: "tv", status: "finished" } }).map((x) => x.anime.id),
+    ["s1"],
+  );
+  assert.deepEqual(
+    filterAndSortCatalogAnimes(animes, { filters: { yearFrom: 2020, yearTo: 2025 } }).map((x) => x.anime.id),
+    ["s3", "s1"],
+  );
+  assert.deepEqual(
+    filterAndSortCatalogAnimes(animes, { filters: { minScore: 8.5 } }).map((x) => x.anime.id),
+    ["s2", "s1"],
+  );
+  assert.deepEqual(
+    filterAndSortCatalogAnimes(animes, { filters: { studio: "madhouse" } }).map((x) => x.anime.id),
+    ["s4", "s1"],
+  );
+  assert.deepEqual(
+    filterAndSortCatalogAnimes(animes, { filters: { genres: new Set(["Drama", "Fantasy"]) } }).map((x) => x.anime.id),
+    ["s1"],
+  );
+  assert.deepEqual(
+    filterAndSortCatalogAnimes(animes, { filters: { season: "summer" } }).map((x) => x.anime.id),
+    ["s2"],
   );
 });
 

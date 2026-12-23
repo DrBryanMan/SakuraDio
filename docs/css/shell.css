@@ -1625,11 +1625,16 @@
 .fp-more-customize {
   color: var(--text-2);
 }
+.btn.track-verified,
 .btn.track-verified:disabled {
   --_bg: color-mix(in oklch, var(--success) 14%, transparent);
-  color: color-mix(in oklch, var(--success) 82%, var(--text-1));
+  color: color-mix(in oklch, var(--success) 84%, var(--text-1));
   border-color: color-mix(in oklch, var(--success) 26%, transparent);
   opacity: 0.92;
+}
+.btn.track-verified:hover:not(:disabled) {
+  --_bg: color-mix(in oklch, var(--success) 22%, transparent);
+  opacity: 1;
 }
 .fp-admin-extra {
   display: flex;

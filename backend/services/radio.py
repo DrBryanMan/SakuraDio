@@ -2082,14 +2082,16 @@ class RadioEngine:
         for uid in session.info.pop("refunds", ()):
             await self.send_to_user(uid, {"type": "rewards_changed"})
 
-    async def on_track_verified(self, track_id: str, version: str) -> None:
+    async def on_track_verified(self, track_id: str, version: str | None) -> None:
         """Refresh the badge without reloading the playable pool or restarting audio."""
         async with self._lock:
             self.invalidate_catalog(rebuild_pool=False, track_ids=[track_id])
             current = self.current
-            if (current and current["id"] == track_id and current.get("reviewVersion") == version
-                    and not current.get("alternatePlayback")):
-                current["verified"] = True
+            if current and current["id"] == track_id and not current.get("alternatePlayback"):
+                if version is None:
+                    current["verified"] = False
+                elif current.get("reviewVersion") == version:
+                    current["verified"] = True
         await self.broadcast_state()
 
     async def on_catalog_changed(self, reason: str = "", *, track_ids=(), artist_ids=()) -> None:

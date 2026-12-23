@@ -144,8 +144,7 @@ def _report_author(reporter: str, username: str | None, guest_nick: str | None) 
     return {"name": name, "username": None}
 
 
-async def list_reviews(session: AsyncSession, actor: str) -> list[dict]:
-    admin = actor.startswith("admin:")
+def _report_query():
     # Split the stored key on the report side so the joined primary keys stay indexed.
     reporter = TrackReport.reporter
     user_id = case(
@@ -153,25 +152,126 @@ async def list_reviews(session: AsyncSession, actor: str) -> list[dict]:
         (reporter.startswith("admin:"), func.substr(reporter, len("admin:") + 1)),
     )
     client_id = case((reporter.startswith("guest:"), func.substr(reporter, len("guest:") + 1)))
-    reports = (
+    return (
         select(TrackReport, RewardLedger.id.is_not(None), User.username, GuestProfile.current_nick)
         .outerjoin(RewardLedger, RewardLedger.operation == CORRECTION_OPERATION + TrackReport.id)
         .outerjoin(User, User.id == user_id)
         .outerjoin(GuestClientId, GuestClientId.client_id == client_id)
         .outerjoin(GuestProfile, GuestProfile.id == GuestClientId.guest_id)
-        .order_by(TrackReport.created_at.desc())
+        .order_by(TrackReport.created_at.desc(), TrackReport.id.desc())
     )
+
+
+async def list_reviews(session: AsyncSession, actor: str) -> list[dict]:
+    admin = actor.startswith("admin:")
+    reports = _report_query()
     if admin:
         reports = reports.where(TrackReport.status == "pending")
     else:
         reports = reports.where(TrackReport.reporter == actor).limit(50)
+    return await _review_items(session, reports, include_votes=admin)
+
+
+async def admin_report_history(session: AsyncSession, status: str, page: int) -> dict:
+    page_size = 25
+    condition = TrackReport.status == status
+    total = await session.scalar(select(func.count()).select_from(TrackReport).where(condition))
+    pages = max(1, (total + page_size - 1) // page_size)
+    page = min(page, pages)
+    reports = _report_query().where(condition).offset((page - 1) * page_size).limit(page_size)
+    items = await _review_items(session, reports, history=True)
+    return {"items": items, "total": total, "page": page, "pages": pages}
+
+
+async def admin_verifications(session: AsyncSession, kind: str, page: int, q: str = "") -> dict:
+    page_size = 25
+    needle = q.strip().lower()
+
+    vote_rows = await session.execute(
+        select(Vote.track_id, Vote.version, Vote.correct, func.count())
+        .group_by(Vote.track_id, Vote.version, Vote.correct)
+    )
+    vote_counts: dict[tuple[str, str, bool], int] = {}
+    voted_track_ids: set[str] = set()
+    for tid, ver, correct, cnt in vote_rows:
+        vote_counts[(tid, ver, bool(correct))] = int(cnt)
+        voted_track_ids.add(tid)
+
+    if kind == "verified":
+        query = select(Track).where(Track.verified_version.is_not(None))
+    else:
+        if not voted_track_ids:
+            return {"items": [], "total": 0, "page": 1, "pages": 1}
+        query = select(Track).where(Track.id.in_(voted_track_ids))
+
+    tracks = await session.scalars(
+        query.options(
+            selectinload(Track.anime),
+            selectinload(Track.release),
+            selectinload(Track.audio_file),
+            selectinload(Track.artist_links).selectinload(TrackArtist.artist),
+        )
+    )
+
+    matched = []
+    for track in tracks:
+        if track.is_banned and not track.ban_visible:
+            continue
+        data = serialize_track(track)
+        ver = data["reviewVersion"]
+        positive = vote_counts.get((track.id, ver, True), 0)
+        negative = vote_counts.get((track.id, ver, False), 0)
+        if kind == "verified":
+            if not data["verified"]:
+                continue
+        else:
+            if positive + negative == 0:
+                continue
+        if needle:
+            haystack = " ".join(
+                filter(
+                    None,
+                    [
+                        data.get("title"),
+                        data.get("artistDisplay"),
+                        data.get("animeTitle"),
+                        data.get("animeOriginalTitle"),
+                        data.get("releaseTitle"),
+                    ],
+                )
+            ).lower()
+            if needle not in haystack:
+                continue
+        matched.append(
+            {
+                "track": data,
+                "reports": [],
+                "positive": positive,
+                "negative": negative,
+                "totalVotes": positive + negative,
+            }
+        )
+
+    if kind == "verified":
+        matched.sort(key=lambda it: (it["track"].get("animeTitle") or "", it["track"].get("title") or ""))
+    else:
+        matched.sort(key=lambda it: (-it["totalVotes"], -it["negative"], it["track"].get("title") or ""))
+
+    total = len(matched)
+    pages = max(1, (total + page_size - 1) // page_size)
+    page = min(page, pages)
+    start = (page - 1) * page_size
+    return {"items": matched[start : start + page_size], "total": total, "page": page, "pages": pages}
+
+
+async def _review_items(session: AsyncSession, reports, *, include_votes=False, history=False) -> list[dict]:
     grouped = {}
     for report, rewarded, username, nick in await session.execute(reports):
         author = _report_author(report.reporter, username, nick)
         grouped.setdefault(report.track_id, []).append((report, rewarded, author))
 
     counts = {}
-    if admin:
+    if include_votes:
         # Don't hydrate every previously disputed recording on every moderation visit.
         totals = (
             select(Vote.track_id, Vote.version, Vote.correct, func.count())
@@ -194,7 +294,7 @@ async def list_reviews(session: AsyncSession, actor: str) -> list[dict]:
     items = []
     for tid, rows in grouped.items():
         track = by_id.get(tid)
-        if not track or (track.is_banned and not track.ban_visible):
+        if not track or (not history and track.is_banned and not track.ban_visible):
             continue
         data = serialize_track(track)
         version = data["reviewVersion"]
@@ -208,10 +308,10 @@ async def list_reviews(session: AsyncSession, actor: str) -> list[dict]:
              "author": author, "rewarded": rewarded}
             for row, rewarded, author in rows
         ]}
-        if admin:
+        if include_votes:
             item.update(positive=counts.get((tid, version, True), 0), negative=negative)
         items.append(item)
-    if admin:
+    if include_votes:
         items.sort(key=lambda item: item["negative"], reverse=True)
     return items
 

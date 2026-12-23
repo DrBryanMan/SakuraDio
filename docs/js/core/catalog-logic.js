@@ -39,6 +39,7 @@ export function getTrackAnimeOriginalTitle(track, lang = "en") {
 export const ANIME_SORT_OPTIONS = Object.freeze([
   { id: "alpha", label: "За укр. назвою", icon: "sortAlpha", defaultDir: "asc" },
   { id: "alphaOrig", label: "За ориг. назвою", icon: "sortAlpha", defaultDir: "asc" },
+  { id: "score", label: "За рейтингом (MAL / Hikka)", icon: "trophy", defaultDir: "desc" },
   { id: "created", label: "За датою додавання", icon: "calendar", defaultDir: "desc" },
   { id: "tracks", label: "За кількістю треків", icon: "music", defaultDir: "desc" },
   { id: "popular", label: "За популярністю", icon: "star", defaultDir: "desc" },
@@ -749,6 +750,108 @@ export function normalizeYtmArtistsInput(rawArtist, catalogArtists = []) {
   return out.join(", ");
 }
 
+const ANIME_MEDIA_TYPE_ORDER = ["tv", "movie", "ova", "ona", "special", "tv_short", "music"];
+const ANIME_STATUS_ORDER = ["finished", "ongoing", "announced"];
+const ANIME_SEASON_ORDER = ["winter", "spring", "summer", "fall"];
+
+/**
+ * Collect available metadata facets from catalog animes for filter controls.
+ */
+export function collectCatalogAnimeFacets(animes) {
+  const mediaCounts = new Map();
+  const statusCounts = new Map();
+  const seasonCounts = new Map();
+  const yearSet = new Set();
+  const studioCounts = new Map();
+  const genreCounts = new Map();
+  let hasScore = false;
+
+  for (const anime of animes || []) {
+    if (!anime) continue;
+    const mt = String(anime.mediaType || "").trim().toLowerCase();
+    if (mt) mediaCounts.set(mt, (mediaCounts.get(mt) || 0) + 1);
+
+    const st = String(anime.status || "").trim().toLowerCase();
+    if (st) statusCounts.set(st, (statusCounts.get(st) || 0) + 1);
+
+    const se = String(anime.season || "").trim().toLowerCase();
+    if (se) seasonCounts.set(se, (seasonCounts.get(se) || 0) + 1);
+
+    const yr = Number(anime.year);
+    if (Number.isInteger(yr) && yr > 1900 && yr < 2200) yearSet.add(yr);
+
+    const sc = Number(anime.score);
+    if (Number.isFinite(sc) && sc > 0) hasScore = true;
+
+    const studio = String(anime.studio || "").trim();
+    if (studio) studioCounts.set(studio, (studioCounts.get(studio) || 0) + 1);
+
+    if (Array.isArray(anime.genres)) {
+      const seenInAnime = new Set();
+      for (const rawGenre of anime.genres) {
+        const g = String(rawGenre || "").trim();
+        if (!g) continue;
+        const key = g.toLowerCase();
+        if (seenInAnime.has(key)) continue;
+        seenInAnime.add(key);
+        const existing = genreCounts.get(key);
+        if (existing) existing.count += 1;
+        else genreCounts.set(key, { value: g, count: 1 });
+      }
+    }
+  }
+
+  const orderRank = (orderList, value) => {
+    const idx = orderList.indexOf(value);
+    return idx === -1 ? orderList.length : idx;
+  };
+
+  const mediaTypes = Array.from(mediaCounts.entries())
+    .sort(([a], [b]) => orderRank(ANIME_MEDIA_TYPE_ORDER, a) - orderRank(ANIME_MEDIA_TYPE_ORDER, b) || compareUk(a, b))
+    .map(([value, count]) => ({ value, label: formatMediaTypeLabel(value) || value.toUpperCase(), count }));
+
+  const statuses = Array.from(statusCounts.entries())
+    .sort(([a], [b]) => orderRank(ANIME_STATUS_ORDER, a) - orderRank(ANIME_STATUS_ORDER, b) || compareUk(a, b))
+    .map(([value, count]) => ({ value, label: formatAnimeStatusLabel(value) || value, count }));
+
+  const seasons = Array.from(seasonCounts.entries())
+    .sort(([a], [b]) => orderRank(ANIME_SEASON_ORDER, a) - orderRank(ANIME_SEASON_ORDER, b) || compareUk(a, b))
+    .map(([value, count]) => ({ value, label: formatAnimeSeasonLabel(value, null) || value, count }));
+
+  const years = Array.from(yearSet).sort((a, b) => b - a);
+
+  const studios = Array.from(studioCounts.entries())
+    .sort(([a], [b]) => compareUk(a, b))
+    .map(([value, count]) => ({ value, count }));
+
+  const genres = Array.from(genreCounts.values())
+    .sort((a, b) => b.count - a.count || compareUk(a.value, b.value));
+
+  return { mediaTypes, statuses, seasons, years, studios, genres, hasScore };
+}
+
+/**
+ * Count active metadata filter criteria for the /catalog Animes filter panel badge.
+ */
+export function countActiveAnimeFilters(filters) {
+  if (!filters || typeof filters !== "object") return 0;
+  let count = 0;
+  if (String(filters.mediaType || "").trim()) count += 1;
+  if (String(filters.status || "").trim()) count += 1;
+  if (String(filters.season || "").trim()) count += 1;
+  if (Number.isFinite(Number(filters.yearFrom)) && Number(filters.yearFrom) > 0) count += 1;
+  if (Number.isFinite(Number(filters.yearTo)) && Number(filters.yearTo) > 0) count += 1;
+  if (Number.isFinite(Number(filters.minScore)) && Number(filters.minScore) > 0) count += 1;
+  if (String(filters.studio || "").trim()) count += 1;
+  const genreCount = filters.genres instanceof Set
+    ? filters.genres.size
+    : Array.isArray(filters.genres)
+    ? filters.genres.filter(Boolean).length
+    : 0;
+  count += genreCount;
+  return count;
+}
+
 /**
  * Filter and sort anime titles for the /catalog Animes tab.
  */
@@ -763,6 +866,7 @@ export function filterAndSortCatalogAnimes(
     trackRequestCounts = {},
     franchiseIds = null,
     useFranchiseOrder = false,
+    filters = null,
   } = {},
 ) {
   const normFilter = normalizeQuery(query);
@@ -773,6 +877,23 @@ export function filterAndSortCatalogAnimes(
     ? new Map(franchiseIds.map((id, idx) => [id, idx]))
     : null;
 
+  const fMedia = String(filters?.mediaType || "").trim().toLowerCase();
+  const fStatus = String(filters?.status || "").trim().toLowerCase();
+  const fSeason = String(filters?.season || "").trim().toLowerCase();
+  const fYearFromRaw = Number(filters?.yearFrom);
+  const fYearFrom = Number.isFinite(fYearFromRaw) && fYearFromRaw > 0 ? fYearFromRaw : null;
+  const fYearToRaw = Number(filters?.yearTo);
+  const fYearTo = Number.isFinite(fYearToRaw) && fYearToRaw > 0 ? fYearToRaw : null;
+  const fMinScoreRaw = Number(filters?.minScore);
+  const fMinScore = Number.isFinite(fMinScoreRaw) && fMinScoreRaw > 0 ? fMinScoreRaw : null;
+  const fStudio = normalizeQuery(filters?.studio);
+  const rawGenres = filters?.genres instanceof Set
+    ? Array.from(filters.genres)
+    : Array.isArray(filters?.genres)
+    ? filters.genres
+    : [];
+  const fGenres = rawGenres.map((g) => String(g || "").trim().toLowerCase()).filter(Boolean);
+
   const items = [];
   for (const anime of animes || []) {
     if (!anime) continue;
@@ -781,6 +902,27 @@ export function filterAndSortCatalogAnimes(
       filterType === "ALL" ? true : tr.type === filterType,
     );
     if (filterType !== "ALL" && filteredTracks.length === 0) continue;
+
+    if (fMedia && String(anime.mediaType || "").trim().toLowerCase() !== fMedia) continue;
+    if (fStatus && String(anime.status || "").trim().toLowerCase() !== fStatus) continue;
+    if (fSeason && String(anime.season || "").trim().toLowerCase() !== fSeason) continue;
+    if (fYearFrom !== null || fYearTo !== null) {
+      const yr = Number(anime.year);
+      if (!Number.isFinite(yr) || yr <= 0) continue;
+      if (fYearFrom !== null && yr < fYearFrom) continue;
+      if (fYearTo !== null && yr > fYearTo) continue;
+    }
+    const scoreVal = Number(anime.score);
+    const score = Number.isFinite(scoreVal) && scoreVal > 0 ? scoreVal : null;
+    if (fMinScore !== null && (score === null || score < fMinScore)) continue;
+    if (fStudio && normalizeQuery(anime.studio) !== fStudio) continue;
+    if (fGenres.length) {
+      const animeGenres = new Set(
+        (Array.isArray(anime.genres) ? anime.genres : []).map((g) => String(g || "").trim().toLowerCase()),
+      );
+      if (!fGenres.every((g) => animeGenres.has(g))) continue;
+    }
+
     if (normFilter) {
       const matched =
         normalizeQuery(anime.titleUa).includes(normFilter) ||
@@ -797,6 +939,7 @@ export function filterAndSortCatalogAnimes(
       anime,
       filteredTracks,
       totalRequests,
+      score,
       createdAtMs: parseTimestampMs(anime.createdAt),
     });
   }
@@ -813,6 +956,13 @@ export function filterAndSortCatalogAnimes(
 
   items.sort((a, b) => {
     switch (field) {
+      case "score": {
+        const hasA = a.score !== null;
+        const hasB = b.score !== null;
+        if (hasA !== hasB) return hasA ? -1 : 1;
+        const diff = (a.score ?? 0) - (b.score ?? 0);
+        return (diff !== 0 ? diff * sign : 0) || compareUk(labelOf(a), labelOf(b));
+      }
       case "created": {
         const hasA = a.createdAtMs > 0;
         const hasB = b.createdAtMs > 0;
