@@ -1695,7 +1695,7 @@ export function mountSettingsView(container) {
             signedUser ? h(
               "div",
               { class: "setting" },
-              tierIcon("sakura", "sm"),
+              tierIcon("petal", "sm"),
               h(
                 "div",
                 { class: "setting-text" },

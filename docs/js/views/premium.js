@@ -232,7 +232,7 @@ export function mountPremiumView(container) {
       children.push(h("div", { class: "premium-invite-count" }, `Запрошено: ${referralTotal}`));
       children.push(h("ul", { class: "premium-invite-list" }, ...referralItems.map((item) => h("li", { class: "premium-invite-row" },
         h("button", { class: "premium-invite-user", type: "button", onclick: () => navigate(profileRoute(item.username)) }, h("span", { class: "premium-invite-avatar", "aria-hidden": "true" }, item.username.slice(0, 1).toUpperCase()), h("span", { class: "truncate" }, item.username)),
-        h("span", { class: `premium-invite-status${item.rewarded ? " is-rewarded" : ""}` }, item.rewarded ? [tierIcon("sakura", "sm"), " Нараховано"] : "Очікується"),
+        h("span", { class: `premium-invite-status${item.rewarded ? " is-rewarded" : ""}` }, item.rewarded ? [tierIcon("petal", "sm"), " Нараховано"] : "Очікується"),
       ))));
       if (referralHasMore || referralState === "error") children.push(h("button", { type: "button", class: "btn sm", disabled: referralState === "loading", onclick: () => loadReferrals(true) }, referralState === "loading" ? "Завантаження…" : referralState === "error" ? "Спробувати ще раз" : "Показати ще"));
     }
@@ -327,7 +327,7 @@ export function mountPremiumView(container) {
       ))),
       h("div", { class: "premium-details-grid" },
         h("article", { class: "card premium-panel premium-petals" },
-          h("div", { class: "premium-panel-heading" }, h("span", { class: "premium-panel-icon", "aria-hidden": "true" }, tierIcon("sakura", "lg")), h("div", null, h("span", { class: "premium-kicker" }, "ВАША ВИНАГОРОДА"), h("h2", null, "Пелюстки"))),
+          h("div", { class: "premium-panel-heading" }, h("span", { class: "premium-panel-icon", "aria-hidden": "true" }, tierIcon("petal", "lg")), h("div", null, h("span", { class: "premium-kicker" }, "ВАША ВИНАГОРОДА"), h("h2", null, "Пелюстки"))),
           h("p", null, "Використовуйте пелюстки, щоб підтримати улюблений трек: одна пелюстка додає +99 до ваги голосу."),
           h("div", { class: "premium-balance" }, h("span", null, "Ваш баланс"), h("strong", null, user ? String(user.blossomBalance ?? 0) : "—")),
           h("div", { class: "premium-exchange" }, h("strong", null, "10 пелюсток → 7 днів Blossom"), h("p", null, actualTier ? `Продовжіть свій рівень ${actualTier.name} на 7 днів.` : "Отримайте Blossom Sakura на 7 днів."), exchange, user && Number(user.blossomBalance || 0) < 10 ? h("small", null, "Для обміну потрібно щонайменше 10 пелюсток.") : null),
@@ -348,7 +348,7 @@ export function mountPremiumView(container) {
         h("div", { class: "premium-referral-copy" }, h("span", { class: "premium-kicker" }, "МУЗИКА ОБ’ЄДНУЄ"), h("h2", null, "Запросіть друзів"),
           h("p", null, "Поділіться посиланням. Коли друг зареєструється та його перший замовлений трек пролунає в етері, ви обоє отримаєте по 10 пелюсток.")),
         h("div", { class: "premium-referral-action" },
-          h("span", { class: "premium-referral-reward" }, tierIcon("sakura", "sm"), "+10 кожному"),
+          h("span", { class: "premium-referral-reward" }, tierIcon("petal", "sm"), "+10 кожному"),
           referral ? h("div", { class: "premium-form" }, referralInput, copyReferral)
             : user ? h("div", { class: "premium-referral-missing" }, h("p", null, "Не вдалося отримати персональне посилання."), h("button", { class: "btn", type: "button", onclick: async () => { await fetchSession(); if (!store.session.user?.referralCode) showToast("Посилання поки недоступне. Перевірте підключення до сервера.", "err"); } }, "Спробувати ще раз"))
               : h("button", { class: "btn accent", type: "button", onclick: () => openAuthDialog({ initialTab: "login" }) }, "Увійти, щоб запросити")),

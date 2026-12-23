@@ -72,7 +72,7 @@ export async function chooseQueueVote(track, { support = false } = {}) {
       footer: [
         h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, "Скасувати"),
         h("button", { type: "button", class: "btn", onclick: () => choose(false) }, "Звичайний голос"),
-        h("button", { type: "button", class: "btn accent", onclick: () => choose(true) }, tierIcon("sakura", "sm"), "Голос із пелюсткою"),
+        h("button", { type: "button", class: "btn accent", onclick: () => choose(true) }, tierIcon("petal", "sm"), "Голос із пелюсткою"),
       ],
       onClose: () => {
         orderDialogBusy = false;
@@ -180,7 +180,7 @@ export async function openOrderDialog(track) {
           "label",
           { class: "choice-item" },
           blossomInput,
-          tierIcon("sakura", "sm"),
+          tierIcon("petal", "sm"),
           h("span", null, `Підсилити пелюсткою (+99). Баланс: ${signedInUser.blossomBalance || 0}`),
         )
       : null;

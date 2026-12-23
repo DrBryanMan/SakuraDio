@@ -133,6 +133,7 @@ async def admin_grant_premium(user_id: str, body: AdminPremiumRequest, session: 
         raise HTTPException(status_code=404, detail="Користувача не знайдено")
     await grant_premium(session, user, body.tier.lower(), body.days)
     await session.commit()
+    await radio_engine.send_to_user(user.id, {"type": "rewards_changed"})
     return {"ok": True, "user": {"id": user.id, "username": user.username, **premium_payload(user)}}
 
 
@@ -144,11 +145,14 @@ async def admin_revoke_premium(user_id: str, session: AsyncSession = Depends(get
     user.premium_tier, user.premium_expires_at = None, None
     await add_ledger(session, user, "admin_premium_revoke", note="Premium відкликано")
     await session.commit()
+    await radio_engine.send_to_user(user.id, {"type": "rewards_changed"})
     return {"ok": True}
 
 
 @router.post("/admin/rewards/users/{user_id}/blossom")
 async def admin_adjust_blossom(user_id: str, body: AdminBlossomRequest, session: AsyncSession = Depends(get_session)) -> dict:
+    if body.amount == 0:
+        raise HTTPException(status_code=400, detail="Вкажіть ненульову кількість пелюсток")
     user = await session.get(User, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="Користувача не знайдено")
@@ -156,6 +160,7 @@ async def admin_adjust_blossom(user_id: str, body: AdminBlossomRequest, session:
         raise HTTPException(status_code=400, detail="Недостатньо пелюсток на балансі")
     await add_ledger(session, user, "admin_blossom", blossom_delta=body.amount, note=body.reason)
     await session.commit()
+    await radio_engine.send_to_user(user.id, {"type": "rewards_changed"})
     return {"ok": True, "blossomBalance": user.blossom_balance}
 
 
@@ -1895,6 +1900,8 @@ async def admin_grant_achievement(
         tier=body.tier,
     )
     await session.commit()
+    if res.get("petalsAwarded", 0) > 0:
+        await radio_engine.send_to_user(body.userId, {"type": "rewards_changed"})
     return {"ok": True, **res}
 
 
@@ -2286,6 +2293,50 @@ async def admin_export_catalog_sync(session: AsyncSession = Depends(get_session)
     )
 
 
+async def _read_sync_json_body(request: Request) -> dict[str, Any]:
+    raw_body = await request.body()
+    payload_enc = (request.headers.get("x-payload-encoding") or "").strip().lower()
+    content_enc = (request.headers.get("content-encoding") or "").strip().lower()
+    try:
+        if "gzip" in payload_enc or "gzip" in content_enc:
+            raw_body = await asyncio.to_thread(gzip.decompress, raw_body)
+        body = await asyncio.to_thread(json.loads, raw_body.decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Некоректне тіло запиту синхронізації: {exc}") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Очікується JSON-об'єкт")
+    return body
+
+
+@router.get("/admin/sync/manifest")
+async def admin_sync_manifest(session: AsyncSession = Depends(get_session)) -> dict:
+    from backend.services.backups import build_catalog_sync_manifest
+
+    return await build_catalog_sync_manifest(session)
+
+
+@router.post("/admin/sync/export-delta")
+async def admin_sync_export_delta(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    from backend.services.backups import export_catalog_delta_payload
+
+    body = await _read_sync_json_body(request)
+    manifest = body.get("manifest")
+    if not isinstance(manifest, dict):
+        raise HTTPException(status_code=400, detail="Очікується об'єкт manifest")
+    return await export_catalog_delta_payload(
+        session,
+        manifest,
+        apply_ytm=bool(body.get("applyYtm", True)),
+        apply_mood=bool(body.get("applyMood", True)),
+        apply_verified=bool(body.get("applyVerified", True)),
+        apply_verification=bool(body.get("applyVerification", True)),
+        create_missing=bool(body.get("createMissing", False)),
+    )
+
+
 @router.post("/admin/sync/import-catalog")
 async def admin_import_catalog_sync(
     request: Request,
@@ -2293,16 +2344,7 @@ async def admin_import_catalog_sync(
 ) -> dict:
     from backend.services.backups import import_catalog_sync_payload
 
-    raw_body = await request.body()
-    content_enc = (request.headers.get("content-encoding") or "").strip().lower()
-    try:
-        if "gzip" in content_enc:
-            raw_body = await asyncio.to_thread(gzip.decompress, raw_body)
-        body = await asyncio.to_thread(json.loads, raw_body.decode("utf-8"))
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Некоректне тіло запиту синхронізації: {exc}") from exc
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail="Очікується JSON-об'єкт")
+    body = await _read_sync_json_body(request)
 
     data = body.get("data")
     dry_run = bool(body.get("dryRun", True))

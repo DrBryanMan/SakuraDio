@@ -2551,6 +2551,16 @@
 .req-admin-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
 .review-list { padding: 0 14px 14px; }
 .review-summary { display: flex; gap: 12px; align-items: flex-start; overflow-wrap: anywhere; }
+.review-summary :is(.artist-link, .anime-link), .review-author .user-mention-link {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, currentColor 50%, transparent);
+}
+.review-summary :is(.artist-link, .anime-link):hover, .review-author .user-mention-link:hover {
+  text-decoration-color: currentColor;
+}
+.review-report time { white-space: nowrap; }
 .review-item, .review-report, .review-details[open] {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -5009,11 +5019,145 @@
 .profile-blossom-copy h2 { margin: 0 0 4px; font-size: 1rem; }
 .profile-blossom-copy p { margin: 0; color: var(--text-2); font-size: .85rem; }
 .profile-blossom-copy .btn { margin-top: 10px; }
+.profile-blossom-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.profile-blossom-actions .btn { margin-top: 0; }
 .referral-link { display: flex; flex-wrap: wrap; gap: 8px; }
 .referral-link .textbox { flex: 1 1 220px; min-width: 0; }
 .profile-blossom-balance { display: grid; text-align: right; color: var(--text-2); font-size: .75rem; }
 .profile-blossom-balance strong { color: var(--accent-text); font-size: 1.65rem; line-height: 1.1; }
 @media (width < 760px) { .profile-rewards-grid { grid-template-columns: minmax(0, 1fr); } }
+
+.profile-petals-history-card {
+  display: grid;
+  gap: 14px;
+  padding: 18px 20px;
+}
+.petal-tx-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.petal-tx-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.petal-tx-heading h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 1rem;
+}
+.petal-tx-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.petal-tx-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.petal-tx-controls .segmented .count {
+  margin-left: 6px;
+  opacity: .72;
+  font-size: .78em;
+}
+.petal-tx-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.petal-tx-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2, color-mix(in srgb, var(--surface) 72%, var(--bg)));
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+.petal-tx-ico {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--accent-subtle-strong);
+  color: var(--accent-text);
+}
+.petal-tx-ico.is-earn {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+  color: var(--ok);
+}
+.petal-tx-ico.is-spend {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent-text);
+}
+.petal-tx-ico.is-refund {
+  background: color-mix(in srgb, var(--info, var(--accent)) 14%, transparent);
+  color: var(--info, var(--accent-text));
+}
+.petal-tx-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.petal-tx-title {
+  font-size: .9rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.petal-tx-detail {
+  font-size: .8rem;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.petal-tx-right {
+  flex: none;
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+}
+.petal-tx-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 700;
+  font-size: .9rem;
+  line-height: 1.1;
+}
+.petal-tx-delta.is-pos { color: var(--ok); }
+.petal-tx-delta.is-neg { color: var(--err); }
+.petal-tx-time {
+  font-size: .74rem;
+  color: var(--text-2);
+}
+.petal-tx-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 10px;
+}
+.petal-tx-empty {
+  padding: 20px 12px;
+}
+@media (width < 560px) {
+  .petal-tx-row { padding: 9px 10px; gap: 10px; }
+  .petal-tx-detail { white-space: normal; }
+}
 .profile-overview-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

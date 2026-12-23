@@ -221,16 +221,20 @@ async def test_remote_pull_and_push_endpoints(test_env, monkeypatch):
             import gzip as _gzip
             import json as _json
             body_obj = json
+            hdrs = headers or {}
             if body_obj is None and content is not None:
-                raw = _gzip.decompress(content) if (headers or {}).get("Content-Encoding") == "gzip" else content
+                is_gz = "gzip" in (hdrs.get("X-Payload-Encoding") or hdrs.get("Content-Encoding") or "").lower()
+                raw = _gzip.decompress(content) if is_gz else content
                 body_obj = _json.loads(raw.decode("utf-8"))
             captured_calls.append(("POST", url, body_obj))
-            assert headers and headers["Authorization"] == "Bearer tok_remote"
+            assert hdrs and hdrs["Authorization"] == "Bearer tok_remote"
+            if url.endswith("/export-delta"):
+                return FakeResp(404, {"detail": "Not found"})
             return FakeResp(
                 200,
                 {
                     "ok": True,
-                    "dryRun": body_obj["dryRun"],
+                    "dryRun": bool(body_obj.get("dryRun", True)),
                     "matched": 1,
                     "unmatched": 0,
                     "ytmChanged": 1,
@@ -263,9 +267,11 @@ async def test_remote_pull_and_push_endpoints(test_env, monkeypatch):
     assert r_push.status_code == 200
     assert r_push.json()["direction"] == "push"
     assert r_push.json()["dryRun"] is True
-    assert captured_calls[0][0] == "GET"
-    assert captured_calls[1][0] == "POST"
-    assert captured_calls[1][2]["data"]["tracks"][0]["ytmVideoId"] == "newVid00002"
+    assert r_push.json()["syncMode"] == "full"
+    assert any(m == "GET" and u.endswith("/export-catalog") for m, u, _ in captured_calls)
+    push_posts = [b for m, u, b in captured_calls if m == "POST" and u.endswith("/import-catalog")]
+    assert len(push_posts) == 1
+    assert push_posts[0]["data"]["tracks"][0]["ytmVideoId"] == "newVid00002"
 
 
 @pytest.mark.asyncio
@@ -570,4 +576,155 @@ async def test_remote_sync_start_and_status_job(test_env, monkeypatch):
     assert status_data["state"] == "done"
     assert status_data["percent"] == 100
     assert status_data["result"]["verificationChanged"] == 2
+
+
+@pytest.mark.asyncio
+async def test_catalog_delta_sync_manifest_push_and_pull(test_env, monkeypatch):
+    import gzip
+    import json
+    from backend.db.models import Anime, Track
+    from backend.services import backups as backups_svc
+
+    client = test_env["client"]
+    sf = test_env["session_factory"]
+    login = await client.post("/api/auth/login", json={"password": "secret123"})
+    headers = {"X-CSRF-Token": login.json()["csrfToken"]}
+
+    async with sf() as s:
+        anime = Anime(title="Delta Sync Anime", mal_id=66611)
+        s.add(anime)
+        await s.flush()
+        tracks = [
+            Track(id="tr_d1", anime_id=anime.id, title="Track One", type="OP", ytm_video_id="vidD0000001", ytm_status="resolved"),
+            Track(id="tr_d2", anime_id=anime.id, title="Track Two", type="ED", ytm_video_id="vidD0000002", ytm_status="resolved"),
+            Track(id="tr_d3", anime_id=anime.id, title="Track Three", type="OST", ytm_video_id="vidD0000003", ytm_status="resolved"),
+        ]
+        s.add_all(tracks)
+        await s.commit()
+
+    # 1. Fetch manifest via HTTP endpoint
+    r_man = await client.get("/api/admin/sync/manifest", headers=headers)
+    assert r_man.status_code == 200
+    manifest = r_man.json()
+    assert manifest["format"] == backups_svc.MANIFEST_FORMAT
+    assert manifest["trackCount"] == 3
+    assert set(manifest["tracksById"].keys()) == {"tr_d1", "tr_d2", "tr_d3"}
+
+    # 2. Simulate 1 changed track in target manifest -> export-delta returns ONLY that 1 track
+    modified_manifest = json.loads(json.dumps(manifest))
+    modified_manifest["tracksById"]["tr_d2"] = backups_svc._pack_track_state(
+        "oldVid99999", None, "resolved", None, None, None, False, False
+    )
+    gz_req = gzip.compress(
+        json.dumps(
+            {
+                "manifest": modified_manifest,
+                "applyYtm": True,
+                "applyMood": True,
+                "applyVerified": False,
+                "applyVerification": True,
+                "createMissing": False,
+            }
+        ).encode("utf-8")
+    )
+    r_delta = await client.post(
+        "/api/admin/sync/export-delta",
+        content=gz_req,
+        headers={**headers, "Content-Type": "application/octet-stream", "X-Payload-Encoding": "gzip"},
+    )
+    assert r_delta.status_code == 200, r_delta.text
+    delta = r_delta.json()
+    assert delta["unchangedMatched"] == 2
+    assert delta["hasChanges"] is True
+    assert [t["id"] for t in delta["data"]["tracks"]] == ["tr_d2"]
+
+    # 3. Push when remote manifest matches identically -> ZERO POST /import-catalog calls!
+    import_posts: list[dict] = []
+
+    class FakeResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+            self.content = json.dumps(payload).encode("utf-8")
+
+        def json(self):
+            return self._payload
+
+    class DeltaClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, headers=None):
+            if url.endswith("/manifest"):
+                return FakeResp(200, current_remote_manifest)
+            return FakeResp(404, {"detail": "nope"})
+
+        async def post(self, url, headers=None, json=None, content=None):
+            hdrs = headers or {}
+            if url.endswith("/export-delta"):
+                return FakeResp(200, delta)
+            if url.endswith("/import-catalog"):
+                assert hdrs.get("X-Payload-Encoding") == "gzip"
+                assert hdrs.get("Content-Type") == "application/octet-stream"
+                payload_obj = json if json is not None else __import__("json").loads(gzip.decompress(content).decode("utf-8"))
+                import_posts.append(payload_obj)
+                return FakeResp(
+                    200,
+                    {
+                        "ok": True,
+                        "dryRun": payload_obj["dryRun"],
+                        "matched": len(payload_obj["data"]["tracks"]),
+                        "unmatched": 0,
+                        "animesCreated": 0,
+                        "artistsCreated": 0,
+                        "releasesCreated": 0,
+                        "tracksCreated": 0,
+                        "ytmChanged": len(payload_obj["data"]["tracks"]),
+                        "moodChanged": 0,
+                        "verificationChanged": 0,
+                        "verifiedMerged": 0,
+                        "preview": [],
+                    },
+                )
+            return FakeResp(404, {"detail": "nope"})
+
+    monkeypatch.setattr(backups_svc.httpx, "AsyncClient", DeltaClient)
+
+    current_remote_manifest = manifest
+    async with sf() as s:
+        res_noop = await backups_svc.push_catalog_to_remote(
+            s, remote_url="https://prod.example", admin_token="tok_ok", dry_run=True, apply_verified=False
+        )
+    assert res_noop["syncMode"] == "delta"
+    assert res_noop["transferBytes"] == 0
+    assert res_noop["matched"] == 3
+    assert import_posts == []
+
+    # 4. Push when 1 track differs -> sends ONLY that 1 track via X-Payload-Encoding: gzip
+    current_remote_manifest = modified_manifest
+    async with sf() as s:
+        res_one = await backups_svc.push_catalog_to_remote(
+            s, remote_url="https://prod.example", admin_token="tok_ok", dry_run=True, apply_verified=False
+        )
+    assert res_one["syncMode"] == "delta"
+    assert res_one["matched"] == 3
+    assert res_one["ytmChanged"] == 1
+    assert len(import_posts) == 1
+    assert [t["id"] for t in import_posts[0]["data"]["tracks"]] == ["tr_d2"]
+
+    # 5. Pull via export-delta
+    async with sf() as s:
+        res_pull = await backups_svc.pull_catalog_from_remote(
+            s, remote_url="https://prod.example", admin_token="tok_ok", dry_run=True, apply_verified=False
+        )
+    assert res_pull["syncMode"] == "delta"
+    assert res_pull["matched"] == 3
+    assert res_pull["remoteTrackCount"] == 3
+
 

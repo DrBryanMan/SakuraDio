@@ -3,15 +3,18 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import timezone
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import case, func, or_, select, text
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from backend.db.models import RewardLedger, Track, TrackArtist, TrackReport, TrackReviewVote as Vote, User
+from backend.db.models import (
+    GuestClientId, GuestProfile, RewardLedger, Track, TrackArtist, TrackReport, TrackReviewVote as Vote, User,
+)
 from backend.schemas.api import TrackReportRequest
 from backend.services.catalog import (
     load_track_with_relations, parse_artist_names_csv, replace_track_artists,
@@ -129,11 +132,33 @@ async def submit_report(session, track_id, reporter, body):
     await session.commit()
 
 
+def _report_author(reporter: str, username: str | None, guest_nick: str | None) -> dict:
+    if username:
+        return {"name": username, "username": username}
+    if reporter.startswith("guest:"):
+        name = f"Гість · {guest_nick}" if guest_nick else "Гість"
+    elif reporter.startswith("admin:"):
+        name = "Адміністратор"
+    else:
+        name = "Видалений профіль"
+    return {"name": name, "username": None}
+
+
 async def list_reviews(session: AsyncSession, actor: str) -> list[dict]:
     admin = actor.startswith("admin:")
+    # Split the stored key on the report side so the joined primary keys stay indexed.
+    reporter = TrackReport.reporter
+    user_id = case(
+        (reporter.startswith("user:"), func.substr(reporter, len("user:") + 1)),
+        (reporter.startswith("admin:"), func.substr(reporter, len("admin:") + 1)),
+    )
+    client_id = case((reporter.startswith("guest:"), func.substr(reporter, len("guest:") + 1)))
     reports = (
-        select(TrackReport, RewardLedger.id.is_not(None))
+        select(TrackReport, RewardLedger.id.is_not(None), User.username, GuestProfile.current_nick)
         .outerjoin(RewardLedger, RewardLedger.operation == CORRECTION_OPERATION + TrackReport.id)
+        .outerjoin(User, User.id == user_id)
+        .outerjoin(GuestClientId, GuestClientId.client_id == client_id)
+        .outerjoin(GuestProfile, GuestProfile.id == GuestClientId.guest_id)
         .order_by(TrackReport.created_at.desc())
     )
     if admin:
@@ -141,8 +166,9 @@ async def list_reviews(session: AsyncSession, actor: str) -> list[dict]:
     else:
         reports = reports.where(TrackReport.reporter == actor).limit(50)
     grouped = {}
-    for report, rewarded in await session.execute(reports):
-        grouped.setdefault(report.track_id, []).append((report, rewarded))
+    for report, rewarded, username, nick in await session.execute(reports):
+        author = _report_author(report.reporter, username, nick)
+        grouped.setdefault(report.track_id, []).append((report, rewarded, author))
 
     counts = {}
     if admin:
@@ -178,8 +204,9 @@ async def list_reviews(session: AsyncSession, actor: str) -> list[dict]:
         item = {"track": data, "reports": [
             {"id": row.id, "changes": json.loads(row.changes), "note": row.note,
              "status": row.status, "stale": row.version != version, "playedVideoId": row.played_video_id,
-             "createdAt": row.created_at.isoformat(), "rewarded": rewarded}
-            for row, rewarded in rows
+             "createdAt": row.created_at.replace(tzinfo=timezone.utc).isoformat(),
+             "author": author, "rewarded": rewarded}
+            for row, rewarded, author in rows
         ]}
         if admin:
             item.update(positive=counts.get((tid, version, True), 0), negative=negative)

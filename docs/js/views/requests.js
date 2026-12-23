@@ -1106,6 +1106,13 @@ export function mountRequestsView(container) {
   });
 
   const setMode = (id) => {
+    if (id !== activeMode) {
+      const url = new URL(window.location.href);
+      if (id === "songs") url.searchParams.delete("tab");
+      else url.searchParams.set("tab", id);
+      if (url.searchParams.get("preset") === "reupload") url.searchParams.delete("preset");
+      window.history.replaceState(window.history.state, "", url);
+    }
     activeMode = id;
     songsGrid.hidden = id !== "songs";
     animesGrid.hidden = id !== "animes";
@@ -1160,7 +1167,8 @@ export function mountRequestsView(container) {
   renderAnimePreview();
 
   const params = new URLSearchParams(window.location.search);
-  setMode(params.get("tab") === "reports" || params.get("preset") === "reupload" ? "reports" : "songs");
+  const tab = params.get("tab");
+  setMode(tab === "reports" || params.get("preset") === "reupload" ? "reports" : tab === "animes" ? "animes" : "songs");
   if (store.session.isAdmin && activeMode !== "reports") reviews.refresh();
   if (activeMode === "reports" && params.get("track")) reviews.selectTrack(params.get("track"), params.get("played"));
 

@@ -549,6 +549,9 @@ class ProfileWallPost(Base):
 
 class RewardLedger(Base):
     __tablename__ = "reward_ledger"
+    __table_args__ = (
+        Index("ix_reward_ledger_user_created", "user_id", "created_at", "id"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)

@@ -2905,3 +2905,52 @@ test("ui-prefs: player actions and mobile nav normalization, defaults, and reord
   assert.deepEqual(reorderListItems(["a", "b"], -1, 0), ["a", "b"]);
   assert.deepEqual(reorderListItems(["a", "b"], 0, 5), ["a", "b"]);
 });
+
+test("profile-logic: formatPetalTransaction formats all ledger kinds cleanly", async () => {
+  const { formatPetalTransaction } = await import("../../docs/js/core/profile-logic.js");
+
+  const hikka = formatPetalTransaction({ kind: "hikka_bonus", delta: 10, note: "Hikka bonus" });
+  assert.equal(hikka.title, "Вхід через Hikka");
+  assert.equal(hikka.iconKey, "hikka");
+  assert.equal(hikka.tone, "earn");
+  assert.equal(hikka.deltaLabel, "+10");
+  assert.match(hikka.detail, /Hikka/);
+
+  const refNew = formatPetalTransaction({ kind: "referral_newcomer", delta: 10, note: "Referral by SakuraFan" });
+  assert.equal(refNew.title, "Реферальний бонус");
+  assert.equal(refNew.detail, "За запрошенням від @SakuraFan");
+
+  const refHost = formatPetalTransaction({ kind: "referral_referrer", delta: 10, note: "Referral: NewFriend" });
+  assert.equal(refHost.title, "Запрошений друг");
+  assert.match(refHost.detail, /@NewFriend/);
+
+  const spend = formatPetalTransaction({ kind: "blossom_spend", delta: -1, note: "Idol" });
+  assert.equal(spend.title, "Підсилення голосу (+99)");
+  assert.equal(spend.detail, "Трек «Idol»");
+  assert.equal(spend.tone, "spend");
+  assert.equal(spend.deltaLabel, "−1");
+
+  const refund = formatPetalTransaction({ kind: "blossom_refund", delta: 1, note: "Відкликано заявку" });
+  assert.equal(refund.tone, "refund");
+  assert.equal(refund.deltaLabel, "+1");
+
+  const ex = formatPetalTransaction({ kind: "premium_exchange", delta: -10, premiumTier: "sakura", premiumDays: 7 });
+  assert.equal(ex.title, "Обмін на Blossom");
+  assert.equal(ex.detail, "Blossom Sakura · 7 дн.");
+  assert.equal(ex.deltaLabel, "−10");
+
+  const corr = formatPetalTransaction({ kind: "track_correction", delta: 1, note: "Виправлення треку «Unravel»" });
+  assert.equal(corr.iconKey, "check");
+  assert.equal(corr.deltaLabel, "+1");
+
+  const ach = formatPetalTransaction({ kind: "achievement_reward", delta: 4, note: "Досягнення: Меломан" });
+  assert.equal(ach.iconKey, "trophy");
+  assert.equal(ach.deltaLabel, "+4");
+
+  const promo = formatPetalTransaction({ kind: "promo", delta: 5, note: "SAKURA2026" });
+  assert.equal(promo.detail, "Код SAKURA2026");
+
+  const admNeg = formatPetalTransaction({ kind: "admin_blossom", delta: -3, note: "Коригування" });
+  assert.equal(admNeg.tone, "spend");
+  assert.equal(admNeg.deltaLabel, "−3");
+});

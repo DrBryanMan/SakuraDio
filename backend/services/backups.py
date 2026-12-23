@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import hashlib
 import json
 import logging
 import os
@@ -31,7 +32,9 @@ logger = logging.getLogger(__name__)
 
 BACKUP_GLOB = "sakuradio-*.gz"
 SYNC_FORMAT = "sakuradio-catalog-sync-v2"
+MANIFEST_FORMAT = "sakuradio-sync-manifest-v1"
 _VALID_YTM_STATUSES = {"unsearched", "resolved", "not_found"}
+_STATUS_CHAR_MAP = {"u": "unsearched", "r": "resolved", "n": "not_found"}
 _BULK_CHUNK_SIZE = 500
 _SYNC_JOB_TTL_SEC = 15 * 60.0
 _sync_jobs: dict[str, dict[str, Any]] = {}
@@ -251,6 +254,486 @@ def _extract_remote_error(resp: httpx.Response) -> str:
     return f"HTTP {resp.status_code}"
 
 
+def _hash_fallback_key(mal_id: Any, title: Any, track_type: Any) -> str | None:
+    fk = _track_fallback_key(mal_id, title, track_type)
+    if fk is None:
+        return None
+    raw = f"{fk[0]}|{fk[1]}|{fk[2]}".encode("utf-8")
+    return hashlib.blake2s(raw, digest_size=6).hexdigest()
+
+
+def _hash_release_key(release_id: str, title: Any) -> str | None:
+    canon = canonical_track_key(str(title or ""))
+    if not canon:
+        return None
+    raw = f"{release_id}|{canon}".encode("utf-8")
+    return hashlib.blake2s(raw, digest_size=6).hexdigest()
+
+
+def _pack_track_state(
+    vid: str | None,
+    clip: str | None,
+    status: str | None,
+    mood: str | None,
+    energy: float | None,
+    bpm: float | None,
+    locked: bool,
+    is_verified: bool,
+) -> str:
+    st_ch = (status or "u")[:1]
+    e_str = "" if energy is None else str(float(energy))
+    b_str = "" if bpm is None else str(float(bpm))
+    return f"{vid or ''}:{clip or ''}:{st_ch}|{mood or ''}:{e_str}:{b_str}:{1 if locked else 0}|{1 if is_verified else 0}"
+
+
+def _unpack_track_state(packed: str) -> dict[str, Any]:
+    parts = str(packed or "").split("|")
+    ytm_part = parts[0] if len(parts) > 0 else "::u"
+    mood_part = parts[1] if len(parts) > 1 else ":::0"
+    ver_part = parts[2] if len(parts) > 2 else "0"
+
+    y_bits = ytm_part.split(":")
+    vid = y_bits[0] or None if len(y_bits) > 0 else None
+    clip = y_bits[1] or None if len(y_bits) > 1 else None
+    st_ch = y_bits[2] if len(y_bits) > 2 else "u"
+
+    m_bits = mood_part.split(":")
+    mood = m_bits[0] or None if len(m_bits) > 0 else None
+    try:
+        energy = float(m_bits[1]) if len(m_bits) > 1 and m_bits[1] != "" else None
+    except ValueError:
+        energy = None
+    try:
+        bpm = float(m_bits[2]) if len(m_bits) > 2 and m_bits[2] != "" else None
+    except ValueError:
+        bpm = None
+    locked = (m_bits[3] == "1") if len(m_bits) > 3 else False
+
+    return {
+        "ytm_video_id": vid,
+        "ytm_clip_video_id": clip,
+        "ytm_status": _STATUS_CHAR_MAP.get(st_ch, "unsearched"),
+        "mood": mood,
+        "energy": energy,
+        "bpm": bpm,
+        "mood_locked": locked,
+        "is_verified": ver_part == "1",
+    }
+
+
+def _track_needs_sync(
+    src_tr: dict[str, Any],
+    dst_state: dict[str, Any],
+    *,
+    apply_ytm: bool,
+    apply_mood: bool,
+    apply_verification: bool,
+) -> bool:
+    raw_vid = src_tr.get("ytmVideoId")
+    src_vid = extract_video_id(str(raw_vid)) if raw_vid else None
+    eff_dst_vid = dst_state["ytm_video_id"]
+
+    if apply_ytm:
+        raw_clip = src_tr.get("ytmClipVideoId")
+        new_clip = extract_video_id(str(raw_clip)) if raw_clip else None
+        new_status = str(src_tr.get("ytmStatus") or "").strip()
+        if new_status not in _VALID_YTM_STATUSES:
+            new_status = "resolved" if src_vid else dst_state["ytm_status"]
+        if src_vid == dst_state["ytm_video_id"] and dst_state["ytm_status"] == "resolved" and new_status == "not_found":
+            new_status = "resolved"
+        if (
+            src_vid != dst_state["ytm_video_id"]
+            or new_clip != dst_state["ytm_clip_video_id"]
+            or new_status != dst_state["ytm_status"]
+        ):
+            return True
+        eff_dst_vid = src_vid
+
+    if apply_mood:
+        new_mood = normalize_mood(src_tr.get("mood")) if src_tr.get("mood") else None
+        new_energy = src_tr.get("energy")
+        new_bpm = src_tr.get("bpm")
+        new_locked = bool(src_tr.get("moodLocked", dst_state["mood_locked"]))
+        if new_mood is not None and (
+            new_mood != dst_state["mood"]
+            or (new_energy is not None and new_energy != dst_state["energy"])
+            or (new_bpm is not None and new_bpm != dst_state["bpm"])
+            or new_locked != bool(dst_state["mood_locked"])
+        ):
+            return True
+
+    if apply_verification:
+        src_is_verified = bool(
+            src_tr.get("isVerified") is True
+            or ("isVerified" not in src_tr and src_tr.get("verifiedVersion"))
+        )
+        if src_is_verified and not dst_state["is_verified"] and eff_dst_vid == src_vid:
+            return True
+
+    return False
+
+
+async def build_catalog_sync_manifest(session: AsyncSession) -> dict[str, Any]:
+    """Build a compact state manifest (IDs + short packed track states) for fast delta sync."""
+    anime_rows = (
+        await session.execute(select(Anime.id, Anime.mal_id, Anime.animethemes_id))
+    ).all()
+    anime_ids: list[str] = []
+    anime_mal_ids: list[int] = []
+    anime_at_ids: list[int] = []
+    anime_mal_by_id: dict[str, int | None] = {}
+    for aid, mid, at_id in anime_rows:
+        aid_s = str(aid)
+        anime_ids.append(aid_s)
+        anime_mal_by_id[aid_s] = mid
+        if mid is not None:
+            anime_mal_ids.append(int(mid))
+        if at_id is not None:
+            anime_at_ids.append(int(at_id))
+
+    artist_rows = (
+        await session.execute(select(Artist.id, Artist.name, Artist.name_normalized))
+    ).all()
+    artist_ids: list[str] = []
+    artist_norms: list[str] = []
+    artist_name_by_id: dict[str, str] = {}
+    for arid, name, norm in artist_rows:
+        arid_s = str(arid)
+        artist_ids.append(arid_s)
+        artist_name_by_id[arid_s] = name
+        artist_norms.append(norm)
+
+    release_rows = (
+        await session.execute(
+            select(
+                ArtistRelease.id,
+                ArtistRelease.artist_id,
+                ArtistRelease.title,
+                ArtistRelease.release_type,
+                ArtistRelease.ytm_browse_id,
+            )
+        )
+    ).all()
+    release_ids: list[str] = []
+    release_browse_keys: list[str] = []
+    release_title_keys: list[str] = []
+    for rid, arid, title, rel_type, browse_id in release_rows:
+        release_ids.append(str(rid))
+        if browse_id:
+            release_browse_keys.append(f"{arid}|{browse_id}")
+        release_title_keys.append(f"{arid}|{title.strip().lower()}|{(rel_type or 'single').lower()}")
+
+    link_rows = (
+        await session.execute(
+            select(TrackArtist.track_id, TrackArtist.artist_id).order_by(
+                TrackArtist.track_id, TrackArtist.position
+            )
+        )
+    ).all()
+    artist_ids_by_track: dict[str, list[str]] = {}
+    for tr_id, ar_id in link_rows:
+        artist_ids_by_track.setdefault(str(tr_id), []).append(str(ar_id))
+
+    track_rows = (
+        await session.execute(
+            select(
+                Track.id,
+                Track.anime_id,
+                Track.release_id,
+                Track.title,
+                Track.type,
+                Track.type_number,
+                Track.episode,
+                Track.part,
+                Track.part_label,
+                Track.album,
+                Track.audio_file_id,
+                Track.link_youtube_music,
+                Track.link_spotify,
+                Track.ytm_video_id,
+                Track.ytm_clip_video_id,
+                Track.verified_version,
+                Track.ytm_status,
+                Track.tv_audio,
+                Track.mood,
+                Track.energy,
+                Track.bpm,
+                Track.mood_locked,
+            )
+        )
+    ).all()
+
+    tracks_by_id: dict[str, str] = {}
+    tracks_by_fallback: dict[str, str] = {}
+    tracks_by_release: dict[str, str] = {}
+    for tr in track_rows:
+        tid = str(tr.id)
+        is_verified = False
+        if tr.verified_version:
+            tr_aids = artist_ids_by_track.get(tid, [])
+            cur_ver = compute_review_version(
+                track_id=tid,
+                anime_id=tr.anime_id,
+                release_id=tr.release_id,
+                title=tr.title,
+                track_type=tr.type,
+                type_number=tr.type_number,
+                episode=tr.episode,
+                part=tr.part,
+                part_label=tr.part_label,
+                album=tr.album,
+                audio_file_id=tr.audio_file_id,
+                ytm_video_id=tr.ytm_video_id,
+                link_youtube_music=tr.link_youtube_music,
+                tv_audio=tr.tv_audio,
+                link_spotify=tr.link_spotify,
+                artists=[(aid, artist_name_by_id[aid]) for aid in tr_aids if aid in artist_name_by_id],
+            )
+            is_verified = tr.verified_version == cur_ver
+        packed = _pack_track_state(
+            tr.ytm_video_id,
+            tr.ytm_clip_video_id,
+            tr.ytm_status,
+            tr.mood,
+            tr.energy,
+            tr.bpm,
+            bool(tr.mood_locked),
+            is_verified,
+        )
+        tracks_by_id[tid] = packed
+        if tr.anime_id:
+            fb_hash = _hash_fallback_key(anime_mal_by_id.get(str(tr.anime_id)), tr.title, tr.type)
+            if fb_hash and fb_hash not in tracks_by_fallback:
+                tracks_by_fallback[fb_hash] = packed
+        if tr.release_id:
+            rel_hash = _hash_release_key(str(tr.release_id), tr.title)
+            if rel_hash and rel_hash not in tracks_by_release:
+                tracks_by_release[rel_hash] = packed
+
+    verified_cache_map: dict[str, str] = {}
+    verified_path = ytm_verified_store._path()
+    if verified_path.is_file():
+        try:
+            raw = json.loads(verified_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for tid_k, ent in raw.items():
+                    if isinstance(ent, dict) and ent.get("videoId"):
+                        verified_cache_map[str(tid_k)] = str(ent["videoId"])
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    return {
+        "format": MANIFEST_FORMAT,
+        "animeCount": len(anime_ids),
+        "artistCount": len(artist_ids),
+        "releaseCount": len(release_ids),
+        "trackCount": len(tracks_by_id),
+        "animeIds": anime_ids,
+        "animeMalIds": anime_mal_ids,
+        "animeAtIds": anime_at_ids,
+        "artistIds": artist_ids,
+        "artistNorms": artist_norms,
+        "releaseIds": release_ids,
+        "releaseBrowseKeys": release_browse_keys,
+        "releaseTitleKeys": release_title_keys,
+        "tracksById": tracks_by_id,
+        "tracksByFallback": tracks_by_fallback,
+        "tracksByRelease": tracks_by_release,
+        "verifiedCache": verified_cache_map,
+    }
+
+
+async def export_catalog_delta_payload(
+    session: AsyncSession,
+    target_manifest: dict[str, Any],
+    *,
+    apply_ytm: bool = True,
+    apply_mood: bool = True,
+    apply_verified: bool = True,
+    apply_verification: bool = True,
+    create_missing: bool = False,
+    on_progress: ProgressCb | None = None,
+) -> dict[str, Any]:
+    """Compare local catalog against `target_manifest` and export only changed/missing entries."""
+    full = await export_catalog_sync_payload(session, on_progress=on_progress)
+    _emit_progress(on_progress, "diff", "Розрахунок дельти змін…", 35)
+
+    dst_anime_ids = {str(x) for x in (target_manifest.get("animeIds") or [])}
+    dst_anime_mal = {int(x) for x in (target_manifest.get("animeMalIds") or []) if x is not None}
+    dst_anime_at = {int(x) for x in (target_manifest.get("animeAtIds") or []) if x is not None}
+
+    dst_artist_ids = {str(x) for x in (target_manifest.get("artistIds") or [])}
+    dst_artist_norms = {str(x) for x in (target_manifest.get("artistNorms") or [])}
+
+    dst_release_ids = {str(x) for x in (target_manifest.get("releaseIds") or [])}
+    dst_release_browse = {str(x) for x in (target_manifest.get("releaseBrowseKeys") or [])}
+    dst_release_titles = {str(x) for x in (target_manifest.get("releaseTitleKeys") or [])}
+
+    dst_tracks_by_id = target_manifest.get("tracksById") or {}
+    dst_tracks_by_fb = target_manifest.get("tracksByFallback") or {}
+    dst_tracks_by_rel = target_manifest.get("tracksByRelease") or {}
+    dst_verified_cache = target_manifest.get("verifiedCache") or {}
+
+    delta_animes: list[dict[str, Any]] = []
+    if create_missing:
+        for a in full["animes"]:
+            aid = str(a.get("id") or "")
+            mid = a.get("malId")
+            at_id = a.get("animethemesId")
+            if (
+                aid in dst_anime_ids
+                or (mid is not None and int(mid) in dst_anime_mal)
+                or (at_id is not None and int(at_id) in dst_anime_at)
+            ):
+                continue
+            delta_animes.append(a)
+
+    delta_artists: list[dict[str, Any]] = []
+    if create_missing:
+        for ar in full["artists"]:
+            arid = str(ar.get("id") or "")
+            norm = str(ar.get("nameNormalized") or "")
+            if arid in dst_artist_ids or (norm and norm in dst_artist_norms):
+                continue
+            delta_artists.append(ar)
+
+    delta_releases: list[dict[str, Any]] = []
+    if create_missing:
+        for rel in full["releases"]:
+            rid = str(rel.get("id") or "")
+            arid = str(rel.get("artistId") or "")
+            browse_id = str(rel.get("ytmBrowseId") or "").strip()
+            r_title = str(rel.get("title") or "").strip().lower()
+            r_type = str(rel.get("releaseType") or "single").strip().lower()
+            if (
+                rid in dst_release_ids
+                or (browse_id and f"{arid}|{browse_id}" in dst_release_browse)
+                or f"{arid}|{r_title}|{r_type}" in dst_release_titles
+            ):
+                continue
+            delta_releases.append(rel)
+
+    delta_tracks: list[dict[str, Any]] = []
+    delta_track_ids: set[str] = set()
+    unchanged_matched = 0
+    skipped_unmatched = 0
+
+    for tr in full["tracks"]:
+        tid = str(tr.get("id") or "")
+        dst_packed = dst_tracks_by_id.get(tid) if tid else None
+        if dst_packed is None and tr.get("releaseId"):
+            rh = _hash_release_key(str(tr["releaseId"]), tr.get("title"))
+            if rh:
+                dst_packed = dst_tracks_by_rel.get(rh)
+        if dst_packed is None:
+            fh = _hash_fallback_key(tr.get("malId"), tr.get("title"), tr.get("type"))
+            if fh:
+                dst_packed = dst_tracks_by_fb.get(fh)
+
+        if dst_packed is None:
+            if create_missing:
+                delta_tracks.append(tr)
+                if tid:
+                    delta_track_ids.add(tid)
+            else:
+                skipped_unmatched += 1
+            continue
+
+        dst_state = _unpack_track_state(dst_packed)
+        if _track_needs_sync(
+            tr,
+            dst_state,
+            apply_ytm=apply_ytm,
+            apply_mood=apply_mood,
+            apply_verification=apply_verification,
+        ):
+            delta_tracks.append(tr)
+            if tid:
+                delta_track_ids.add(tid)
+        else:
+            unchanged_matched += 1
+
+    delta_verified_cache: dict[str, Any] = {}
+    if apply_verified:
+        for tid_k, ent in (full.get("verifiedCache") or {}).items():
+            if not isinstance(ent, dict):
+                continue
+            vid = str(ent.get("videoId") or "")
+            if not vid:
+                continue
+            if tid_k in delta_track_ids or dst_verified_cache.get(tid_k) != vid:
+                delta_verified_cache[tid_k] = ent
+
+    delta_bundle = {
+        "format": SYNC_FORMAT,
+        "exportedAt": full["exportedAt"],
+        "animeCount": len(delta_animes),
+        "artistCount": len(delta_artists),
+        "releaseCount": len(delta_releases),
+        "trackCount": len(delta_tracks),
+        "animes": delta_animes,
+        "artists": delta_artists,
+        "releases": delta_releases,
+        "tracks": delta_tracks,
+        "verifiedCache": delta_verified_cache,
+    }
+    return {
+        "format": SYNC_FORMAT,
+        "data": delta_bundle,
+        "unchangedMatched": unchanged_matched,
+        "skippedUnmatched": skipped_unmatched,
+        "sourceAnimeCount": full["animeCount"],
+        "sourceArtistCount": full["artistCount"],
+        "sourceReleaseCount": full["releaseCount"],
+        "sourceTrackCount": full["trackCount"],
+        "hasChanges": bool(
+            delta_animes
+            or delta_artists
+            or delta_releases
+            or delta_tracks
+            or delta_verified_cache
+        ),
+    }
+
+
+async def _post_compressed_json(
+    client: httpx.AsyncClient,
+    url: str,
+    token: str,
+    req_body: dict[str, Any],
+    *,
+    on_progress: ProgressCb | None = None,
+    host: str = "",
+) -> tuple[httpx.Response, int, bool]:
+    """POST JSON payload compressed with proxy-safe `X-Payload-Encoding: gzip`, falling back to raw JSON."""
+    gz_bytes = await asyncio.to_thread(_gzip_json_bytes, req_body)
+    gz_len = len(gz_bytes)
+    size_label = f"{gz_len / 1024:.0f} КБ" if gz_len < 1024 * 1024 else f"{gz_len / (1024 * 1024):.1f} МБ"
+    _emit_progress(
+        on_progress,
+        "upload",
+        f"Відправка {size_label} на {host} та обробка сервером…",
+        None,
+    )
+    gz_headers = {
+        **_remote_headers(token),
+        "Content-Type": "application/octet-stream",
+        "X-Payload-Encoding": "gzip",
+    }
+    try:
+        resp = await client.post(url, headers=gz_headers, content=gz_bytes)
+    except TypeError:
+        resp = await client.post(url, headers=_remote_headers(token), json=req_body)
+        raw_len = len(json.dumps(req_body, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        return resp, raw_len, False
+    if resp.status_code in (400, 415, 422):
+        _emit_progress(on_progress, "upload", f"Повторна відправка JSON на {host}…", None)
+        resp = await client.post(url, headers=_remote_headers(token), json=req_body)
+        raw_len = len(json.dumps(req_body, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        return resp, raw_len, False
+    return resp, gz_len, True
+
+
 async def pull_catalog_from_remote(
     session: AsyncSession,
     *,
@@ -264,18 +747,79 @@ async def pull_catalog_from_remote(
     create_missing: bool = False,
     on_progress: ProgressCb | None = None,
 ) -> dict[str, Any]:
-    """Fetch catalog sync bundle directly from a remote SakuraDio server and merge into local DB."""
+    """Pull catalog changes from a remote SakuraDio server using fast manifest delta (with full fallback)."""
     url, token = _resolve_remote_credentials(remote_url, admin_token)
-    _emit_progress(on_progress, "download", f"Завантаження каталогу з {urlparse(url).netloc or url}…", 15)
+    host = urlparse(url).netloc or url
+    sync_mode = "full"
+    transfer_bytes: int | None = None
+    unchanged_matched = 0
+    skipped_unmatched = 0
+    remote_meta: dict[str, Any] = {}
+    bundle: dict[str, Any] | None = None
+
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=12.0, read=180.0, write=30.0, pool=10.0)) as client:
-            resp = await client.get(f"{url}/api/admin/sync/export-catalog", headers=_remote_headers(token))
+        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=12.0, read=180.0, write=180.0, pool=10.0)) as client:
+            _emit_progress(on_progress, "manifest", "Підготовка локального маніфесту…", 10)
+            local_manifest = await build_catalog_sync_manifest(session)
+            delta_req = {
+                "manifest": local_manifest,
+                "applyYtm": bool(apply_ytm),
+                "applyMood": bool(apply_mood),
+                "applyVerified": bool(apply_verified),
+                "applyVerification": bool(apply_verification),
+                "createMissing": bool(create_missing),
+            }
+            delta_resp_obj, _, _ = await _post_compressed_json(
+                client,
+                f"{url}/api/admin/sync/export-delta",
+                token,
+                delta_req,
+                on_progress=on_progress,
+                host=host,
+            )
+            if delta_resp_obj.status_code == 200:
+                parsed = delta_resp_obj.json()
+                if isinstance(parsed, dict) and isinstance(parsed.get("data"), dict):
+                    bundle = parsed["data"]
+                    sync_mode = "delta"
+                    unchanged_matched = int(parsed.get("unchangedMatched") or 0)
+                    skipped_unmatched = int(parsed.get("skippedUnmatched") or 0)
+                    raw_content = getattr(delta_resp_obj, "content", None)
+                    transfer_bytes = len(raw_content) if raw_content is not None else len(
+                        json.dumps(bundle, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                    )
+                    remote_meta = {
+                        "remoteFormat": str(parsed.get("format") or SYNC_FORMAT),
+                        "remoteAnimeCount": parsed.get("sourceAnimeCount"),
+                        "remoteArtistCount": parsed.get("sourceArtistCount"),
+                        "remoteReleaseCount": parsed.get("sourceReleaseCount"),
+                        "remoteTrackCount": int(parsed.get("sourceTrackCount") or 0),
+                    }
+            elif delta_resp_obj.status_code not in (404, 405):
+                raise RuntimeError(
+                    f"Помилка отримання дельти із {url}: {_extract_remote_error(delta_resp_obj)}"
+                )
+
+            if bundle is None:
+                _emit_progress(on_progress, "download", f"Завантаження повного каталогу з {host}…", 18)
+                resp = await client.get(f"{url}/api/admin/sync/export-catalog", headers=_remote_headers(token))
+                if resp.status_code >= 400:
+                    raise RuntimeError(f"Помилка отримання даних із {url}: {_extract_remote_error(resp)}")
+                _emit_progress(on_progress, "parse", "Розбір отриманого пакету…", 38)
+                bundle = resp.json()
+                raw_content = getattr(resp, "content", None)
+                if raw_content is not None:
+                    transfer_bytes = len(raw_content)
+                remote_meta = {
+                    "remoteFormat": str(bundle.get("format") or "sakuradio-catalog-sync-v1"),
+                    "remoteAnimeCount": len(bundle.get("animes") or []) if isinstance(bundle.get("animes"), list) else None,
+                    "remoteArtistCount": len(bundle.get("artists") or []) if isinstance(bundle.get("artists"), list) else None,
+                    "remoteReleaseCount": len(bundle.get("releases") or []) if isinstance(bundle.get("releases"), list) else None,
+                    "remoteTrackCount": int(bundle.get("trackCount") or 0),
+                }
     except httpx.RequestError as exc:
         raise RuntimeError(f"Не вдалося підключитися до {url}: {exc}") from exc
-    if resp.status_code >= 400:
-        raise RuntimeError(f"Помилка отримання даних із {url}: {_extract_remote_error(resp)}")
-    _emit_progress(on_progress, "parse", "Розбір отриманого пакету…", 38)
-    bundle = resp.json()
+
     res = await import_catalog_sync_payload(
         session,
         bundle,
@@ -287,15 +831,15 @@ async def pull_catalog_from_remote(
         create_missing=create_missing,
         on_progress=on_progress,
     )
+    res["matched"] = int(res.get("matched") or 0) + unchanged_matched
+    res["unmatched"] = int(res.get("unmatched") or 0) + skipped_unmatched
     _emit_progress(on_progress, "finalize", "Завершення…", 98)
     return {
         "direction": "pull",
         "remoteUrl": url,
-        "remoteFormat": str(bundle.get("format") or "sakuradio-catalog-sync-v1"),
-        "remoteAnimeCount": len(bundle.get("animes") or []) if isinstance(bundle.get("animes"), list) else None,
-        "remoteArtistCount": len(bundle.get("artists") or []) if isinstance(bundle.get("artists"), list) else None,
-        "remoteReleaseCount": len(bundle.get("releases") or []) if isinstance(bundle.get("releases"), list) else None,
-        "remoteTrackCount": int(bundle.get("trackCount") or 0),
+        "syncMode": sync_mode,
+        "transferBytes": transfer_bytes,
+        **remote_meta,
         **res,
     }
 
@@ -313,58 +857,84 @@ async def push_catalog_to_remote(
     create_missing: bool = False,
     on_progress: ProgressCb | None = None,
 ) -> dict[str, Any]:
-    """Export local catalog sync bundle (gzip-compressed with JSON fallback) and push to a remote SakuraDio server."""
+    """Push catalog changes to a remote SakuraDio server using manifest delta (with full gzip/JSON fallback)."""
     url, token = _resolve_remote_credentials(remote_url, admin_token)
     host = urlparse(url).netloc or url
-    _emit_progress(on_progress, "export", "Експорт локального каталогу…", 15)
-    bundle = await export_catalog_sync_payload(session)
-    req_body = {
-        "data": bundle,
-        "dryRun": bool(dry_run),
-        "applyYtm": bool(apply_ytm),
-        "applyMood": bool(apply_mood),
-        "applyVerified": bool(apply_verified),
-        "applyVerification": bool(apply_verification),
-        "createMissing": bool(create_missing),
-    }
-    _emit_progress(on_progress, "compress", f"Стиснення пакету ({bundle['trackCount']} треків)…", 35)
-    gz_bytes = await asyncio.to_thread(_gzip_json_bytes, req_body)
-    size_mb = len(gz_bytes) / (1024 * 1024)
-    _emit_progress(
-        on_progress,
-        "upload",
-        f"Відправка {size_mb:.1f} МБ на {host} та обробка сервером…",
-        None,
-    )
+    sync_mode = "full"
+    transfer_bytes = 0
+    unchanged_matched = 0
+    skipped_unmatched = 0
+    source_track_count = 0
+
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(connect=12.0, read=180.0, write=180.0, pool=10.0)) as client:
-            gz_headers = {
-                **_remote_headers(token),
-                "Content-Type": "application/json",
-                "Content-Encoding": "gzip",
+            _emit_progress(on_progress, "manifest", f"Отримання маніфесту з {host}…", 12)
+            manifest_resp = await client.get(f"{url}/api/admin/sync/manifest", headers=_remote_headers(token))
+            bundle: dict[str, Any] | None = None
+            if manifest_resp.status_code == 200:
+                manifest = manifest_resp.json()
+                if isinstance(manifest, dict) and manifest.get("format") == MANIFEST_FORMAT:
+                    delta = await export_catalog_delta_payload(
+                        session,
+                        manifest,
+                        apply_ytm=apply_ytm,
+                        apply_mood=apply_mood,
+                        apply_verified=apply_verified,
+                        apply_verification=apply_verification,
+                        create_missing=create_missing,
+                        on_progress=on_progress,
+                    )
+                    sync_mode = "delta"
+                    unchanged_matched = int(delta["unchangedMatched"])
+                    skipped_unmatched = int(delta["skippedUnmatched"])
+                    source_track_count = int(delta["sourceTrackCount"])
+                    if not delta["hasChanges"]:
+                        _emit_progress(on_progress, "finalize", "Змін немає — уже синхронізовано", 100)
+                        return {
+                            "direction": "push",
+                            "remoteUrl": url,
+                            "localTrackCount": source_track_count,
+                            "dryRun": bool(dry_run),
+                            "syncMode": "delta",
+                            "transferBytes": 0,
+                            "matched": unchanged_matched,
+                            "unmatched": skipped_unmatched,
+                            "animesCreated": 0,
+                            "artistsCreated": 0,
+                            "releasesCreated": 0,
+                            "tracksCreated": 0,
+                            "ytmChanged": 0,
+                            "moodChanged": 0,
+                            "verificationChanged": 0,
+                            "verifiedMerged": 0,
+                            "preview": [],
+                        }
+                    bundle = delta["data"]
+            elif manifest_resp.status_code not in (404, 405):
+                raise RuntimeError(f"Помилка отримання маніфесту з {url}: {_extract_remote_error(manifest_resp)}")
+
+            if bundle is None:
+                _emit_progress(on_progress, "export", "Експорт локального каталогу…", 18)
+                bundle = await export_catalog_sync_payload(session)
+                source_track_count = int(bundle.get("trackCount") or 0)
+
+            req_body = {
+                "data": bundle,
+                "dryRun": bool(dry_run),
+                "applyYtm": bool(apply_ytm),
+                "applyMood": bool(apply_mood),
+                "applyVerified": bool(apply_verified),
+                "applyVerification": bool(apply_verification),
+                "createMissing": bool(create_missing),
             }
-            used_json_fallback = False
-            try:
-                resp = await client.post(
-                    f"{url}/api/admin/sync/import-catalog",
-                    headers=gz_headers,
-                    content=gz_bytes,
-                )
-            except TypeError:
-                used_json_fallback = True
-                resp = await client.post(
-                    f"{url}/api/admin/sync/import-catalog",
-                    headers=_remote_headers(token),
-                    json=req_body,
-                )
-            # Backward compatibility with older remote backends that don't decode Content-Encoding: gzip
-            if not used_json_fallback and resp.status_code in (400, 415, 422):
-                _emit_progress(on_progress, "upload", f"Повторна відправка JSON на {host}…", None)
-                resp = await client.post(
-                    f"{url}/api/admin/sync/import-catalog",
-                    headers=_remote_headers(token),
-                    json=req_body,
-                )
+            resp, transfer_bytes, _ = await _post_compressed_json(
+                client,
+                f"{url}/api/admin/sync/import-catalog",
+                token,
+                req_body,
+                on_progress=on_progress,
+                host=host,
+            )
     except httpx.RequestError as exc:
         raise RuntimeError(f"Не вдалося підключитися до {url}: {exc}") from exc
     if resp.status_code >= 400:
@@ -373,9 +943,18 @@ async def push_catalog_to_remote(
     if not isinstance(remote_res, dict):
         raise RuntimeError(f"Неочікувана відповідь від {url}")
     remote_res.pop("ok", None)
+    remote_res["matched"] = int(remote_res.get("matched") or 0) + unchanged_matched
+    remote_res["unmatched"] = int(remote_res.get("unmatched") or 0) + skipped_unmatched
     remote_res.setdefault("verificationChanged", 0)
     _emit_progress(on_progress, "finalize", "Готово", 100)
-    return {"direction": "push", "remoteUrl": url, "localTrackCount": int(bundle.get("trackCount") or 0), **remote_res}
+    return {
+        "direction": "push",
+        "remoteUrl": url,
+        "localTrackCount": source_track_count,
+        "syncMode": sync_mode,
+        "transferBytes": transfer_bytes,
+        **remote_res,
+    }
 
 
 async def export_catalog_sync_payload(

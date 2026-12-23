@@ -1,7 +1,11 @@
+from datetime import datetime, timezone
+
 import pytest
 from sqlalchemy import func, select
 
-from backend.db.models import Anime, RewardLedger, Track, TrackReport, TrackReviewVote, User, UserNotification
+from backend.db.models import (
+    Anime, GuestClientId, GuestProfile, RewardLedger, Track, TrackReport, TrackReviewVote, User, UserNotification,
+)
 from backend.services.security import create_session_token
 
 pytestmark = pytest.mark.asyncio
@@ -34,6 +38,32 @@ async def reporter(env):
         await session.commit()
     token, _ = create_session_token(role="user", user_id=user.id)
     return user.id, {"Authorization": f"Bearer {token}"}
+
+
+async def test_reports_include_author_and_utc_time_per_submission(test_env):
+    path, track = await seed(test_env)
+    client = test_env["client"]
+    uid, headers = await reporter(test_env)
+    async with test_env["session_factory"]() as session:
+        guest = GuestProfile(current_nick="Мандрівник")
+        session.add(GuestClientId(client_id=GUEST["X-Client-Id"], guest=guest))
+        await session.commit()
+
+    before = datetime.now(timezone.utc)
+    for label, sender in [("member", headers), ("named", GUEST), ("anonymous", OTHER), ("admin", ADMIN)]:
+        body = {"version": track["reviewVersion"], "note": label}
+        assert (await client.post(path + "/reports", headers=sender, json=body)).status_code == 201
+    item, = await queue(client)
+    rows = {row["note"]: row for row in item["reports"]}
+    assert rows["member"]["author"] == {"name": "Listener", "username": "Listener"}
+    assert rows["named"]["author"] == {"name": "Гість · Мандрівник", "username": None}
+    assert rows["anonymous"]["author"] == {"name": "Гість", "username": None}
+    assert rows["admin"]["author"] == {"name": "Адміністратор", "username": None}
+    for row in rows.values():
+        assert before <= datetime.fromisoformat(row["createdAt"]) <= datetime.now(timezone.utc)
+        assert uid not in str(row) and "guest_000" not in str(row)
+    own, = await queue(client, headers)
+    assert own["reports"] == [rows["member"]]
 
 
 async def test_approved_correction_credits_author_once_and_updates_history(test_env, monkeypatch):

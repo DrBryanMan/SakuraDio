@@ -78,9 +78,26 @@ from backend.services.users import (
     unlink_hikka_from_user,
     update_user_profile,
 )
-from backend.services.rewards import exchange_petals_for_premium, redeem_promo
+from backend.services.rewards import exchange_petals_for_premium, list_petal_transactions, redeem_promo
 
 router = APIRouter(prefix="/api", tags=["users"])
+
+
+@router.get("/me/petals/transactions")
+async def get_my_petal_transactions(
+    direction: str = Query(default="all", max_length=16),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=100),
+    payload: dict = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    return await list_petal_transactions(
+        session,
+        str(payload["uid"]),
+        direction=direction,
+        offset=offset,
+        limit=limit,
+    )
 
 
 @router.get("/me/referrals")

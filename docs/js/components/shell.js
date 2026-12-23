@@ -453,7 +453,7 @@ function createProfileCardEl({ onAction = null } = {}) {
         { class: "nav-profile-meta" },
         h("span", { class: "nav-profile-name truncate" }, displayNick),
         h("span", { class: "nav-profile-sub truncate" }, profileSub),
-        signedUser ? h("span", { class: "nav-profile-petals truncate" }, tierIcon("sakura", "sm"), ` Пелюстки: ${signedUser.blossomBalance ?? 0}`) : null,
+        signedUser ? h("span", { class: "nav-profile-petals truncate" }, tierIcon("petal", "sm"), ` Пелюстки: ${signedUser.blossomBalance ?? 0}`) : null,
       ),
       h("span", { class: "nav-profile-chev", "aria-hidden": "true" }, icon("chevronRight", "sm")),
     ),

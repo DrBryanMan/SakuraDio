@@ -73,6 +73,33 @@ function setupDom(t) {
   };
 }
 
+test("review cards link the exact anime, artists and author and show local submission time", async (t) => {
+  setupDom(t);
+  store.session.isAdmin = true;
+  const createdAt = "2026-12-23T15:07:00+00:00";
+  const report = { status: "pending", changes: {}, createdAt };
+  globalThis.fetch = async () => Response.json({ items: [{
+    track: { ...track, animeId: "anime-1", artistIds: ["a", "b"] }, positive: 0, negative: 0,
+    reports: [
+      { ...report, author: { username: "Listener", name: "Listener" } },
+      { ...report, author: { username: null, name: "Гість · Мандрівник" } },
+    ],
+  }] });
+  const { grid, refresh } = createTrackReports(() => {});
+  await refresh();
+  const anime = grid.find(el => el.className === "anime-link");
+  assert.equal(anime.href, "/catalog?q=Anime&anime=anime-1");
+  assert.equal(grid.find(el => el.className === "anime-poster-link").href, anime.href);
+  assert.ok(grid.find(el => el.href === "/artist/a").find(el => el.tag === "One"));
+  assert.ok(grid.find(el => el.href === "/artist/b").find(el => el.tag === "Two"));
+  assert.ok(grid.find(el => el.href === "/u/Listener").find(el => el.tag === "@Listener"));
+  assert.ok(grid.find(el => el.tag === "Гість · Мандрівник"));
+  const time = grid.find(el => el.tag === "time");
+  assert.equal(time.datetime, new Date(createdAt).toISOString());
+  const local = new Date(createdAt).toLocaleTimeString("uk-UA", { hour: "2-digit", minute: "2-digit" });
+  assert.ok(time.children[0].tag.includes(local));
+});
+
 test("complaint stays attached to the selected song and shows the listener's status", async (t) => {
   setupDom(t);
   let posted;

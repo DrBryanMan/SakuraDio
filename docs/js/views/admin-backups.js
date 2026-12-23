@@ -537,9 +537,17 @@ export function createAdminBackupsController() {
 
       const res = finalJob.result || {};
       const elapsedStr = fmtElapsed(finalJob.elapsedMs ?? (performance.now() - startedAt));
+      const modeLabel = res.syncMode === "delta" ? "дельта" : res.syncMode === "full" ? "повний пакет" : "";
+      const sizeLabel =
+        typeof res.transferBytes === "number"
+          ? (res.transferBytes === 0 ? "0 Б" : fmtBytes(res.transferBytes))
+          : "";
+      const detailSuffix = modeLabel
+        ? ` · ${modeLabel}${sizeLabel ? ` (${sizeLabel})` : ""}`
+        : "";
       updateRemoteProgress({
         state: "done",
-        message: `${dryRun ? "Перевірку" : "Синхронізацію"} завершено за ${elapsedStr}`,
+        message: `${dryRun ? "Перевірку" : "Синхронізацію"} завершено за ${elapsedStr}${detailSuffix}`,
         percent: 100,
         elapsedMs: finalJob.elapsedMs ?? (performance.now() - startedAt),
       });

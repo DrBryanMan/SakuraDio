@@ -706,3 +706,135 @@ export function filterAndSortShowcaseChoices(
   });
   return filtered;
 }
+
+const PETAL_TIER_LABELS = Object.freeze({
+  sakura: "Blossom Sakura",
+  peony: "Blossom Peony",
+  lotus: "Blossom Lotus",
+});
+
+export function formatPetalTransaction(tx = {}) {
+  const kind = String(tx?.kind || "").trim().toLowerCase();
+  const delta = Math.trunc(Number(tx?.delta) || 0);
+  const note = String(tx?.note || "").trim();
+  const tierKey = String(tx?.premiumTier || "").trim().toLowerCase();
+  const tierName = PETAL_TIER_LABELS[tierKey] || (tierKey ? `Blossom ${tierKey}` : "Blossom");
+  const days = Math.trunc(Number(tx?.premiumDays) || 0);
+  const deltaLabel = delta > 0 ? `+${delta}` : delta < 0 ? `−${Math.abs(delta)}` : "0";
+
+  switch (kind) {
+    case "hikka_bonus":
+      return {
+        title: "Вхід через Hikka",
+        detail:
+          !note || note === "Hikka bonus" || note === "Бонус за вхід через Hikka"
+            ? "Стартове нарахування за підключення Hikka"
+            : note,
+        iconKey: "hikka",
+        tone: "earn",
+        deltaLabel,
+      };
+    case "referral_newcomer": {
+      const m = /^Referral by\s+(.+)$/i.exec(note);
+      return {
+        title: "Реферальний бонус",
+        detail: m ? `За запрошенням від @${m[1].trim()}` : note || "За реєстрацію за запрошенням",
+        iconKey: "referral",
+        tone: "earn",
+        deltaLabel,
+      };
+    }
+    case "referral_referrer": {
+      const m = /^Referral:\s*(.+)$/i.exec(note);
+      return {
+        title: "Запрошений друг",
+        detail: m
+          ? `Друг @${m[1].trim()} замовив перший трек в етері`
+          : note || "Бонус за запрошеного друга",
+        iconKey: "referral",
+        tone: "earn",
+        deltaLabel,
+      };
+    }
+    case "blossom_spend":
+      return {
+        title: "Підсилення голосу (+99)",
+        detail: note ? `Трек «${note}»` : "Голос із пелюсткою в черзі",
+        iconKey: "sakura",
+        tone: "spend",
+        deltaLabel,
+      };
+    case "blossom_refund":
+      return {
+        title: "Повернення пелюстки",
+        detail: note || "Повернення за скасовану або недоступну заявку",
+        iconKey: "refund",
+        tone: "refund",
+        deltaLabel,
+      };
+    case "premium_exchange":
+      return {
+        title: "Обмін на Blossom",
+        detail: days > 0 ? `${tierName} · ${days} дн.` : note || tierName,
+        iconKey: "star",
+        tone: "spend",
+        deltaLabel,
+      };
+    case "promo":
+      return {
+        title: "Промокод",
+        detail: note ? `Код ${note}` : "Активація промокоду",
+        iconKey: "gift",
+        tone: delta >= 0 ? "earn" : "spend",
+        deltaLabel,
+      };
+    case "track_correction":
+      return {
+        title: "Схвалене виправлення треку",
+        detail: note || "Внесок у покращення каталогу",
+        iconKey: "check",
+        tone: "earn",
+        deltaLabel,
+      };
+    case "achievement_reward":
+      return {
+        title: "Нагорода за досягнення",
+        detail: note || "Розблоковано досягнення",
+        iconKey: "trophy",
+        tone: "earn",
+        deltaLabel,
+      };
+    case "admin_blossom":
+      return {
+        title: delta >= 0 ? "Нарахування від адміністратора" : "Списання адміністратором",
+        detail: note || (delta >= 0 ? "Ручне поповнення балансу" : "Ручне коригування балансу"),
+        iconKey: "shield",
+        tone: delta >= 0 ? "earn" : "spend",
+        deltaLabel,
+      };
+    default:
+      return {
+        title: delta >= 0 ? "Нарахування пелюсток" : "Списання пелюсток",
+        detail: note,
+        iconKey: "sakura",
+        tone: delta >= 0 ? "earn" : "spend",
+        deltaLabel,
+      };
+  }
+}
+
+export function formatPetalTransactionDate(timestampMs) {
+  const ms = Number(timestampMs);
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  try {
+    return new Date(ms).toLocaleString("uk-UA", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+}

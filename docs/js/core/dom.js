@@ -59,7 +59,7 @@ export function tierIcon(name, sizeClass = "sm") {
   return buildTierIcon(name, sizeClass);
 }
 
-const CUSTOM_TIER_SET = new Set(["sakura", "peony", "lotus", "winter"]);
+const CUSTOM_TIER_SET = new Set(["sakura", "peony", "lotus", "winter", "petal"]);
 
 export function uiIcon(name, sizeClass = "sm") {
   return CUSTOM_TIER_SET.has(name) ? buildTierIcon(name, sizeClass) : fluentIcon(name, sizeClass);

@@ -3,7 +3,8 @@ import { createPosterEl, fmtDuration, h, icon, tierIcon } from "../core/dom.js";
 import { getAllTracksFlat, store } from "../core/store.js";
 import { createPreviewButton } from "../core/preview.js";
 import { createAutocomplete } from "../components/autocomplete.js";
-import { getTrackYtmUrl } from "../components/anime-cards.js";
+import { getTrackYtmUrl, renderAnimeLink, renderArtistLinks } from "../components/anime-cards.js";
+import { createUserMentionEl } from "../components/auth-dialog.js";
 import { showToast } from "../components/toast.js";
 import { verifyTrack } from "../components/track-review.js";
 import { openYtmVersionModal } from "../components/ytm-version-modal.js";
@@ -21,6 +22,9 @@ const fields = {
   partLabel: ["Назва частини", 200],
 };
 const statusLabels = { pending: "На розгляді", approved: "Опрацьовано", rejected: "Відхилено" };
+const reportTime = new Intl.DateTimeFormat("uk-UA", {
+  day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
+});
 
 function videoUrl(id) {
   return `https://music.youtube.com/watch?v=${encodeURIComponent(id)}`;
@@ -59,15 +63,20 @@ export function reportChanges(track, values) {
 
 function trackSummary(track) {
   const current = currentFields(track);
-  const details = [track.animeTitle, track.typeLabel, track.partTitle,
+  const poster = createPosterEl(track.animePoster, track.animeTitle);
+  const isAnime = track.animeTitle && (track.animeId || !track.releaseId);
+  const title = isAnime ? renderAnimeLink(track.animeTitle, { animeId: track.animeId }) : track.animeTitle;
+  const details = [track.typeLabel, track.partTitle,
     track.episode && `Серія ${track.episode}`, track.album !== track.animeTitle && track.album,
     track.trackNumber && `№ ${track.trackNumber}`, fmtDuration(track.duration)].filter(Boolean);
   return h("div", { class: "review-summary" },
-    createPosterEl(track.animePoster, track.animeTitle),
+    isAnime ? renderAnimeLink(track.animeTitle, {
+      animeId: track.animeId, className: "anime-poster-link", label: poster, tabindex: -1, ariaHidden: "true",
+    }) : poster,
     h("div", { class: "req-body" },
       h("strong", { class: "req-title" }, track.title),
-      h("span", null, track.artistDisplay),
-      h("small", { class: "text-2" }, details.join(" · ")),
+      h("span", null, renderArtistLinks(track)),
+      h("small", { class: "text-2" }, title, title && details.length ? " · " : null, details.join(" · ")),
       h("div", { class: "req-links" },
         track.verified ? h("span", { class: "badge success" }, "Верифіковано") : null,
         track.audioFileId ? h("span", { class: "badge" }, "Локальний файл") : null,
@@ -198,6 +207,10 @@ export function createTrackReports(onCount) {
   function renderReport(report, track, admin) {
     const patch = Object.entries(report.changes);
     const pending = report.status === "pending";
+    const author = report.author?.username
+      ? createUserMentionEl(report.author.username, report.author.username)
+      : report.author?.name || "Невідомий автор";
+    const submitted = new Date(report.createdAt);
     const moderate = async (decision) => {
       const result = await apiRequest(`/api/track-reports/${encodeURIComponent(report.id)}/${decision}`, { method: "POST" });
       if (result.catalogVersion) fetchCatalog(result.catalogVersion).catch(() => {});
@@ -206,10 +219,13 @@ export function createTrackReports(onCount) {
     };
     return h("div", { class: "review-report" },
       h("div", { class: "req-links" },
-        h("small", { class: "text-2" }, new Date(report.createdAt).toLocaleDateString("uk-UA")),
+        h("span", { class: "review-author" }, h("small", { class: "text-2" }, "Автор скарги"), " ", author),
+        Number.isFinite(submitted.getTime()) ? h("time", {
+          class: "t-caption text-2", datetime: submitted.toISOString(), title: "Місцевий час подання скарги",
+        }, reportTime.format(submitted)) : null,
         h("span", { class: `badge ${pending ? "caution" : report.status === "approved" ? "success" : "critical"}` },
           statusLabels[report.status]),
-        report.rewarded ? h("span", { class: "badge success" }, tierIcon("sakura", "sm"), "+1 пелюстка") : null,
+        report.rewarded ? h("span", { class: "badge success" }, tierIcon("petal", "sm"), "+1 пелюстка") : null,
         pending && report.stale ? h("span", { class: "badge" }, "Трек уже змінився") : null),
       report.note ? h("span", null, report.note) : null,
       report.playedVideoId ? externalLink(videoUrl(report.playedVideoId), "Слухач чув резервну версію") : null,

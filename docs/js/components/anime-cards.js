@@ -250,12 +250,12 @@ export function hasAnimeInCatalog(animeTitle) {
  */
 export function renderAnimeLink(
   animeTitle,
-  { query = null, className = "anime-link", onNavigate = null, label = null, tabindex = null, ariaHidden = null } = {},
+  { query = null, animeId = "", className = "anime-link", onNavigate = null, label = null, tabindex = null, ariaHidden = null } = {},
 ) {
   const cleanTitle = String(animeTitle || "").trim();
   const searchVal = String(query || cleanTitle).trim();
   if (!searchVal) return label ?? null;
-  const targetRoute = catalogRoute(searchVal);
+  const targetRoute = catalogRoute(searchVal, { animeId });
   return h(
     "a",
     {

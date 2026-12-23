@@ -10,7 +10,7 @@ import { createPosterEl, fmtRelativeTime, h, icon, tierIcon } from "../core/dom.
 import { noteAction } from "../core/diagnostics.js";
 import { mediaUrl } from "../core/config.js";
 import { getBlossomTierMeta, getServerNowMs, store, subscribe } from "../core/store.js";
-import { apiRequest, logoutAccount } from "../core/api.js";
+import { apiRequest, fetchMyPetalTransactions, logoutAccount } from "../core/api.js";
 import {
   getTrackAnimeOriginalTitle,
   getTrackAvailability,
@@ -23,6 +23,8 @@ import {
   formatLastSeenVerb,
   formatListenDuration,
   formatMemberSince,
+  formatPetalTransaction,
+  formatPetalTransactionDate,
   groupHeatmapByMonths,
   pickRandomAvailableTrack,
   resolveEffectiveProfileHue,
@@ -216,7 +218,7 @@ function renderLevelCard(levelInfo, { onDark = false, username = "" } = {}) {
 }
 
 export function mountProfileView(container, routeUsername = null) {
-  let activeTab = "overview"; // overview | favorites | playlists | wall | achievements
+  let activeTab = "overview"; // overview | favorites | playlists | wall | achievements | petals
   let achievementsFilter = "all";
   let topStatsTab = "tracks"; // tracks | animes | artists
   let recentActivityTab = "orders"; // orders | votes
@@ -245,6 +247,19 @@ export function mountProfileView(container, routeUsername = null) {
   let wallRequest = null;
   let wallLoading = false;
   let wallPosting = false;
+
+  // Own profile petal transactions state
+  let txDirection = "all"; // all | earned | spent
+  let txItems = [];
+  let txCounts = { all: 0, earned: 0, spent: 0 };
+  let txSummary = { balance: 0, totalEarned: 0, totalSpent: 0 };
+  let txHasMore = false;
+  let txLoaded = false;
+  let txLoading = false;
+  let txError = "";
+  let txRequest = null;
+  let txOwnerId = null;
+  let txLastBalance = null;
 
   let profileData = null;
   let loadError = "";
@@ -290,13 +305,21 @@ export function mountProfileView(container, routeUsername = null) {
     try {
       const data = await apiRequest(`/api/users/${encodeURIComponent(uname)}`, { signal: request.signal });
       if (disposed || request.signal.aborted) return;
-      if (profileData?.user?.id !== data?.user?.id && activeTab === "wall") {
+      if (profileData?.user?.id !== data?.user?.id && (activeTab === "wall" || activeTab === "petals")) {
         wallRequest?.abort();
         wallItems = [];
+        txRequest?.abort();
         activeTab = "overview";
       }
       profileData = data;
       loadError = "";
+      const signed = store.session.user;
+      const viewingOwn = Boolean(signed && data?.user?.id === signed.id);
+      if (!viewingOwn && activeTab === "petals") {
+        activeTab = "overview";
+      } else if (viewingOwn && activeTab === "petals" && (!txLoaded || txOwnerId !== signed.id) && !txRequest) {
+        fetchPetalTransactions({ silent: false });
+      }
     } catch (err) {
       if (disposed || request.signal.aborted || (silent && profileData)) return;
       loadError = err.message || "Не вдалося завантажити профіль";
@@ -309,6 +332,66 @@ export function mountProfileView(container, routeUsername = null) {
         if (refreshPending) scheduleRefresh();
       }
     }
+  };
+
+  const fetchPetalTransactions = async ({ append = false, silent = false } = {}) => {
+    const signed = store.session.user;
+    if (!signed?.id || disposed) return;
+    txRequest?.abort();
+    const request = txRequest = new AbortController();
+    txOwnerId = signed.id;
+    txLastBalance = Number(signed.blossomBalance ?? 0);
+    txError = "";
+    txLoading = true;
+    if (!append && !silent) render();
+    try {
+      const offset = append ? txItems.length : 0;
+      const res = await fetchMyPetalTransactions({
+        direction: txDirection,
+        offset,
+        limit: 15,
+        signal: request.signal,
+      });
+      if (disposed || request.signal.aborted) return;
+      txCounts = res.counts || txCounts;
+      txSummary = {
+        balance: Number(res.balance ?? signed.blossomBalance ?? 0),
+        totalEarned: Number(res.totalEarned ?? 0),
+        totalSpent: Number(res.totalSpent ?? 0),
+      };
+      txHasMore = Boolean(res.hasMore);
+      const incoming = res.items || [];
+      if (append) {
+        const seen = new Set(txItems.map((x) => x.id));
+        txItems = [...txItems, ...incoming.filter((x) => !seen.has(x.id))];
+      } else {
+        txItems = [...incoming];
+      }
+      txLoaded = true;
+    } catch (err) {
+      if (disposed || request.signal.aborted) return;
+      txError = err.message || "Не вдалося завантажити історію пелюсток";
+      if (txItems.length) showToast(txError, "err");
+    } finally {
+      if (!disposed && txRequest === request) {
+        txRequest = null;
+        txLoading = false;
+        render();
+      }
+    }
+  };
+
+  const renderPetalTxIcon = (iconKey) => {
+    if (iconKey === "hikka") return hikkaIcon("sm");
+    if (iconKey === "sakura") return tierIcon("petal", "sm");
+    if (iconKey === "referral") return icon("mutual", "sm");
+    if (iconKey === "refund") return icon("history", "sm");
+    if (iconKey === "star") return icon("sparkle", "sm");
+    if (iconKey === "gift") return icon("gift", "sm");
+    if (iconKey === "check") return icon("check", "sm");
+    if (iconKey === "trophy") return icon("trophy", "sm");
+    if (iconKey === "shield") return icon("shield", "sm");
+    return tierIcon("petal", "sm");
   };
 
   const fetchWall = async ({ append = false } = {}) => {
@@ -889,13 +972,30 @@ export function mountProfileView(container, routeUsername = null) {
           h(
             "section",
             { class: "card profile-blossom-card" },
-            h("div", { class: "profile-blossom-icon", "aria-hidden": "true" }, tierIcon("sakura", "lg")),
+            h("div", { class: "profile-blossom-icon", "aria-hidden": "true" }, tierIcon("petal", "lg")),
             h(
               "div",
               { class: "profile-blossom-copy" },
               h("h2", null, "Пелюстки"),
               h("p", null, "Запрошуйте друзів і отримуйте пелюстки разом."),
-              h("button", { type: "button", class: "btn sm", onclick: () => navigate("/premium") }, "Запросити друзів"),
+              h(
+                "div",
+                { class: "profile-blossom-actions" },
+                h("button", { type: "button", class: "btn sm", onclick: () => navigate("/premium") }, "Запросити друзів"),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn subtle sm",
+                    onclick: () => {
+                      activeTab = "petals";
+                      if (txLoaded) render();
+                      fetchPetalTransactions({ append: false, silent: txLoaded });
+                    },
+                  },
+                  "Історія",
+                ),
+              ),
             ),
             h(
               "div",
@@ -936,6 +1036,200 @@ export function mountProfileView(container, routeUsername = null) {
       activityStreakRow,
       showcaseCard,
       overviewContent,
+    );
+  };
+
+  const renderPetalsTab = () => {
+    const signedUser = store.session.user;
+    if (!signedUser || profileData?.user?.id !== signedUser.id) {
+      return renderOverviewTab();
+    }
+
+    const filterDefs = [
+      { id: "all", label: "Усі", count: txCounts.all },
+      { id: "earned", label: "Нарахування", count: txCounts.earned },
+      { id: "spent", label: "Витрати", count: txCounts.spent },
+    ];
+    const filterBtns = filterDefs.map((f) =>
+      h(
+        "button",
+        {
+          type: "button",
+          role: "tab",
+          "aria-selected": String(txDirection === f.id),
+          onclick: () => {
+            if (txDirection === f.id) return;
+            txDirection = f.id;
+            fetchPetalTransactions({ append: false });
+          },
+        },
+        f.label,
+        txLoaded ? h("span", { class: "count num" }, String(f.count ?? 0)) : null,
+      ),
+    );
+
+    let bodyEl;
+    if (!txLoaded && txLoading) {
+      bodyEl = h(
+        "div",
+        { class: "empty petal-tx-empty" },
+        tierIcon("petal", "sm"),
+        h("p", null, "Завантаження історії транзакцій…"),
+      );
+    } else if (txError && !txItems.length) {
+      bodyEl = h(
+        "div",
+        { class: "empty petal-tx-empty" },
+        icon("error"),
+        h("p", null, txError),
+        h(
+          "button",
+          {
+            type: "button",
+            class: "btn sm",
+            onclick: () => fetchPetalTransactions({ append: false }),
+          },
+          "Спробувати ще раз",
+        ),
+      );
+    } else if (!txItems.length) {
+      const emptyMsg =
+        txDirection === "earned"
+          ? "Нарахувань пелюсток ще немає"
+          : txDirection === "spent"
+          ? "Витрат пелюсток ще немає"
+          : "Транзакцій із пелюстками ще немає";
+      bodyEl = h(
+        "div",
+        { class: "empty petal-tx-empty" },
+        tierIcon("petal", "sm"),
+        h("p", null, emptyMsg),
+      );
+    } else {
+      bodyEl = h(
+        "div",
+        { class: "petal-tx-body" },
+        h(
+          "ul",
+          { class: "petal-tx-list", role: "list" },
+          ...txItems.map((tx) => {
+            const meta = formatPetalTransaction(tx);
+            const fullDate = formatPetalTransactionDate(tx.createdAt);
+            const relTime = tx.createdAt ? fmtRelativeTime(tx.createdAt) : "";
+            const isPositive = Number(tx.delta) > 0;
+            return h(
+              "li",
+              { class: "petal-tx-row" },
+              h(
+                "span",
+                { class: `petal-tx-ico is-${meta.tone}`, "aria-hidden": "true" },
+                renderPetalTxIcon(meta.iconKey),
+              ),
+              h(
+                "div",
+                { class: "petal-tx-main" },
+                h("strong", { class: "petal-tx-title" }, meta.title),
+                meta.detail ? h("span", { class: "petal-tx-detail" }, meta.detail) : null,
+              ),
+              h(
+                "div",
+                { class: "petal-tx-right" },
+                h(
+                  "span",
+                  {
+                    class: `petal-tx-delta num ${isPositive ? "is-pos" : "is-neg"}`,
+                    title: `${meta.deltaLabel} пелюсток`,
+                  },
+                  meta.deltaLabel,
+                  tierIcon("petal", "sm"),
+                ),
+                relTime
+                  ? h("time", { class: "petal-tx-time", title: fullDate || undefined }, relTime)
+                  : null,
+              ),
+            );
+          }),
+        ),
+        txHasMore
+          ? h(
+              "div",
+              { class: "petal-tx-more" },
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: "btn subtle sm",
+                  disabled: txLoading,
+                  onclick: () => fetchPetalTransactions({ append: true }),
+                },
+                txLoading ? "Завантаження…" : "Показати ще",
+              ),
+            )
+          : null,
+      );
+    }
+
+    const currentBalance = Number(signedUser.blossomBalance ?? txSummary.balance ?? 0);
+    const spentLabel = txSummary.totalSpent > 0 ? `−${txSummary.totalSpent}` : "0";
+    const earnedLabel = txSummary.totalEarned > 0 ? `+${txSummary.totalEarned}` : "0";
+
+    return h(
+      "div",
+      { class: "profile-tab-stack" },
+      h(
+        "section",
+        { class: "card profile-petals-history-card" },
+        h(
+          "div",
+          { class: "petal-tx-head" },
+          h(
+            "div",
+            { class: "petal-tx-heading" },
+            h("h2", null, tierIcon("petal", "sm"), "Історія транзакцій пелюсток"),
+            h("small", { class: "muted" }, "Видно тільки тобі"),
+          ),
+          h(
+            "div",
+            { class: "petal-tx-summary" },
+            h(
+              "button",
+              {
+                type: "button",
+                class: "btn subtle sm",
+                onclick: () => navigate("/premium"),
+              },
+              "Обміняти / Запросити",
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "btn subtle sm icon-only",
+                title: "Оновити історію транзакцій",
+                "aria-label": "Оновити історію транзакцій",
+                disabled: txLoading,
+                onclick: () => fetchPetalTransactions({ append: false, silent: true }),
+              },
+              icon("refresh", "sm"),
+            ),
+          ),
+        ),
+        renderStatsStrip([
+          { label: "Доступно зараз", value: currentBalance },
+          { label: "Усього нараховано", value: txLoaded ? earnedLabel : "—" },
+          { label: "Усього витрачено", value: txLoaded ? spentLabel : "—" },
+        ]),
+        h(
+          "div",
+          { class: "petal-tx-controls" },
+          h(
+            "div",
+            { class: "segmented", role: "tablist", "aria-label": "Фільтр транзакцій пелюсток" },
+            ...filterBtns,
+          ),
+        ),
+        bodyEl,
+      ),
     );
   };
 
@@ -2103,7 +2397,12 @@ export function mountProfileView(container, routeUsername = null) {
       { id: "playlists", label: "Плейлисти", count: (profileData.playlists || []).length + (profileData.likedPlaylists || []).length },
       { id: "wall", label: "Стіна", count: wallCnt > 0 ? wallCnt : null },
       { id: "achievements", label: "Досягнення", count: achievementsCount > 0 ? achievementsCount : null },
+      ...(isOwn
+        ? [{ id: "petals", label: "Пелюстки", count: txLoaded && txCounts.all > 0 ? txCounts.all : null }]
+        : []),
     ];
+
+    if (!isOwn && activeTab === "petals") activeTab = "overview";
 
     const bodyContent =
       activeTab === "overview"
@@ -2114,6 +2413,8 @@ export function mountProfileView(container, routeUsername = null) {
         ? renderPlaylistsTab()
         : activeTab === "wall"
         ? renderWallTab()
+        : activeTab === "petals"
+        ? renderPetalsTab()
         : renderAchievementsTab();
 
     const scopeEl = h(
@@ -2149,6 +2450,10 @@ export function mountProfileView(container, routeUsername = null) {
                   onclick: () => {
                     activeTab = tb.id;
                     if (tb.id === "wall") return fetchWall();
+                    if (tb.id === "petals") {
+                      if (txLoaded) render();
+                      return fetchPetalTransactions({ append: false, silent: txLoaded });
+                    }
                     render();
                     if (tb.id === "overview") fetchProfile({ silent: true });
                   },
@@ -2215,6 +2520,19 @@ export function mountProfileView(container, routeUsername = null) {
       if (profileData) scheduleRefresh();
     }),
     subscribe("session", () => {
+      const signed = store.session.user;
+      if (!signed) {
+        txRequest?.abort();
+        txItems = [];
+        txLoaded = false;
+        txOwnerId = null;
+        txLastBalance = null;
+      } else if (profileData?.user?.id === signed.id && (txLoaded || activeTab === "petals")) {
+        const curBal = Number(signed.blossomBalance ?? 0);
+        if (!txLoaded || txOwnerId !== signed.id || txLastBalance !== curBal) {
+          fetchPetalTransactions({ append: false, silent: txLoaded });
+        }
+      }
       if (!routeUsername) fetchProfile();
       else render();
     }),
@@ -2236,6 +2554,7 @@ export function mountProfileView(container, routeUsername = null) {
     clearTimeout(refreshTimer);
     profileRequest?.abort();
     wallRequest?.abort();
+    txRequest?.abort();
     destroyFavMenus();
     clearInterval(cdTimer);
     unsubs.forEach((fn) => fn());

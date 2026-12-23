@@ -496,6 +496,8 @@ async def upsert_hikka_user(session: AsyncSession, hikka_profile: dict[str, Any]
         sync_admin_role_from_env(user)
         user.last_seen_at = utcnow()
         await session.flush()
+        from backend.services.rewards import grant_hikka_bonus
+        await grant_hikka_bonus(session, user)
         return user
 
     clean_name, norm = await _pick_unique_username(session, h_name)
